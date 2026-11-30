@@ -1880,6 +1880,7 @@ export async function clearHomeCatalogCache(options?: {
   memoryHomeCache.clear();
   if (options?.includeApiFeedCache) {
     memoryApiCache.clear();
+    recentIndexedBySlug.clear();
   }
   try {
     await dbQuery('DELETE FROM home_cache');
@@ -1896,6 +1897,7 @@ export async function clearHomeCatalogCache(options?: {
       // Ignore unlink failure
     }
   }
+  bumpSitemapCatalogVersion();
   return { clearedKeys, clearedAll: true };
 }
 

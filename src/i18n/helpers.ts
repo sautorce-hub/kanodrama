@@ -2105,10 +2105,23 @@ export function generateMetadata(
   }
 
   const trimmedDesc = truncateMetaDescription(description, 160);
-  const pathWithoutQuery = (path || '/').split('?')[0].split('#')[0] || '/';
-  const normalizedPath = pathWithoutQuery.startsWith('/')
+  const rawPath = path || '/';
+  const [rawPathOnly, rawQuery = ''] = rawPath.split('#')[0].split('?');
+  const pathWithoutQuery = rawPathOnly || '/';
+  const baseNormalizedPath = pathWithoutQuery.startsWith('/')
     ? pathWithoutQuery
     : `/${pathWithoutQuery}`;
+  let normalizedPath = baseNormalizedPath;
+  if (rawQuery && /\/watch\//i.test(baseNormalizedPath)) {
+    try {
+      const epVal = Number(new URLSearchParams(rawQuery).get('ep'));
+      if (Number.isFinite(epVal) && Math.floor(epVal) >= 2) {
+        normalizedPath = `${baseNormalizedPath}?ep=${Math.floor(epVal)}`;
+      }
+    } catch {
+      // Ignore malformed query string
+    }
+  }
   const canonicalUrl = `${origin}${normalizedPath}`;
 
   const alternates: Record<string, string> = {

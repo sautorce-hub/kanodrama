@@ -4370,6 +4370,85 @@ export async function listMoviesForSitemapFromDb(limit = 2000): Promise<
     }));
 }
 
+export async function listMovieEpisodesAndSourcesForSitemapFromDb(
+  limit = 100000
+): Promise<{
+  episodesBySlug: Map<string, Array<{ episodeNumber: number; title: string; updatedAt: number }>>;
+  publicEmbedByKey: Map<string, string>;
+}> {
+  const safeLimit = Math.min(250000, Math.max(1, Math.floor(limit)));
+  const episodesBySlug = new Map<
+    string,
+    Array<{ episodeNumber: number; title: string; updatedAt: number }>
+  >();
+  const publicEmbedByKey = new Map<string, string>();
+
+  const [epRes, srcRes] = await Promise.all([
+    dbQuery<{
+      slug: string;
+      episode_number: number;
+      title: string;
+      updated_at: Date;
+    }>(
+      `SELECT me.slug, me.episode_number, me.title, me.updated_at
+       FROM movie_episodes me
+       INNER JOIN movies m ON m.slug = me.slug
+       WHERE m.is_available = TRUE
+         AND COALESCE(me.episode_number, 0) >= 1
+       ORDER BY me.slug ASC, me.episode_number ASC
+       LIMIT $1`,
+      [safeLimit]
+    ),
+    dbQuery<{
+      slug: string;
+      episode_number: number;
+      embed_url: string;
+    }>(
+      `SELECT ms.slug, ms.episode_number, ms.embed_url
+       FROM movie_sources ms
+       INNER JOIN movies m ON m.slug = ms.slug
+       WHERE m.is_available = TRUE
+         AND ms.is_active = TRUE
+         AND COALESCE(TRIM(ms.embed_url), '') <> ''
+       ORDER BY ms.updated_at DESC
+       LIMIT $1`,
+      [safeLimit]
+    ),
+  ]);
+
+  if (epRes) {
+    for (const r of epRes.rows) {
+      const slug = String(r.slug || '').trim().toLowerCase();
+      const epNum = Math.floor(Number(r.episode_number) || 0);
+      if (!slug || epNum < 1 || isMovieMarkedUnavailable(slug)) continue;
+      const list = episodesBySlug.get(slug) || [];
+      if (!list.some((item) => item.episodeNumber === epNum)) {
+        list.push({
+          episodeNumber: epNum,
+          title: String(r.title || '').trim(),
+          updatedAt: r.updated_at instanceof Date ? r.updated_at.getTime() : Date.now(),
+        });
+        episodesBySlug.set(slug, list);
+      }
+    }
+  }
+
+  if (srcRes) {
+    for (const r of srcRes.rows) {
+      const slug = String(r.slug || '').trim().toLowerCase();
+      const epNum = Math.max(1, Math.floor(Number(r.episode_number) || 1));
+      const embedUrl = String(r.embed_url || '').trim();
+      if (!slug || !embedUrl || isMovieMarkedUnavailable(slug)) continue;
+      const key = `${slug}:${epNum}`;
+      if (!publicEmbedByKey.has(key)) {
+        publicEmbedByKey.set(key, embedUrl);
+      }
+    }
+  }
+
+  return { episodesBySlug, publicEmbedByKey };
+}
+
 export async function listUnverifiedMoviesFromDb(limit = 40): Promise<
   Array<{ slug: string; popularityScore: number }>
 > {

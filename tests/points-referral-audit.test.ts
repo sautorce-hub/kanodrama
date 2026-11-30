@@ -2267,13 +2267,16 @@ test('KanoDrama Points, Anti-Cheat, Referral, Withdrawal & SEO Full Audit', asyn
     const accountHtml = await accountRes.text();
     assert.match(accountHtml, /name="robots" content="noindex, nofollow"/);
 
-    // robots.txt allows /rewards and sitemap-part-1.xml lists /rewards on kano-drama.live
+    // robots.txt allows /rewards & /sitemaps/ and /sitemap.xml + /sitemaps/v2/static.xml list /rewards on kano-drama.live
     const robotsTxt = await fetch(`${baseUrl}/robots.txt`).then((r) => r.text());
     assert.match(robotsTxt, /Allow:\s*\/rewards/);
+    assert.match(robotsTxt, /Allow:\s*\/sitemaps\//);
     assert.match(robotsTxt, /Sitemap:\s*https:\/\/kano-drama\.live\/sitemap\.xml/);
 
     const sitemapIndexXml = await fetch(`${baseUrl}/sitemap.xml`).then((r) => r.text());
-    assert.match(sitemapIndexXml, /https:\/\/kano-drama\.live\/sitemap-part-1\.xml/);
+    assert.match(sitemapIndexXml, /https:\/\/kano-drama\.live\/sitemaps\/v2\/static\.xml/);
+    const staticSitemapXml = await fetch(`${baseUrl}/sitemaps/v2/static.xml`).then((r) => r.text());
+    assert.match(staticSitemapXml, /https:\/\/kano-drama\.live\/rewards/);
     const sitemapPart1Xml = await fetch(`${baseUrl}/sitemap-part-1.xml`).then((r) => r.text());
     assert.match(sitemapPart1Xml, /https:\/\/kano-drama\.live\/rewards/);
 

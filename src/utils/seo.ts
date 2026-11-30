@@ -1370,11 +1370,14 @@ export function syncEpisodePlayerSeo(
   const displayTitle = isMovie
     ? formatMovieDisplayTitle(drama.title, drama.year)
     : drama.title;
+  const isMultiEpisodeMovieSeries = !isMovie || epCount > 1;
+  const canonicalTargetPath =
+    safeEpisodeNumber >= 2 && isMultiEpisodeMovieSeries ? watchPath : detailPath;
   const meta = generateMetadata({
     page: isMovie ? 'movie' : 'drama',
     lang: effectiveLang,
     origin,
-    pathname: detailPath,
+    pathname: canonicalTargetPath,
     title: displayTitle,
     description: episodeDescription,
     providerName: drama.provider,
