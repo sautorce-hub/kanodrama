@@ -1489,7 +1489,6 @@ test('10. Multi-part V2 episode sitemaps paginate large DB catalogs (<= 2,500 UR
       );
 
       const allEpisodeUrls = new Set<string>();
-      let foundDramaVideoXml = false;
       let foundMovieVimeoVideoXml = false;
 
       // Sample first, middle, and last parts + check every part header/size/uniqueness
@@ -1514,6 +1513,12 @@ test('10. Multi-part V2 episode sitemaps paginate large DB catalogs (<= 2,500 UR
         assert.doesNotMatch(xml, /HouseDrama|house-drama|kano-drama\.xyz/i);
         assert.doesNotMatch(xml, /signed-secret-token|supersecret|test-mola-token-seo-audit/i);
         assert.doesNotMatch(xml, /\/api\/stream/i);
+        // Critical GSC invariant: NEVER emit kano-drama.live HTML landing pages in video:player_loc or video:content_loc
+        assert.doesNotMatch(
+          xml,
+          /<video:(?:player_loc|content_loc)[^>]*>https:\/\/(?:www\.)?kano-drama\.live\//i,
+          `Part ${part} must never put kano-drama.live HTML URLs inside video:player_loc or video:content_loc`
+        );
 
         const urls = Array.from(xml.matchAll(/<loc>([^<]+)<\/loc>/g)).map((m) => m[1]);
         assert.ok(urls.length >= 1 && urls.length <= 2500, `Part ${part} URL count=${urls.length} out of bounds`);
@@ -1524,8 +1529,17 @@ test('10. Multi-part V2 episode sitemaps paginate large DB catalogs (<= 2,500 UR
         }
         if (xml.includes('<video:video>')) {
           assert.match(xml, /xmlns:video="http:\/\/www\.google\.com\/schemas\/sitemap-video\/1\.1"/);
-          if (xml.includes('<video:player_loc allow_embed="yes">https://kano-drama.live/dramaboxv2/watch/')) {
-            foundDramaVideoXml = true;
+          const blocks = xml.match(/<url>[\s\S]*?<\/url>/g) || [];
+          for (const block of blocks) {
+            const locMatch = block.match(/<loc>([^<]+)<\/loc>/);
+            const playerMatch = block.match(/<video:player_loc[^>]*>([^<]+)<\/video:player_loc>/);
+            const contentMatch = block.match(/<video:content_loc>([^<]+)<\/video:content_loc>/);
+            if (locMatch && playerMatch) {
+              assert.notEqual(playerMatch[1], locMatch[1], 'video:player_loc must never equal <loc>');
+            }
+            if (locMatch && contentMatch) {
+              assert.notEqual(contentMatch[1], locMatch[1], 'video:content_loc must never equal <loc>');
+            }
           }
           if (xml.includes('midnight-agent-chronicles-2026')) {
             assert.ok(
@@ -1534,18 +1548,24 @@ test('10. Multi-part V2 episode sitemaps paginate large DB catalogs (<= 2,500 UR
               ),
               'Verified public movie Ep 1 embed_url must emit Vimeo player_loc with allow_embed="yes"'
             );
+            const ep2Block = blocks.find((b) =>
+              b.includes('<loc>https://kano-drama.live/movie/watch/midnight-agent-chronicles-2026?ep=2</loc>')
+            );
+            assert.ok(ep2Block, 'Movie Ep 2 <url> must remain in sitemap');
+            assert.equal(
+              ep2Block.includes('<video:video>'),
+              false,
+              'Tokenized movie Ep 2 without a real public video/player URL must omit <video:video> instead of falling back to <loc>'
+            );
             assert.ok(
-              xml.includes(
-                '<video:player_loc allow_embed="yes">https://kano-drama.live/movie/watch/midnight-agent-chronicles-2026?ep=2</video:player_loc>'
-              ),
-              'Tokenized movie Ep 2 embed_url must safely fall back to canonical watch player_loc with allow_embed="yes"'
+              ep2Block.includes('<image:loc>https://img.kano-drama.live/movie-agent.jpg</image:loc>'),
+              'Movie Ep 2 must retain <image:image> even when <video:video> is omitted'
             );
             foundMovieVimeoVideoXml = true;
           }
         }
       }
 
-      assert.equal(foundDramaVideoXml, true, 'Dramas with valid poster + synopsis must emit <video:video>');
       assert.equal(foundMovieVimeoVideoXml, true, 'Verified public movie embed_url must emit <video:video>');
       assert.ok(allEpisodeUrls.has('https://kano-drama.live/dramaboxv2/detail/forbidden-bride'));
       assert.ok(allEpisodeUrls.has('https://kano-drama.live/dramaboxv2/watch/forbidden-bride?ep=42'));
@@ -1590,12 +1610,13 @@ test('10. Multi-part V2 episode sitemaps paginate large DB catalogs (<= 2,500 UR
   );
 });
 
-test('11. Video Sitemap emits compliant tags with allow_embed, recovers SSR/detail synopses, supports MeloLoV2 HEIC OG thumbnails, and rejects fake/tokenized/boilerplate entries', async (t) => {
-  // Unit checks for resolveCompliantVideoMeta (both content_loc + player_loc preserved when both valid)
+test('11. Video Sitemap emits compliant tags only for real external player_loc or public content_loc (.mp4/.m3u8), never uses landing pages/<loc>, recovers SSR synopses + MeloLoV2 HEIC thumbnails, and rejects fake/tokenized/boilerplate entries', async (t) => {
+  // Unit checks for resolveCompliantVideoMeta (both content_loc + external player_loc preserved when both valid)
   assert.deepEqual(
     resolveCompliantVideoMeta({
       rawContentUrl: 'https://cdn.example.com/videos/ep1.mp4',
-      rawEmbedOrVideoUrl: 'https://kano-drama.live/dramaboxv2/watch/coffee-vow',
+      rawEmbedOrVideoUrl: 'https://player.vimeo.com/video/987654321',
+      pageLoc: 'https://kano-drama.live/dramaboxv2/detail/coffee-vow',
       thumbnailLoc: 'https://img.kano-drama.live/coffee-vow.jpg',
       title: 'Coffee Vow Episode 1',
       description: 'Episode 1 - Coffee Vow. A barista uncovers a hidden family heir contract.',
@@ -1606,30 +1627,43 @@ test('11. Video Sitemap emits compliant tags with allow_embed, recovers SSR/deta
       title: 'Coffee Vow Episode 1',
       description: 'Episode 1 - Coffee Vow. A barista uncovers a hidden family heir contract.',
       contentLoc: 'https://cdn.example.com/videos/ep1.mp4',
-      playerLoc: 'https://kano-drama.live/dramaboxv2/watch/coffee-vow',
+      playerLoc: 'https://player.vimeo.com/video/987654321',
       publicationDate: '2026-10-24T19:09:29+07:00',
     }
   );
 
-  // Canonical watch player fallback when direct content URL is tokenized or HLS .m3u8
-  const watchFallback = resolveCompliantVideoMeta({
-    rawContentUrl: 'https://cdn.example.com/videos/ep2.m3u8',
-    rawEmbedOrVideoUrl: 'https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=2',
+  // Clean public HLS .m3u8 is accepted as content_loc; own-origin HTML watch page is rejected (never emitted as player_loc)
+  const cleanHlsOnly = resolveCompliantVideoMeta({
+    rawContentUrl: 'https://cdn.example.com/videos/ep3.m3u8',
+    rawEmbedOrVideoUrl: 'https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=3',
+    pageLoc: 'https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=3',
     thumbnailLoc: 'https://img.kano-drama.live/coffee-vow.jpg',
-    title: 'Coffee Vow Episode 2',
-    description: 'Episode 2 — Coffee Vow. The contract leads to a midnight boardroom showdown.',
+    title: 'Coffee Vow Episode 3',
+    description: 'Episode 3 - Coffee Vow. The contract leads to a midnight boardroom showdown.',
     publicationDate: '2026-11-29',
   });
-  assert.equal(watchFallback?.playerLoc, 'https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=2');
-  assert.equal(watchFallback?.contentLoc, undefined);
+  assert.equal(cleanHlsOnly?.contentLoc, 'https://cdn.example.com/videos/ep3.m3u8');
+  assert.equal(cleanHlsOnly?.playerLoc, undefined);
 
-  // Strict rejections: boilerplate, detail URL as player, /api/stream, /embed/, tokenized .mp4, private host
+  // Strict rejections: KanoDrama HTML /watch/ & /detail/ & /embed/, pageLoc == playerLoc, boilerplate, poster, tokenized, private host, header-gated CDNs
+  assert.equal(
+    resolveCompliantVideoMeta({
+      rawEmbedOrVideoUrl: 'https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=2',
+      pageLoc: 'https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=2',
+      thumbnailLoc: 'https://img.kano-drama.live/coffee-vow.jpg',
+      title: 'Coffee Vow Episode 2',
+      description: 'Real drama synopsis about a coffee empire.',
+      publicationDate: '2026-11-29',
+    }),
+    null
+  );
   assert.equal(
     resolveCompliantVideoMeta({
       rawEmbedOrVideoUrl: 'https://kano-drama.live/dramaboxv2/watch/coffee-vow',
+      pageLoc: 'https://kano-drama.live/dramaboxv2/detail/coffee-vow',
       thumbnailLoc: 'https://img.kano-drama.live/coffee-vow.jpg',
       title: 'Coffee Vow Episode 1',
-      description: 'Watch free Coffee Vow in vertical HD theater mode on KanoDrama.',
+      description: 'Real drama synopsis about a coffee empire.',
       publicationDate: '2026-11-29',
     }),
     null
@@ -1656,7 +1690,48 @@ test('11. Video Sitemap emits compliant tags with allow_embed, recovers SSR/deta
   );
   assert.equal(
     resolveCompliantVideoMeta({
+      rawEmbedOrVideoUrl: 'https://player.example.com/watch/123',
+      pageLoc: 'https://player.example.com/watch/123',
+      thumbnailLoc: 'https://img.kano-drama.live/coffee-vow.jpg',
+      title: 'Coffee Vow',
+      description: 'Real drama synopsis about a coffee empire.',
+      publicationDate: '2026-11-29',
+    }),
+    null
+  );
+  assert.equal(
+    resolveCompliantVideoMeta({
+      rawContentUrl: 'https://img.example.com/poster.jpg',
+      thumbnailLoc: 'https://img.kano-drama.live/coffee-vow.jpg',
+      title: 'Coffee Vow',
+      description: 'Real drama synopsis about a coffee empire.',
+      publicationDate: '2026-11-29',
+    }),
+    null
+  );
+  assert.equal(
+    resolveCompliantVideoMeta({
+      rawContentUrl: 'https://cdn.example.com/ep1.m3u8?wsSecret=abc&wsTime=179999',
+      thumbnailLoc: 'https://img.kano-drama.live/coffee-vow.jpg',
+      title: 'Coffee Vow',
+      description: 'Real drama synopsis about a coffee empire.',
+      publicationDate: '2026-11-29',
+    }),
+    null
+  );
+  assert.equal(
+    resolveCompliantVideoMeta({
       rawEmbedOrVideoUrl: 'https://cdn.example.com/ep1.mp4?Expires=1799999&Signature=abc123',
+      thumbnailLoc: 'https://img.kano-drama.live/coffee-vow.jpg',
+      title: 'Coffee Vow',
+      description: 'Real drama synopsis about a coffee empire.',
+      publicationDate: '2026-11-29',
+    }),
+    null
+  );
+  assert.equal(
+    resolveCompliantVideoMeta({
+      rawContentUrl: 'https://video.cdreader.com/ep1.mp4',
       thumbnailLoc: 'https://img.kano-drama.live/coffee-vow.jpg',
       title: 'Coffee Vow',
       description: 'Real drama synopsis about a coffee empire.',
@@ -1670,6 +1745,16 @@ test('11. Video Sitemap emits compliant tags with allow_embed, recovers SSR/deta
       thumbnailLoc: 'https://img.kano-drama.live/coffee-vow.jpg',
       title: 'Coffee Vow',
       description: 'Real drama synopsis about a coffee empire.',
+      publicationDate: '2026-11-29',
+    }),
+    null
+  );
+  assert.equal(
+    resolveCompliantVideoMeta({
+      rawContentUrl: 'https://cdn.example.com/videos/ep1.mp4',
+      thumbnailLoc: 'https://img.kano-drama.live/coffee-vow.jpg',
+      title: 'Coffee Vow Episode 1',
+      description: 'Watch free Coffee Vow in vertical HD theater mode on KanoDrama.',
       publicationDate: '2026-11-29',
     }),
     null
@@ -1825,8 +1910,12 @@ test('11. Video Sitemap emits compliant tags with allow_embed, recovers SSR/deta
 
       assert.match(xml, /xmlns:video="http:\/\/www\.google\.com\/schemas\/sitemap-video\/1\.1"/);
       assert.doesNotMatch(xml, /secret-signed/i);
-      assert.doesNotMatch(xml, /\.m3u8/i);
       assert.doesNotMatch(xml, /\/api\/proxy/i);
+      assert.doesNotMatch(
+        xml,
+        /<video:(?:player_loc|content_loc)[^>]*>https:\/\/(?:www\.)?kano-drama\.live\//i,
+        'Must NEVER emit kano-drama.live HTML URLs inside video:player_loc or video:content_loc'
+      );
 
       // Parse per-<url> blocks
       const blocks = xml.match(/<url>[\s\S]*?<\/url>/g) || [];
@@ -1836,7 +1925,7 @@ test('11. Video Sitemap emits compliant tags with allow_embed, recovers SSR/deta
         blocks.find((b) => b.includes(`<loc>${loc}</loc>`)) || '';
 
       const coffeeEp1 = findBlock('https://kano-drama.live/dramaboxv2/detail/coffee-vow');
-      assert.ok(coffeeEp1.includes('<video:video>'), 'Coffee Vow Ep 1 must emit <video:video>');
+      assert.ok(coffeeEp1.includes('<video:video>'), 'Coffee Vow Ep 1 with verified public .mp4 must emit <video:video>');
       assert.ok(coffeeEp1.includes('<lastmod>2026-11-29T16:00:00+07:00</lastmod>'));
       assert.ok(coffeeEp1.includes('<changefreq>weekly</changefreq>'));
       assert.ok(coffeeEp1.includes('<priority>0.6</priority>'));
@@ -1849,56 +1938,58 @@ test('11. Video Sitemap emits compliant tags with allow_embed, recovers SSR/deta
       assert.ok(coffeeEp1.includes('<video:title>Coffee Vow Episode 1</video:title>'));
       assert.ok(coffeeEp1.includes('<video:description>Episode 1 - Coffee Vow. Seven years ago,'));
       assert.ok(
-        coffeeEp1.includes('<video:player_loc allow_embed="yes">https://kano-drama.live/dramaboxv2/watch/coffee-vow</video:player_loc>')
+        coffeeEp1.includes('<video:content_loc>https://cdn.public-drama.live/7701/ep1.mp4</video:content_loc>')
       );
+      assert.equal(coffeeEp1.includes('<video:player_loc'), false);
       assert.ok(coffeeEp1.includes('<video:publication_date>2026-11-29T16:00:00+07:00</video:publication_date>'));
 
       const coffeeEp2 = findBlock('https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=2');
-      assert.ok(coffeeEp2.includes('<video:video>'), 'Coffee Vow Ep 2 must emit <video:video>');
+      assert.ok(coffeeEp2.length > 0, 'Coffee Vow Ep 2 <url> must remain in sitemap');
+      assert.equal(
+        coffeeEp2.includes('<video:video>'),
+        false,
+        'Tokenized ep2.mp4?token=... without external player must omit <video:video> instead of falling back to <loc>'
+      );
       assert.ok(coffeeEp2.includes('<changefreq>weekly</changefreq>'));
       assert.ok(coffeeEp2.includes('<priority>0.6</priority>'));
       assert.ok(coffeeEp2.includes('<image:title>Coffee Vow</image:title>'), 'image:title on Ep 2 must match drama title');
-      assert.ok(coffeeEp2.includes('<video:title>Coffee Vow Episode 2</video:title>'));
-      assert.ok(coffeeEp2.includes('<video:description>Episode 2 - Coffee Vow. Seven years ago,'));
-      assert.ok(coffeeEp2.includes('<video:player_loc allow_embed="yes">https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=2</video:player_loc>'));
       assert.equal(coffeeEp2.includes('<video:content_loc>'), false);
+      assert.equal(coffeeEp2.includes('<video:player_loc'), false);
 
       const coffeeEp3 = findBlock('https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=3');
-      assert.ok(coffeeEp3.includes('<video:video>'));
+      assert.ok(coffeeEp3.includes('<video:video>'), 'Coffee Vow Ep 3 with clean public .m3u8 must emit <video:video>');
       assert.ok(coffeeEp3.includes('<video:title>Coffee Vow Episode 3</video:title>'));
       assert.ok(coffeeEp3.includes('<video:description>Episode 3 - Coffee Vow. Seven years ago,'));
-      assert.ok(coffeeEp3.includes('<video:player_loc allow_embed="yes">https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=3</video:player_loc>'));
+      assert.ok(
+        coffeeEp3.includes('<video:content_loc>https://cdn.public-drama.live/7701/ep3.m3u8</video:content_loc>')
+      );
+      assert.equal(coffeeEp3.includes('<video:player_loc'), false);
       assert.ok(coffeeEp3.includes('finally revealed in court.</video:description>'));
       assert.ok(coffeeEp3.includes('<video:publication_date>2026-11-29T16:00:00+07:00</video:publication_date>'));
 
-      // ReelShortV2 drama with empty catalog synopsis recovers synopsis from ssr:drama:* cache on all episodes
+      // ReelShortV2 drama without real video/player URLs still recovers SSR synopsis in <image:caption> and omits fake <video:video>
       const reelEp2 = findBlock('https://kano-drama.live/reelshortv2/watch/uncle-william-promise?ep=2');
-      assert.ok(reelEp2.includes('<video:video>'), 'ReelShortV2 Ep 2 must emit <video:video> via SSR cache synopsis');
-      assert.ok(reelEp2.includes('<video:title>Uncle William Promise Episode 2</video:title>'));
-      assert.ok(reelEp2.includes('Episode 2 - Uncle William Promise. After saving powerful businessman William'));
-      assert.ok(
-        reelEp2.includes(
-          '<video:player_loc allow_embed="yes">https://kano-drama.live/reelshortv2/watch/uncle-william-promise?ep=2</video:player_loc>'
-        )
+      assert.ok(reelEp2.length > 0);
+      assert.equal(
+        reelEp2.includes('<video:video>'),
+        false,
+        'ReelShortV2 Ep 2 without real video/player URL must omit <video:video> (never emit <loc> as player_loc)'
       );
+      assert.ok(reelEp2.includes('After saving powerful businessman William'));
 
-      // MeloLoV2 drama with HEIC poster + mola:/melolo/detail synopsis emits direct unproxied CDN poster URL + <video:video>
+      // MeloLoV2 drama with HEIC poster + mola:/melolo/detail synopsis emits direct unproxied CDN <image:loc> without fake <video:video>
       const meloloEp2 = findBlock('https://kano-drama.live/melolov2/watch/from-penny-to-heir?ep=2');
-      assert.ok(meloloEp2.includes('<video:video>'), 'MeloLoV2 Ep 2 must emit <video:video> with direct CDN cover');
+      assert.ok(meloloEp2.length > 0);
       assert.equal(meloloEp2.includes('/api/og?url='), false, 'Should NOT wrap direct HTTPS poster in /api/og?url=');
       assert.ok(
         meloloEp2.includes('<image:loc>https://p16-novel-sign.fizzopic.org/novel-images/poster7705.heic?'),
         'MeloLoV2 cover should emit direct unproxied original CDN URL'
       );
-      assert.ok(
-        meloloEp2.includes('<video:thumbnail_loc>https://p16-novel-sign.fizzopic.org/novel-images/poster7705.heic?'),
-        'video:thumbnail_loc should match direct image:loc URL'
-      );
       assert.ok(meloloEp2.includes('mysterious chair of the city grand chamber.'));
-      assert.ok(
-        meloloEp2.includes(
-          '<video:player_loc allow_embed="yes">https://kano-drama.live/melolov2/watch/from-penny-to-heir?ep=2</video:player_loc>'
-        )
+      assert.equal(
+        meloloEp2.includes('<video:video>'),
+        false,
+        'MeloLoV2 Ep 2 without real video/player URL must omit <video:video> (never emit <loc> as player_loc)'
       );
 
       // Missing synopsis or boilerplate-only synopsis MUST stay in <url> sitemap WITHOUT fake <video:video>

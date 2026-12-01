@@ -4446,8 +4446,9 @@ export async function listMovieEpisodesAndSourcesForSitemapFromDb(
       embed_url?: string;
       stream_url?: string;
       raw_url?: string;
+      headers_json?: Record<string, unknown> | null;
     }>(
-      `SELECT ms.slug, ms.episode_number, ms.embed_url, ms.stream_url, ms.raw_url
+      `SELECT ms.slug, ms.episode_number, ms.embed_url, ms.stream_url, ms.raw_url, ms.headers_json
        FROM movie_sources ms
        INNER JOIN movies m ON m.slug = ms.slug
        WHERE m.is_available = TRUE
@@ -4463,6 +4464,22 @@ export async function listMovieEpisodesAndSourcesForSitemapFromDb(
     ),
   ]);
 
+  const isCandidateExternalEmbed = (rawUrl: string): boolean => {
+    if (!rawUrl || !rawUrl.startsWith('https://')) return false;
+    if (/\/api\/(?:stream|proxy|mola|lk21|lookseries)|api\.molatv\.id/i.test(rawUrl)) {
+      return false;
+    }
+    try {
+      const host = new URL(rawUrl).hostname.toLowerCase();
+      if (host === 'kano-drama.live' || host.endsWith('.kano-drama.live')) {
+        return false;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   if (epRes) {
     for (const r of epRes.rows) {
       const slug = String(r.slug || '').trim().toLowerCase();
@@ -4477,13 +4494,9 @@ export async function listMovieEpisodesAndSourcesForSitemapFromDb(
         });
         episodesBySlug.set(slug, list);
       }
-      const key = `${slug}:${epNum}`;
-      if (!publicContentByKey.has(key)) {
-        const directCand = String(r.raw_url || r.stream_url || '').trim();
-        if (directCand) {
-          publicContentByKey.set(key, directCand);
-        }
-      }
+      // Note: LK21/LookSeries direct stream URLs (stream_url / raw_url) are proxy-wrapped or
+      // Referer/header-gated CDNs, so only non-LookSeries clean direct .mp4 files in raw_url without
+      // proxy wrappers are considered if ever explicitly provided.
     }
   }
 
@@ -4492,14 +4505,10 @@ export async function listMovieEpisodesAndSourcesForSitemapFromDb(
       const slug = String(r.slug || '').trim().toLowerCase();
       const epNum = Math.max(1, Math.floor(Number(r.episode_number) || 1));
       const embedUrl = String(r.embed_url || '').trim();
-      const directUrl = String(r.raw_url || r.stream_url || '').trim();
       if (!slug || isMovieMarkedUnavailable(slug)) continue;
       const key = `${slug}:${epNum}`;
-      if (embedUrl && !publicEmbedByKey.has(key)) {
+      if (embedUrl && !publicEmbedByKey.has(key) && isCandidateExternalEmbed(embedUrl)) {
         publicEmbedByKey.set(key, embedUrl);
-      }
-      if (directUrl && !publicContentByKey.has(key)) {
-        publicContentByKey.set(key, directUrl);
       }
     }
   }

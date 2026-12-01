@@ -3165,9 +3165,9 @@ export interface SitemapCachedDetailEnrichment {
   dramaMetaByDrama: Map<string, SitemapCachedDramaMeta>;
 }
 
-const DIRECT_VIDEO_FILE_URL_RE = /\.(?:mp4|webm|m4v|mov)(?:$|[?#])/i;
+const DIRECT_VIDEO_FILE_URL_RE = /\.(?:mp4|webm|m4v|mov|m3u8)(?:$|[?#])/i;
 const TOKEN_OR_SIGNED_MEDIA_URL_RE =
-  /(?:[?&](?:token|api_key|apikey|st|sig|signature|expires|x-amz-signature|x-goog-signature|policy|key-pair-id|sign|auth_key|hdnea|auth|secret|cookie|session)=|\/api\/(?:stream|proxy|mola))/i;
+  /(?:[?&](?:token|api_key|apikey|st|sig|signature|expires|expire|x-expires|x-amz-signature|x-goog-signature|x-signature|policy|key-pair-id|sign|auth_key|hdnea|hdntl|wssecret|wstime|rk3s|auth|secret|cookie|session|verify|access_token)=|\/api\/(?:stream|proxy|mola|lk21|lookseries)|\/decrypt(?:$|\/|\?)|api\.molatv\.id|cdreader\.com|kano-drama\.live)/i;
 const SITEMAP_FEED_BOILERPLATE_DESC_RE =
   /^(?:Watch free .+ in vertical HD theater mode on KanoDrama\.?|Tonton gratis .+ dalam mode teater HD vertikal di KanoDrama\.?|在 KanoDrama 免费观看《.+》竖屏高清剧场版。?|Xem miễn phí .+ chất lượng HD màn hình dọc trên KanoDrama\.?|No\s+(?:description|synopsis|summary|intro)|Coming\s+soon|TBA|N\/A|-|\.{2,})$/i;
 
@@ -3189,6 +3189,10 @@ function pickPublicDirectVideoUrl(rawEp: Record<string, unknown>): string | unde
   for (const k of [
     'mp4Url',
     'mp4_url',
+    'hlsUrl',
+    'hls_url',
+    'm3u8Url',
+    'm3u8_url',
     'videoUrl',
     'video_url',
     'playUrl',
@@ -3212,6 +3216,10 @@ function pickPublicDirectVideoUrl(rawEp: Record<string, unknown>): string | unde
       for (const k of [
         'mp4Url',
         'mp4_url',
+        'hlsUrl',
+        'hls_url',
+        'm3u8Url',
+        'm3u8_url',
         'videoUrl',
         'video_url',
         'url',
@@ -3234,9 +3242,30 @@ function pickPublicDirectVideoUrl(rawEp: Record<string, unknown>): string | unde
 
   for (const cand of candidates) {
     if (!cand.startsWith('https://')) continue;
-    if (!DIRECT_VIDEO_FILE_URL_RE.test(cand)) continue;
     if (TOKEN_OR_SIGNED_MEDIA_URL_RE.test(cand)) continue;
-    return cand;
+    try {
+      const parsed = new URL(cand);
+      if (parsed.protocol !== 'https:') continue;
+      const host = parsed.hostname.toLowerCase();
+      if (
+        !host ||
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal') ||
+        host === 'kano-drama.live' ||
+        host.endsWith('.kano-drama.live') ||
+        host === 'api.molatv.id' ||
+        host === 'cdreader.com' ||
+        host.endsWith('.cdreader.com')
+      ) {
+        continue;
+      }
+      if (!DIRECT_VIDEO_FILE_URL_RE.test(parsed.pathname)) continue;
+      return parsed.toString();
+    } catch {
+      continue;
+    }
   }
   return undefined;
 }

@@ -44,7 +44,7 @@ const LEGACY_SITEMAP_BLOCK_RE = /(?:housedrama|house-drama|kano-drama\.xyz)/i;
 const LEGACY_ID_SUFFIX_SLUG_RE =
   /(?:^|-)(?:dram|book|db|ns|ar|ml|rs|sm|gs|fr|dw|fl|vg|fx|dd|ff|sr|vs|ct|md|fd|fs|ts|hs|pd|id)-\d{2,}$|-\d{5,}$/i;
 const SECRET_OR_INTERNAL_URL_RE =
-  /(?:^|[?&/])(token|api_key|apikey|st|sig|signature|expires|x-amz-signature|x-goog-signature|policy|key-pair-id|sign|auth_key|hdnea|auth|secret|cookie|session)=|\/api\/(?:stream|proxy|mola|lk21\/proxy|lookseries\/proxy)|api\.molatv\.id|\/embed(?:\/|$)/i;
+  /(?:^|[?&/])(token|api_key|apikey|st|sig|signature|expires|expire|x-expires|x-amz-signature|x-goog-signature|x-signature|policy|key-pair-id|sign|auth_key|hdnea|hdntl|wssecret|wstime|rk3s|auth|secret|cookie|session|verify|access_token)=|\/api\/(?:stream|proxy|mola|lk21\/proxy|lookseries\/proxy)|\/decrypt(?:$|\/|\?)|api\.molatv\.id/i;
 const IMAGE_SECRET_OR_INTERNAL_URL_RE =
   /(?:^|[?&/])(token|api_key|apikey|st|auth|secret|cookie|session)=|\/api\/(?:stream|proxy|mola|lk21\/proxy|lookseries\/proxy)|api\.molatv\.id|\/embed(?:\/|$)/i;
 const BOILERPLATE_VIDEO_DESC_RE =
@@ -350,30 +350,36 @@ function buildEpisodeVideoTitleAndDescription(input: {
   return { videoTitle, videoDescription };
 }
 
-function isAllowedCanonicalWatchPlayerUrl(
-  parsed: URL,
-  siteOrigin = DEFAULT_SITE_ORIGIN
-): boolean {
-  const expectedHost = new URL(siteOrigin).hostname.toLowerCase();
-  if (parsed.hostname.toLowerCase() !== expectedHost) return false;
-  if (parsed.protocol !== 'https:') return false;
-  const pathOnly = parsed.pathname;
-  if (pathOnly.includes('//') || pathOnly.includes('%25')) return false;
-  if (!/^\/([^/]+)\/watch\/([^/]+)$/i.test(pathOnly)) return false;
+const DIRECT_VIDEO_PATH_RE = /\.(?:mp4|webm|m4v|mov|m3u8)$/i;
+const NON_VIDEO_ASSET_OR_META_PATH_RE =
+  /\.(?:jpg|jpeg|png|webp|heic|gif|svg|avif|bmp|ico|json|xml|txt|css|js|woff2?)$/i;
 
-  const query = parsed.search;
-  if (query) {
-    const epMatch = query.match(/^\?ep=(\d+)$/);
-    if (!epMatch || Number(epMatch[1]) < 2) return false;
+function isOwnOrRestrictedVideoHost(hostname: string, expectedOriginHost: string): boolean {
+  const h = hostname.toLowerCase();
+  return (
+    h === expectedOriginHost ||
+    h.endsWith(`.${expectedOriginHost}`) ||
+    h === 'api.molatv.id' ||
+    h.endsWith('.api.molatv.id') ||
+    h === 'cdreader.com' ||
+    h.endsWith('.cdreader.com')
+  );
+}
+
+function normalizeComparableUrl(rawUrl: string | null | undefined): string | null {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return null;
+  try {
+    return new URL(trimmed).toString();
+  } catch {
+    return null;
   }
-
-  const normalizedCheck = sanitizeSitemapLoc(parsed.toString(), siteOrigin);
-  return Boolean(normalizedCheck);
 }
 
 export function resolveCompliantVideoMeta(input: {
   rawEmbedOrVideoUrl?: string | null;
   rawContentUrl?: string | null;
+  pageLoc?: string | null;
   thumbnailLoc?: string | null;
   title: string;
   description: string;
@@ -398,6 +404,7 @@ export function resolveCompliantVideoMeta(input: {
       );
 
   const expectedOriginHost = new URL(DEFAULT_SITE_ORIGIN).hostname.toLowerCase();
+  const normalizedPageLoc = normalizeComparableUrl(input.pageLoc);
 
   const validateDirectContentUrl = (rawCandidate: string | null | undefined): string | null => {
     const raw = String(rawCandidate || '').trim();
@@ -408,16 +415,19 @@ export function resolveCompliantVideoMeta(input: {
       const parsed = new URL(raw);
       if (parsed.protocol !== 'https:') return null;
       if (isPrivateOrLocalHost(parsed.hostname)) return null;
-      if (parsed.hostname.toLowerCase() === expectedOriginHost) return null;
-      if (/\.(?:m3u8)(?:$|\?)/i.test(parsed.pathname)) return null;
-      if (!/\.(?:mp4|webm|m4v|mov)$/i.test(parsed.pathname)) return null;
-      return parsed.toString();
+      if (isOwnOrRestrictedVideoHost(parsed.hostname, expectedOriginHost)) return null;
+      if (NON_VIDEO_ASSET_OR_META_PATH_RE.test(parsed.pathname)) return null;
+      if (/\/api\//i.test(parsed.pathname)) return null;
+      if (!DIRECT_VIDEO_PATH_RE.test(parsed.pathname)) return null;
+      const normalized = parsed.toString();
+      if (normalizedPageLoc && normalized === normalizedPageLoc) return null;
+      return normalized;
     } catch {
       return null;
     }
   };
 
-  const validatePlayerOrFallbackUrl = (
+  const validateExternalPlayerOrDirectUrl = (
     rawCandidate: string | null | undefined
   ): { contentLoc?: string; playerLoc?: string } | null => {
     const raw = String(rawCandidate || '').trim();
@@ -432,25 +442,21 @@ export function resolveCompliantVideoMeta(input: {
     }
     if (parsed.protocol !== 'https:') return null;
     if (isPrivateOrLocalHost(parsed.hostname)) return null;
+    if (isOwnOrRestrictedVideoHost(parsed.hostname, expectedOriginHost)) return null;
+    if (NON_VIDEO_ASSET_OR_META_PATH_RE.test(parsed.pathname)) return null;
+    if (/\/api\//i.test(parsed.pathname)) return null;
 
-    if (parsed.hostname.toLowerCase() === expectedOriginHost) {
-      if (!isAllowedCanonicalWatchPlayerUrl(parsed, DEFAULT_SITE_ORIGIN)) {
-        return null;
-      }
-      return { playerLoc: parsed.toString() };
-    }
+    const normalized = parsed.toString();
+    if (normalizedPageLoc && normalized === normalizedPageLoc) return null;
 
-    if (/\.(?:mp4|webm|m4v|mov)$/i.test(parsed.pathname)) {
-      return { contentLoc: parsed.toString() };
+    if (DIRECT_VIDEO_PATH_RE.test(parsed.pathname)) {
+      return { contentLoc: normalized };
     }
-    if (/\.(?:m3u8)(?:$|\?)/i.test(parsed.pathname)) {
-      return null;
-    }
-    return { playerLoc: parsed.toString() };
+    return { playerLoc: normalized };
   };
 
   const validContentLoc = validateDirectContentUrl(input.rawContentUrl);
-  const resolvedLoc = validatePlayerOrFallbackUrl(input.rawEmbedOrVideoUrl);
+  const resolvedLoc = validateExternalPlayerOrDirectUrl(input.rawEmbedOrVideoUrl);
 
   if (validContentLoc) {
     return {
@@ -594,7 +600,9 @@ function sliceDynamicEpisodeEntries(
             });
           detailVideo =
             resolveCompliantVideoMeta({
-              rawEmbedOrVideoUrl: ep1Meta?.playerLoc || g.watchBaseLoc,
+              rawContentUrl: ep1Meta?.contentLoc,
+              rawEmbedOrVideoUrl: ep1Meta?.playerLoc,
+              pageLoc: g.detailLoc,
               thumbnailLoc: g.image.loc,
               title: videoTitle,
               description: videoDescription,
@@ -637,7 +645,9 @@ function sliceDynamicEpisodeEntries(
             });
           epVideo =
             resolveCompliantVideoMeta({
-              rawEmbedOrVideoUrl: epMeta?.playerLoc || epWatchLoc,
+              rawContentUrl: epMeta?.contentLoc,
+              rawEmbedOrVideoUrl: epMeta?.playerLoc,
+              pageLoc: epWatchLoc,
               thumbnailLoc: g.image.loc,
               title: videoTitle,
               description: videoDescription,
@@ -1180,7 +1190,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         const isMultiEpisodeSeries = input.movieType === 'series' && dbEps.length > 1;
         const episodeOverrides = new Map<number, DynamicEpisodeOverride>();
 
-        const isSafeEmbedOrWatchUrl = (rawCandidate?: string | null): boolean => {
+        const isSafeExternalPlayerUrl = (rawCandidate?: string | null): boolean => {
           const raw = String(rawCandidate || '').trim();
           if (!raw || SECRET_OR_INTERNAL_URL_RE.test(raw) || LEGACY_SITEMAP_BLOCK_RE.test(raw)) {
             return false;
@@ -1190,12 +1200,15 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
             if (parsed.protocol !== 'https:' || isPrivateOrLocalHost(parsed.hostname)) {
               return false;
             }
-            if (/\.(?:m3u8)(?:$|\?)/i.test(parsed.pathname)) {
+            const expectedHost = new URL(siteOrigin).hostname.toLowerCase();
+            if (isOwnOrRestrictedVideoHost(parsed.hostname, expectedHost)) {
               return false;
             }
-            const expectedHost = new URL(siteOrigin).hostname.toLowerCase();
-            if (parsed.hostname.toLowerCase() === expectedHost) {
-              return isAllowedCanonicalWatchPlayerUrl(parsed, siteOrigin);
+            if (NON_VIDEO_ASSET_OR_META_PATH_RE.test(parsed.pathname) || /\/api\//i.test(parsed.pathname)) {
+              return false;
+            }
+            if (DIRECT_VIDEO_PATH_RE.test(parsed.pathname)) {
+              return false;
             }
             return true;
           } catch {
@@ -1212,7 +1225,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         episodeOverrides.set(1, {
           title: ep1DbMeta?.title || undefined,
           lastmod: ep1Lastmod,
-          playerLoc: isSafeEmbedOrWatchUrl(ep1EmbedRaw) ? ep1EmbedRaw : watchBaseLoc,
+          playerLoc: isSafeExternalPlayerUrl(ep1EmbedRaw) ? ep1EmbedRaw : undefined,
           contentLoc: ep1ContentRaw,
         });
 
@@ -1239,7 +1252,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
             episodeOverrides.set(ep.episodeNumber, {
               title: ep.title || undefined,
               lastmod: epLastmod,
-              playerLoc: isSafeEmbedOrWatchUrl(epEmbedRaw) ? epEmbedRaw : epLoc,
+              playerLoc: isSafeExternalPlayerUrl(epEmbedRaw) ? epEmbedRaw : undefined,
               contentLoc: epContentRaw,
             });
           }
