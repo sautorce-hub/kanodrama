@@ -3118,3 +3118,249 @@ export async function getCachedDramasForSitemap(limit = 2000): Promise<{
     providers: Array.from(providerSet),
   };
 }
+
+export interface SitemapCachedEpisodeMeta {
+  title?: string;
+  contentLoc?: string;
+  updatedAt?: number;
+}
+
+const DIRECT_VIDEO_FILE_URL_RE = /\.(?:mp4|webm|m4v|mov)(?:$|[?#])/i;
+const TOKEN_OR_SIGNED_MEDIA_URL_RE =
+  /(?:[?&](?:token|api_key|apikey|st|sig|signature|expires|x-amz-signature|x-goog-signature|policy|key-pair-id|sign|auth_key|hdnea|auth|secret|cookie|session)=|\/api\/(?:stream|proxy|mola))/i;
+
+function pickPublicDirectVideoUrl(rawEp: Record<string, unknown>): string | undefined {
+  const candidates: string[] = [];
+  const pushIfString = (v: unknown) => {
+    if (typeof v === 'string' && v.trim()) {
+      candidates.push(v.trim());
+    }
+  };
+
+  for (const k of [
+    'mp4Url',
+    'mp4_url',
+    'videoUrl',
+    'video_url',
+    'playUrl',
+    'play_url',
+    'directUrl',
+    'direct_url',
+    'rawUrl',
+    'raw_url',
+    'url',
+    'src',
+  ]) {
+    pushIfString(rawEp[k]);
+  }
+
+  for (const listKey of ['cdnList', 'videoList', 'qualities', 'streamList', 'streams']) {
+    const arr = rawEp[listKey];
+    if (!Array.isArray(arr)) continue;
+    for (const item of arr) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      for (const k of [
+        'mp4Url',
+        'mp4_url',
+        'videoUrl',
+        'video_url',
+        'url',
+        'videoPath',
+        'directUrl',
+        'direct_url',
+      ]) {
+        pushIfString(obj[k]);
+      }
+      if (Array.isArray(obj.videoPathList)) {
+        for (const vp of obj.videoPathList) {
+          if (vp && typeof vp === 'object') {
+            pushIfString((vp as Record<string, unknown>).videoPath);
+            pushIfString((vp as Record<string, unknown>).url);
+          }
+        }
+      }
+    }
+  }
+
+  for (const cand of candidates) {
+    if (!cand.startsWith('https://')) continue;
+    if (!DIRECT_VIDEO_FILE_URL_RE.test(cand)) continue;
+    if (TOKEN_OR_SIGNED_MEDIA_URL_RE.test(cand)) continue;
+    return cand;
+  }
+  return undefined;
+}
+
+function isDistinctCachedEpisodeTitle(rawTitle: string, epNum: number): boolean {
+  const clean = cleanText(rawTitle);
+  if (!clean || clean.length < 2) return false;
+  if (/^(?:<nil>|nil|null|undefined|n\/a|na|none|-)$/i.test(clean)) return false;
+  if (clean === String(epNum)) return false;
+  if (/^(?:ep|eps|episode|episodio|tập|ตอนที่|第)?\s*\d+(?:\s*[话集화話])?$/i.test(clean)) {
+    return false;
+  }
+  return true;
+}
+
+export async function getCachedEpisodeMetaForSitemap(): Promise<
+  Map<string, Map<number, SitemapCachedEpisodeMeta>>
+> {
+  const out = new Map<string, Map<number, SitemapCachedEpisodeMeta>>();
+
+  const recordEpisode = (
+    provider: string,
+    bookId: string,
+    epNum: number,
+    meta: SitemapCachedEpisodeMeta
+  ) => {
+    if (!provider || !bookId || !Number.isFinite(epNum) || epNum < 1) return;
+    if (!meta.title && !meta.contentLoc) return;
+    const key = `${provider}:${bookId}`;
+    let epMap = out.get(key);
+    if (!epMap) {
+      epMap = new Map<number, SitemapCachedEpisodeMeta>();
+      out.set(key, epMap);
+    }
+    const prev = epMap.get(epNum);
+    epMap.set(epNum, {
+      title: meta.title || prev?.title,
+      contentLoc: meta.contentLoc || prev?.contentLoc,
+      updatedAt: meta.updatedAt || prev?.updatedAt,
+    });
+  };
+
+  const ingestPayload = (cacheKey: string, payloadJson: string, updatedAt?: number) => {
+    try {
+      if (cacheKey.startsWith('ssr:drama:')) {
+        const rest = cacheKey.slice('ssr:drama:'.length);
+        const sep = rest.indexOf(':');
+        if (sep <= 0) return;
+        const provider = normalizeMediaProviderName(rest.slice(0, sep));
+        const bookId = cleanText(rest.slice(sep + 1));
+        if (!provider || !bookId || provider === 'LK21' || provider === 'LookSeries') return;
+        const parsed = JSON.parse(payloadJson) as {
+          episodes?: Array<Record<string, unknown>>;
+        };
+        if (!Array.isArray(parsed.episodes)) return;
+        for (const ep of parsed.episodes) {
+          const epNum = Math.floor(Number(ep?.episodeNumber) || 0);
+          if (epNum < 1) continue;
+          const rawTitle = cleanText(ep?.title);
+          const contentLoc = pickPublicDirectVideoUrl(ep);
+          recordEpisode(provider, bookId, epNum, {
+            title: isDistinctCachedEpisodeTitle(rawTitle, epNum) ? rawTitle : undefined,
+            contentLoc,
+            updatedAt,
+          });
+        }
+        return;
+      }
+
+      const molaEpMatch = cacheKey.match(/^mola:\/([^/?]+)\/(allepisode|episodes|chapter)/i);
+      if (molaEpMatch) {
+        const segment = molaEpMatch[1].toLowerCase();
+        if (segment === 'lk21' || segment === 'lookseries') return;
+        const provider = resolveProviderFromMolaSegment(segment) || 'DramaBoxV2';
+        const qIndex = cacheKey.indexOf('?');
+        const params = qIndex >= 0 ? new URLSearchParams(cacheKey.slice(qIndex + 1)) : null;
+        const bookId = cleanText(
+          params?.get('book_id') ??
+            params?.get('bookId') ??
+            params?.get('drama_id') ??
+            params?.get('playlet_id') ??
+            params?.get('album_id') ??
+            params?.get('id')
+        );
+        if (!bookId) return;
+
+        const json = JSON.parse(payloadJson) as Record<string, unknown>;
+        const dataObj =
+          json?.data && !Array.isArray(json.data) && typeof json.data === 'object'
+            ? (json.data as Record<string, unknown>)
+            : null;
+        const rawEps = Array.isArray(json.episodes)
+          ? (json.episodes as Record<string, unknown>[])
+          : Array.isArray(json.chapterList)
+          ? (json.chapterList as Record<string, unknown>[])
+          : Array.isArray(dataObj?.chapterList)
+          ? (dataObj.chapterList as Record<string, unknown>[])
+          : Array.isArray(dataObj?.episodes)
+          ? (dataObj.episodes as Record<string, unknown>[])
+          : Array.isArray(json.data)
+          ? (json.data as Record<string, unknown>[])
+          : [];
+        if (rawEps.length === 0) return;
+
+        const rawIndices = rawEps
+          .map((ep) => {
+            const rawVal = ep.chapterIndex ?? ep.episodeIndex ?? ep.episode;
+            if (rawVal === null || rawVal === undefined || rawVal === '') return -1;
+            const n = Number(rawVal);
+            return Number.isFinite(n) && n >= 0 ? Math.floor(n) : -1;
+          })
+          .filter((n) => n >= 0);
+        const hasZeroBased = rawIndices.length > 0 && Math.min(...rawIndices) === 0;
+
+        rawEps.forEach((ep, idx) => {
+          const rawVal = ep.chapterIndex ?? ep.episodeIndex ?? ep.episode;
+          const parsedVal =
+            rawVal !== null && rawVal !== undefined && rawVal !== '' ? Number(rawVal) : NaN;
+          const epNum =
+            Number.isFinite(parsedVal) && parsedVal >= 0
+              ? hasZeroBased
+                ? Math.floor(parsedVal) + 1
+                : Math.max(1, Math.floor(parsedVal))
+              : idx + 1;
+          const rawTitle = cleanText(ep.chapterName ?? ep.title);
+          const contentLoc = pickPublicDirectVideoUrl(ep);
+          recordEpisode(provider, bookId, epNum, {
+            title: isDistinctCachedEpisodeTitle(rawTitle, epNum) ? rawTitle : undefined,
+            contentLoc,
+            updatedAt,
+          });
+        });
+      }
+    } catch {
+      // Ignore malformed cached payload
+    }
+  };
+
+  for (const [cacheKey, cached] of memoryApiCache.entries()) {
+    if (cached.statusCode >= 200 && cached.statusCode < 300) {
+      ingestPayload(cacheKey, cached.payloadJson, cached.updatedAt);
+    }
+  }
+
+  try {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const dbRes = await Promise.race([
+      dbQuery<{
+        cache_key: string;
+        payload_json: string;
+        updated_at: string | number;
+      }>(
+        "SELECT cache_key, payload_json, updated_at FROM api_response_cache WHERE cache_key LIKE 'ssr:drama:%' ORDER BY updated_at DESC LIMIT 400"
+      ).catch(() => null),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), 1500);
+      }),
+    ]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+
+    if (dbRes) {
+      for (const row of dbRes.rows) {
+        ingestPayload(
+          String(row.cache_key || ''),
+          String(row.payload_json || ''),
+          Number(row.updated_at) || undefined
+        );
+      }
+    }
+  } catch {
+    // Ignore DB cache fallback failure
+  }
+
+  return out;
+}

@@ -5,17 +5,25 @@ import {
   listMovieEpisodesAndSourcesForSitemapFromDb,
   listMoviesForSitemapFromDb,
 } from './db.ts';
-import { getCachedDramasForSitemap } from './homeCache.ts';
+import {
+  getCachedDramasForSitemap,
+  getCachedEpisodeMetaForSitemap,
+  type SitemapCachedEpisodeMeta,
+} from './homeCache.ts';
 import { getLk21Home } from './lk21Service.ts';
 import { getLookSeriesFeed } from './lookseriesService.ts';
 import {
   getProviderRouteSlug,
   PROVIDER_SLUG_MAP,
 } from '../src/constants/providerLogos.ts';
-import { DEFAULT_SITE_ORIGIN } from '../src/i18n/helpers.ts';
-import type { ProviderName } from '../src/types/drama.ts';
+import {
+  DEFAULT_SITE_ORIGIN,
+  detectLanguageFromContent,
+} from '../src/i18n/helpers.ts';
+import type { LanguageCode, ProviderName } from '../src/types/drama.ts';
 import { CURATED_PROGRAMMATIC_PAGES } from '../src/utils/programmaticSeo.ts';
 import {
+  cleanSeoDescription,
   hasStrictLegacyProviderIdSuffix,
   resolveCanonicalDramaSlug,
 } from '../src/utils/seo.ts';
@@ -26,6 +34,7 @@ export const SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE = 2500;
 export const SITEMAP_LEGACY_MAX_URLS_PER_FILE = 1200;
 export const SITEMAP_MAX_EPISODES_PER_TITLE = 500;
 const SITEMAP_MAX_XML_BYTES = 45 * 1024 * 1024; // Safety margin below Google's 50 MB uncompressed cap
+const SITEMAP_MAX_CACHED_PART_XMLS = 64;
 
 const SITEMAP_CACHE_TTL_MS = 10 * 60 * 1000;
 const SITEMAP_COLD_CACHE_TTL_MS = 60 * 1000;
@@ -38,7 +47,9 @@ const LEGACY_SITEMAP_BLOCK_RE = /(?:housedrama|house-drama|kano-drama\.xyz)/i;
 const LEGACY_ID_SUFFIX_SLUG_RE =
   /(?:^|-)(?:dram|book|db|ns|ar|ml|rs|sm|gs|fr|dw|fl|vg|fx|dd|ff|sr|vs|ct|md|fd|fs|ts|hs|pd|id)-\d{2,}$|-\d{5,}$/i;
 const SECRET_OR_INTERNAL_URL_RE =
-  /(?:^|[?&/])(token|api_key|apikey|st|sig|signature|auth|secret|cookie|session)=|\/api\/(?:stream|proxy|mola|lk21\/proxy|lookseries\/proxy)|api\.molatv\.id|\/embed(?:\/|$)/i;
+  /(?:^|[?&/])(token|api_key|apikey|st|sig|signature|expires|x-amz-signature|x-goog-signature|policy|key-pair-id|sign|auth_key|hdnea|auth|secret|cookie|session)=|\/api\/(?:stream|proxy|mola|lk21\/proxy|lookseries\/proxy)|api\.molatv\.id|\/embed(?:\/|$)/i;
+const BOILERPLATE_VIDEO_DESC_RE =
+  /^(?:Watch free .+ in vertical HD theater mode on KanoDrama\.?|Tonton gratis .+ dalam mode teater HD vertikal di KanoDrama\.?|在 KanoDrama 免费观看《.+》竖屏高清剧场版。?|Xem miễn phí .+ chất lượng HD màn hình dọc trên KanoDrama\.?|Watch .+ (?:Episode \d+ )?online(?: in HD)? on KanoDrama\.?|Nonton streaming .+ di MolaTV\.?)$/i;
 
 export interface SitemapImageMeta {
   loc: string;
@@ -64,23 +75,28 @@ export interface SitemapUrlEntry {
   video?: SitemapVideoMeta;
 }
 
+interface DynamicEpisodeOverride {
+  title?: string;
+  lastmod?: string;
+  playerLoc?: string;
+  contentLoc?: string;
+}
+
 interface DynamicTitleGroup {
   kind: 'drama' | 'movie';
   title: string;
   description: string;
   detailLoc: string;
   watchBaseLoc: string;
-  extraEpisodes: Array<{
-    epNum: number;
-    title?: string;
-    lastmod: string;
-    video?: SitemapVideoMeta;
-  }>;
+  episodeNumbers: number[];
+  episodeOverrides?: Map<number, DynamicEpisodeOverride>;
   lastmod: string;
   priorityDetail: string;
   priorityEpisode: string;
   image?: SitemapImageMeta;
-  detailVideo?: SitemapVideoMeta;
+  hasRealVideoMeta: boolean;
+  videoLang: LanguageCode;
+  isSingleFeature?: boolean;
   totalUrls: number;
 }
 
@@ -257,44 +273,212 @@ export function resolveGooglebotImageLoc(rawCover: string | undefined | null): s
   }
 }
 
+function trimAtWordBoundary(rawText: string, maxLen: number): string {
+  const clean = String(rawText || '').replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLen) return clean;
+  const slice = clean.slice(0, maxLen);
+  const lastSpace = slice.lastIndexOf(' ');
+  if (lastSpace >= Math.floor(maxLen * 0.6)) {
+    return slice.slice(0, lastSpace).replace(/[.,;:!?\-—]+$/, '').trim();
+  }
+  return slice.trim();
+}
+
+export function isRealVideoDescription(
+  rawDesc: unknown,
+  title?: string
+): boolean {
+  const cleaned = cleanSeoDescription(rawDesc);
+  if (!cleaned || cleaned.length < 8) return false;
+  if (BOILERPLATE_VIDEO_DESC_RE.test(cleaned)) return false;
+  if (title && cleaned.toLowerCase() === String(title).trim().toLowerCase()) {
+    return false;
+  }
+  return true;
+}
+
+function formatLocalizedEpisodeLabel(epNum: number, lang: LanguageCode): string {
+  switch (lang) {
+    case 'cn':
+      return `第${epNum}集`;
+    case 'ja':
+      return `第${epNum}話`;
+    case 'ko':
+      return `${epNum}화`;
+    case 'vi':
+      return `Tập ${epNum}`;
+    case 'es':
+      return `Episodio ${epNum}`;
+    case 'th':
+      return `ตอนที่ ${epNum}`;
+    default:
+      return `Episode ${epNum}`;
+  }
+}
+
+function buildEpisodeVideoTitleAndDescription(input: {
+  title: string;
+  episodeNumber: number;
+  episodeCount: number;
+  episodeTitle?: string;
+  synopsis: string;
+  lang: LanguageCode;
+  isSingleFeature?: boolean;
+}): { videoTitle: string; videoDescription: string } {
+  const cleanTitle = String(input.title || '').replace(/\s+/g, ' ').trim();
+  const cleanSynopsis = String(input.synopsis || '').replace(/\s+/g, ' ').trim();
+  const cleanEpTitle = String(input.episodeTitle || '').replace(/\s+/g, ' ').trim();
+  const epLabel = formatLocalizedEpisodeLabel(input.episodeNumber, input.lang);
+  const hasDistinctEpTitle =
+    Boolean(cleanEpTitle) &&
+    cleanEpTitle.toLowerCase() !== cleanTitle.toLowerCase() &&
+    !/^(?:ep|eps|episode|episodio|tập|ตอนที่|第)?\s*\d+(?:\s*[话集화話])?$/i.test(
+      cleanEpTitle
+    );
+
+  if (input.isSingleFeature || (input.episodeCount <= 1 && input.episodeNumber === 1)) {
+    const videoTitle = trimAtWordBoundary(cleanTitle, 100);
+    const alreadyStartsWithTitle = cleanSynopsis
+      .toLowerCase()
+      .startsWith(cleanTitle.toLowerCase());
+    const videoDescription = trimAtWordBoundary(
+      alreadyStartsWithTitle ? cleanSynopsis : `${cleanTitle} — ${cleanSynopsis}`,
+      2048
+    );
+    return { videoTitle, videoDescription };
+  }
+
+  const videoTitle = trimAtWordBoundary(
+    hasDistinctEpTitle
+      ? `${cleanTitle} - ${epLabel}: ${cleanEpTitle}`
+      : `${cleanTitle} - ${epLabel}`,
+    100
+  );
+  const descPrefix = hasDistinctEpTitle
+    ? `${epLabel} (${cleanEpTitle}) — ${cleanTitle}`
+    : `${epLabel} — ${cleanTitle}`;
+  const videoDescription = trimAtWordBoundary(
+    `${descPrefix}. ${cleanSynopsis}`,
+    2048
+  );
+  return { videoTitle, videoDescription };
+}
+
+function isAllowedCanonicalWatchPlayerUrl(
+  parsed: URL,
+  siteOrigin = DEFAULT_SITE_ORIGIN
+): boolean {
+  const expectedHost = new URL(siteOrigin).hostname.toLowerCase();
+  if (parsed.hostname.toLowerCase() !== expectedHost) return false;
+  if (parsed.protocol !== 'https:') return false;
+  const pathOnly = parsed.pathname;
+  if (pathOnly.includes('//') || pathOnly.includes('%25')) return false;
+  if (!/^\/([^/]+)\/watch\/([^/]+)$/i.test(pathOnly)) return false;
+
+  const query = parsed.search;
+  if (query) {
+    const epMatch = query.match(/^\?ep=(\d+)$/);
+    if (!epMatch || Number(epMatch[1]) < 2) return false;
+  }
+
+  const normalizedCheck = sanitizeSitemapLoc(parsed.toString(), siteOrigin);
+  return Boolean(normalizedCheck);
+}
+
 export function resolveCompliantVideoMeta(input: {
   rawEmbedOrVideoUrl?: string | null;
+  rawContentUrl?: string | null;
   thumbnailLoc?: string | null;
   title: string;
   description: string;
   publicationDate: string;
 }): SitemapVideoMeta | null {
-  const rawUrl = String(input.rawEmbedOrVideoUrl || '').trim();
   const thumb = resolveGooglebotImageLoc(input.thumbnailLoc);
-  const cleanTitle = String(input.title || '').replace(/\s+/g, ' ').trim().slice(0, 100);
-  const cleanDesc = String(input.description || '').replace(/\s+/g, ' ').trim().slice(0, 2048);
+  const cleanTitle = trimAtWordBoundary(String(input.title || ''), 100);
+  const cleanDesc = trimAtWordBoundary(String(input.description || ''), 2048);
 
-  if (!rawUrl || !thumb || !cleanTitle || !cleanDesc) return null;
-  if (SECRET_OR_INTERNAL_URL_RE.test(rawUrl)) return null;
-  if (LEGACY_SITEMAP_BLOCK_RE.test(rawUrl)) return null;
-
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
+  if (!thumb || !cleanTitle || !isRealVideoDescription(cleanDesc, cleanTitle)) {
     return null;
   }
 
-  if (parsed.protocol !== 'https:') return null;
-  if (isPrivateOrLocalHost(parsed.hostname)) return null;
-  if (parsed.hostname.toLowerCase() === 'kano-drama.live') return null;
+  const pubDate = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(
+    String(input.publicationDate || '').trim()
+  )
+    ? String(input.publicationDate).trim()
+    : formatSitemapLastmod(input.publicationDate, new Date().toISOString().split('T')[0]);
 
-  const isDirectMediaFile = /\.(?:mp4|webm|m4v|mov)(?:\?|$)/i.test(parsed.pathname);
+  const expectedOriginHost = new URL(DEFAULT_SITE_ORIGIN).hostname.toLowerCase();
+
+  const validateDirectContentUrl = (rawCandidate: string | null | undefined): string | null => {
+    const raw = String(rawCandidate || '').trim();
+    if (!raw) return null;
+    if (SECRET_OR_INTERNAL_URL_RE.test(raw)) return null;
+    if (LEGACY_SITEMAP_BLOCK_RE.test(raw)) return null;
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol !== 'https:') return null;
+      if (isPrivateOrLocalHost(parsed.hostname)) return null;
+      if (parsed.hostname.toLowerCase() === expectedOriginHost) return null;
+      if (/\.(?:m3u8)(?:$|\?)/i.test(parsed.pathname)) return null;
+      if (!/\.(?:mp4|webm|m4v|mov)$/i.test(parsed.pathname)) return null;
+      return parsed.toString();
+    } catch {
+      return null;
+    }
+  };
+
+  const validatePlayerOrFallbackUrl = (
+    rawCandidate: string | null | undefined
+  ): { contentLoc?: string; playerLoc?: string } | null => {
+    const raw = String(rawCandidate || '').trim();
+    if (!raw) return null;
+    if (SECRET_OR_INTERNAL_URL_RE.test(raw)) return null;
+    if (LEGACY_SITEMAP_BLOCK_RE.test(raw)) return null;
+    let parsed: URL;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      return null;
+    }
+    if (parsed.protocol !== 'https:') return null;
+    if (isPrivateOrLocalHost(parsed.hostname)) return null;
+
+    if (parsed.hostname.toLowerCase() === expectedOriginHost) {
+      if (!isAllowedCanonicalWatchPlayerUrl(parsed, DEFAULT_SITE_ORIGIN)) {
+        return null;
+      }
+      return { playerLoc: parsed.toString() };
+    }
+
+    if (/\.(?:mp4|webm|m4v|mov)$/i.test(parsed.pathname)) {
+      return { contentLoc: parsed.toString() };
+    }
+    if (/\.(?:m3u8)(?:$|\?)/i.test(parsed.pathname)) {
+      return null;
+    }
+    return { playerLoc: parsed.toString() };
+  };
+
+  const validContentLoc = validateDirectContentUrl(input.rawContentUrl);
+  if (validContentLoc) {
+    return {
+      thumbnailLoc: thumb,
+      title: cleanTitle,
+      description: cleanDesc,
+      contentLoc: validContentLoc,
+      publicationDate: pubDate,
+    };
+  }
+
+  const resolvedLoc = validatePlayerOrFallbackUrl(input.rawEmbedOrVideoUrl);
+  if (!resolvedLoc) return null;
+
   return {
     thumbnailLoc: thumb,
     title: cleanTitle,
     description: cleanDesc,
-    ...(isDirectMediaFile
-      ? { contentLoc: parsed.toString() }
-      : { playerLoc: parsed.toString() }),
-    publicationDate: /^\d{4}-\d{2}-\d{2}$/.test(input.publicationDate)
-      ? input.publicationDate
-      : new Date().toISOString().split('T')[0],
+    ...resolvedLoc,
+    publicationDate: pubDate,
   };
 }
 
@@ -398,37 +582,89 @@ function sliceDynamicEpisodeEntries(
 
     const localStart = Math.max(0, startIdx - cursor);
     const localEnd = Math.min(g.totalUrls, endIdx - cursor);
+    const totalEpCount = Math.max(1, g.totalUrls);
 
     for (let i = localStart; i < localEnd; i++) {
       if (i === 0) {
+        const ep1Meta = g.episodeOverrides?.get(1);
+        const ep1Lastmod = ep1Meta?.lastmod || g.lastmod;
+        let detailVideo: SitemapVideoMeta | undefined;
+        if (g.hasRealVideoMeta && g.image?.loc) {
+          const { videoTitle, videoDescription } =
+            buildEpisodeVideoTitleAndDescription({
+              title: g.title,
+              episodeNumber: 1,
+              episodeCount: totalEpCount,
+              episodeTitle: ep1Meta?.title,
+              synopsis: g.description,
+              lang: g.videoLang,
+              isSingleFeature: g.isSingleFeature,
+            });
+          detailVideo =
+            resolveCompliantVideoMeta({
+              rawContentUrl: ep1Meta?.contentLoc,
+              rawEmbedOrVideoUrl: ep1Meta?.playerLoc || g.watchBaseLoc,
+              thumbnailLoc: g.image.loc,
+              title: videoTitle,
+              description: videoDescription,
+              publicationDate: ep1Lastmod,
+            }) ?? undefined;
+        }
         result.push({
           loc: g.detailLoc,
           changefreq: 'daily',
           priority: g.priorityDetail,
-          lastmod: g.lastmod,
+          lastmod: ep1Lastmod,
           image: g.image,
-          video: g.detailVideo,
+          video: detailVideo,
         });
       } else {
-        const epInfo = g.extraEpisodes[i - 1];
-        if (!epInfo) continue;
-        const epTitle = epInfo.title
-          ? `${g.title} - Episode ${epInfo.epNum}: ${epInfo.title}`
-          : `${g.title} - Episode ${epInfo.epNum}`;
-        const epLoc = `${g.watchBaseLoc}?ep=${epInfo.epNum}`;
+        const epNum = g.episodeNumbers[i - 1];
+        if (!epNum) continue;
+        const epMeta = g.episodeOverrides?.get(epNum);
+        const epLastmod = epMeta?.lastmod || g.lastmod;
+        const epLabel = formatLocalizedEpisodeLabel(epNum, g.videoLang);
+        const epImageTitle = epMeta?.title
+          ? `${g.title} - ${epLabel}: ${epMeta.title}`
+          : `${g.title} - ${epLabel}`;
+        const epWatchLoc = `${g.watchBaseLoc}?ep=${epNum}`;
+
+        let epVideo: SitemapVideoMeta | undefined;
+        if (g.hasRealVideoMeta && g.image?.loc) {
+          const { videoTitle, videoDescription } =
+            buildEpisodeVideoTitleAndDescription({
+              title: g.title,
+              episodeNumber: epNum,
+              episodeCount: totalEpCount,
+              episodeTitle: epMeta?.title,
+              synopsis: g.description,
+              lang: g.videoLang,
+              isSingleFeature: false,
+            });
+          epVideo =
+            resolveCompliantVideoMeta({
+              rawContentUrl: epMeta?.contentLoc,
+              rawEmbedOrVideoUrl: epMeta?.playerLoc || epWatchLoc,
+              thumbnailLoc: g.image.loc,
+              title: videoTitle,
+              description: videoDescription,
+              publicationDate: epLastmod,
+            }) ?? undefined;
+        }
+
         result.push({
-          loc: epLoc,
+          loc: epWatchLoc,
           changefreq: 'daily',
           priority: g.priorityEpisode,
-          lastmod: epInfo.lastmod || g.lastmod,
+          lastmod: epLastmod,
           image: g.image
             ? {
                 loc: g.image.loc,
-                title: epTitle,
+                title: epImageTitle,
                 caption: g.image.caption,
               }
             : undefined,
-          video: epInfo.video,
+          video: epVideo,
         });
       }
     }
@@ -688,23 +924,35 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
       const todayIso = new Date().toISOString().split('T')[0];
 
       // 1) Parallel bounded fetch from catalog DB & homeCache
-      const [cachedSitemap, cachedMovies, movieEpAndSrc] = await Promise.all([
-        withSitemapTimeout(
-          getCachedDramasForSitemap(100000),
-          SITEMAP_DB_TIMEOUT_MS,
-          { dramas: [], tags: [], providers: [] }
-        ),
-        withSitemapTimeout(
-          listMoviesForSitemapFromDb(100000),
-          SITEMAP_DB_TIMEOUT_MS,
-          []
-        ),
-        withSitemapTimeout(
-          listMovieEpisodesAndSourcesForSitemapFromDb(100000),
-          SITEMAP_DB_TIMEOUT_MS,
-          { episodesBySlug: new Map(), publicEmbedByKey: new Map() }
-        ),
-      ]);
+      const [cachedSitemap, cachedMovies, movieEpAndSrc, cachedDramaEpMeta] =
+        await Promise.all([
+          withSitemapTimeout(
+            getCachedDramasForSitemap(100000),
+            SITEMAP_DB_TIMEOUT_MS,
+            { dramas: [], tags: [], providers: [] }
+          ),
+          withSitemapTimeout(
+            listMoviesForSitemapFromDb(100000),
+            SITEMAP_DB_TIMEOUT_MS,
+            []
+          ),
+          withSitemapTimeout<
+            Awaited<ReturnType<typeof listMovieEpisodesAndSourcesForSitemapFromDb>>
+          >(
+            listMovieEpisodesAndSourcesForSitemapFromDb(100000),
+            SITEMAP_DB_TIMEOUT_MS,
+            {
+              episodesBySlug: new Map(),
+              publicEmbedByKey: new Map(),
+              publicContentByKey: new Map(),
+            }
+          ),
+          withSitemapTimeout(
+            getCachedEpisodeMetaForSitemap(),
+            2000,
+            new Map<string, Map<number, SitemapCachedEpisodeMeta>>()
+          ),
+        ]);
 
       const staticEntries = buildCoreStaticSitemapEntries(
         siteOrigin,
@@ -772,33 +1020,61 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           `${siteOrigin}/${provSlug}/detail/${encodedSlug}`,
           siteOrigin
         );
-        const watchBaseLoc = `${siteOrigin}/${provSlug}/watch/${encodedSlug}`;
-        if (!detailLoc || seenDynamicUrls.has(detailLoc)) return;
+        const watchBaseLoc = sanitizeSitemapLoc(
+          `${siteOrigin}/${provSlug}/watch/${encodedSlug}`,
+          siteOrigin
+        );
+        if (!detailLoc || !watchBaseLoc || seenDynamicUrls.has(detailLoc)) return;
         seenDynamicUrls.add(detailLoc);
 
         const lastmod = formatSitemapLastmod(input.updatedAt, todayIso);
         const priorityDetail = input.priorityIndex < 150 ? '0.9' : '0.8';
         const googleImageLoc = resolveGooglebotImageLoc(input.cover);
-        const cleanDesc = cleanText(input.description).slice(0, 300);
+        const fullDesc = cleanSeoDescription(cleanText(input.description));
+        const hasRealVideoMeta = Boolean(
+          googleImageLoc && isRealVideoDescription(fullDesc, cleanTitle)
+        );
+        const captionDesc = trimAtWordBoundary(fullDesc, 400);
+        const videoLang = detectLanguageFromContent(
+          { title: cleanTitle, description: fullDesc, tags: [] },
+          'en'
+        );
 
-        const extraEpisodes: DynamicTitleGroup['extraEpisodes'] = [];
+        const cachedEpsForTitle = cachedDramaEpMeta.get(
+          `${input.provider}:${input.bookId}`
+        );
+        let episodeOverrides: Map<number, DynamicEpisodeOverride> | undefined;
+        if (cachedEpsForTitle && cachedEpsForTitle.size > 0) {
+          for (const [epNum, epMeta] of cachedEpsForTitle.entries()) {
+            if (epNum < 1 || epNum > epCount) continue;
+            if (!epMeta.title && !epMeta.contentLoc) continue;
+            if (!episodeOverrides) episodeOverrides = new Map();
+            episodeOverrides.set(epNum, {
+              title: epMeta.title,
+              contentLoc: epMeta.contentLoc,
+              lastmod: epMeta.updatedAt
+                ? formatSitemapLastmod(epMeta.updatedAt, lastmod)
+                : undefined,
+            });
+          }
+        }
+
+        const episodeNumbers: number[] = [];
         for (let ep = 2; ep <= epCount; ep++) {
           const epLoc = sanitizeSitemapLoc(`${watchBaseLoc}?ep=${ep}`, siteOrigin);
           if (!epLoc || seenDynamicUrls.has(epLoc)) continue;
           seenDynamicUrls.add(epLoc);
-          extraEpisodes.push({
-            epNum: ep,
-            lastmod,
-          });
+          episodeNumbers.push(ep);
         }
 
         dynamicGroups.push({
           kind: 'drama',
           title: cleanTitle,
-          description: cleanDesc,
+          description: fullDesc,
           detailLoc,
           watchBaseLoc,
-          extraEpisodes,
+          episodeNumbers,
+          episodeOverrides,
           lastmod,
           priorityDetail,
           priorityEpisode: '0.75',
@@ -806,10 +1082,13 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
             ? {
                 loc: googleImageLoc,
                 title: cleanTitle,
-                ...(cleanDesc ? { caption: cleanDesc } : {}),
+                ...(captionDesc ? { caption: captionDesc } : {}),
               }
             : undefined,
-          totalUrls: 1 + extraEpisodes.length,
+          hasRealVideoMeta,
+          videoLang,
+          isSingleFeature: false,
+          totalUrls: 1 + episodeNumbers.length,
         });
 
         if (!seenLegacy.has(detailLoc)) {
@@ -864,27 +1143,68 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           `${siteOrigin}/movie/detail/${encodedSlug}`,
           siteOrigin
         );
-        const watchBaseLoc = `${siteOrigin}/movie/watch/${encodedSlug}`;
-        if (!detailLoc || seenDynamicUrls.has(detailLoc)) return;
+        const watchBaseLoc = sanitizeSitemapLoc(
+          `${siteOrigin}/movie/watch/${encodedSlug}`,
+          siteOrigin
+        );
+        if (!detailLoc || !watchBaseLoc || seenDynamicUrls.has(detailLoc)) return;
         seenDynamicUrls.add(detailLoc);
 
         const lastmod = formatSitemapLastmod(input.updatedAt, todayIso);
         const priorityDetail = input.priorityIndex < 50 ? '0.9' : '0.85';
         const googleImageLoc = resolveGooglebotImageLoc(input.cover);
-        const cleanDesc = cleanText(input.description).slice(0, 300);
+        const fullDesc = cleanSeoDescription(cleanText(input.description));
+        const hasRealVideoMeta = Boolean(
+          googleImageLoc && isRealVideoDescription(fullDesc, cleanTitle)
+        );
+        const captionDesc = trimAtWordBoundary(fullDesc, 400);
+        const videoLang = detectLanguageFromContent(
+          { title: cleanTitle, description: fullDesc, tags: [] },
+          'en'
+        );
 
-        const detailEmbedRaw = movieEpAndSrc.publicEmbedByKey.get(`${cleanSlug}:1`);
-        const detailVideo = resolveCompliantVideoMeta({
-          rawEmbedOrVideoUrl: detailEmbedRaw,
-          thumbnailLoc: googleImageLoc,
-          title: cleanTitle,
-          description: cleanDesc || `Watch ${cleanTitle} online in HD on KanoDrama.`,
-          publicationDate: lastmod,
-        }) ?? undefined;
-
-        const extraEpisodes: DynamicTitleGroup['extraEpisodes'] = [];
         const dbEps = movieEpAndSrc.episodesBySlug.get(cleanSlug) || [];
-        if (input.movieType === 'series' && dbEps.length > 1) {
+        const isMultiEpisodeSeries = input.movieType === 'series' && dbEps.length > 1;
+        const episodeOverrides = new Map<number, DynamicEpisodeOverride>();
+
+        const isSafeEmbedOrWatchUrl = (rawCandidate?: string | null): boolean => {
+          const raw = String(rawCandidate || '').trim();
+          if (!raw || SECRET_OR_INTERNAL_URL_RE.test(raw) || LEGACY_SITEMAP_BLOCK_RE.test(raw)) {
+            return false;
+          }
+          try {
+            const parsed = new URL(raw);
+            if (parsed.protocol !== 'https:' || isPrivateOrLocalHost(parsed.hostname)) {
+              return false;
+            }
+            if (/\.(?:m3u8)(?:$|\?)/i.test(parsed.pathname)) {
+              return false;
+            }
+            const expectedHost = new URL(siteOrigin).hostname.toLowerCase();
+            if (parsed.hostname.toLowerCase() === expectedHost) {
+              return isAllowedCanonicalWatchPlayerUrl(parsed, siteOrigin);
+            }
+            return true;
+          } catch {
+            return false;
+          }
+        };
+
+        const ep1DbMeta = dbEps.find((ep) => ep.episodeNumber === 1);
+        const ep1EmbedRaw = movieEpAndSrc.publicEmbedByKey.get(`${cleanSlug}:1`);
+        const ep1ContentRaw = movieEpAndSrc.publicContentByKey?.get(`${cleanSlug}:1`);
+        const ep1Lastmod = ep1DbMeta
+          ? formatSitemapLastmod(ep1DbMeta.updatedAt, lastmod)
+          : lastmod;
+        episodeOverrides.set(1, {
+          title: ep1DbMeta?.title || undefined,
+          lastmod: ep1Lastmod,
+          playerLoc: isSafeEmbedOrWatchUrl(ep1EmbedRaw) ? ep1EmbedRaw : watchBaseLoc,
+          contentLoc: ep1ContentRaw,
+        });
+
+        const episodeNumbers: number[] = [];
+        if (isMultiEpisodeSeries) {
           for (const ep of dbEps) {
             if (ep.episodeNumber < 2 || ep.episodeNumber > SITEMAP_MAX_EPISODES_PER_TITLE) {
               continue;
@@ -899,24 +1219,15 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
             const epEmbedRaw = movieEpAndSrc.publicEmbedByKey.get(
               `${cleanSlug}:${ep.episodeNumber}`
             );
-            const epVideo =
-              resolveCompliantVideoMeta({
-                rawEmbedOrVideoUrl: epEmbedRaw,
-                thumbnailLoc: googleImageLoc,
-                title: ep.title
-                  ? `${cleanTitle} - Episode ${ep.episodeNumber}: ${ep.title}`
-                  : `${cleanTitle} - Episode ${ep.episodeNumber}`,
-                description:
-                  cleanDesc ||
-                  `Watch ${cleanTitle} Episode ${ep.episodeNumber} online on KanoDrama.`,
-                publicationDate: epLastmod,
-              }) ?? undefined;
-
-            extraEpisodes.push({
-              epNum: ep.episodeNumber,
+            const epContentRaw = movieEpAndSrc.publicContentByKey?.get(
+              `${cleanSlug}:${ep.episodeNumber}`
+            );
+            episodeNumbers.push(ep.episodeNumber);
+            episodeOverrides.set(ep.episodeNumber, {
               title: ep.title || undefined,
               lastmod: epLastmod,
-              video: epVideo,
+              playerLoc: isSafeEmbedOrWatchUrl(epEmbedRaw) ? epEmbedRaw : epLoc,
+              contentLoc: epContentRaw,
             });
           }
         }
@@ -924,10 +1235,11 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         dynamicGroups.push({
           kind: 'movie',
           title: cleanTitle,
-          description: cleanDesc,
+          description: fullDesc,
           detailLoc,
           watchBaseLoc,
-          extraEpisodes,
+          episodeNumbers,
+          episodeOverrides,
           lastmod,
           priorityDetail,
           priorityEpisode: '0.8',
@@ -935,11 +1247,13 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
             ? {
                 loc: googleImageLoc,
                 title: cleanTitle,
-                ...(cleanDesc ? { caption: cleanDesc } : {}),
+                ...(captionDesc ? { caption: captionDesc } : {}),
               }
             : undefined,
-          detailVideo,
-          totalUrls: 1 + extraEpisodes.length,
+          hasRealVideoMeta,
+          videoLang,
+          isSingleFeature: !isMultiEpisodeSeries,
+          totalUrls: 1 + episodeNumbers.length,
         });
 
         if (!seenLegacy.has(detailLoc)) {
@@ -1237,6 +1551,12 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           return;
         }
         xml = buildEpisodeRichUrlsetXmlString(partEntries, escapeXml);
+        if (record.episodePartXmls.size >= SITEMAP_MAX_CACHED_PART_XMLS) {
+          const oldestKey = record.episodePartXmls.keys().next().value;
+          if (oldestKey !== undefined) {
+            record.episodePartXmls.delete(oldestKey);
+          }
+        }
         record.episodePartXmls.set(page, xml);
       }
 

@@ -23,6 +23,7 @@ import {
   isCacheableMolaDetailOrEpisodePath,
 } from '../server/homeCache';
 import { getLk21Detail } from '../server/lk21Service';
+import { resolveCompliantVideoMeta } from '../server/sitemapService';
 import {
   formatCanonicalDate,
   formatCanonicalTime,
@@ -1397,6 +1398,7 @@ test('10. Multi-part V2 episode sitemaps paginate large DB catalogs (<= 2,500 UR
       slug: 'midnight-agent-chronicles-2026',
       title: 'Midnight Agent Chronicles',
       cover: 'https://img.kano-drama.live/movie-agent.jpg',
+      synopsis: 'Public embed movie series for video sitemap validation.',
       description: 'Public embed movie series for video sitemap validation.',
       movie_type: 'series',
       updated_at: new Date('2026-11-29T10:00:00Z'),
@@ -1487,7 +1489,8 @@ test('10. Multi-part V2 episode sitemaps paginate large DB catalogs (<= 2,500 UR
       );
 
       const allEpisodeUrls = new Set<string>();
-      let foundVideoXml = false;
+      let foundDramaVideoXml = false;
+      let foundMovieVimeoVideoXml = false;
 
       // Sample first, middle, and last parts + check every part header/size/uniqueness
       const partResults = await Promise.all(
@@ -1510,6 +1513,7 @@ test('10. Multi-part V2 episode sitemaps paginate large DB catalogs (<= 2,500 UR
         assert.doesNotMatch(xml, /-dram-4429<\/loc>/i);
         assert.doesNotMatch(xml, /HouseDrama|house-drama|kano-drama\.xyz/i);
         assert.doesNotMatch(xml, /signed-secret-token|supersecret|test-mola-token-seo-audit/i);
+        assert.doesNotMatch(xml, /\/api\/stream/i);
 
         const urls = Array.from(xml.matchAll(/<loc>([^<]+)<\/loc>/g)).map((m) => m[1]);
         assert.ok(urls.length >= 1 && urls.length <= 2500, `Part ${part} URL count=${urls.length} out of bounds`);
@@ -1519,13 +1523,28 @@ test('10. Multi-part V2 episode sitemaps paginate large DB catalogs (<= 2,500 UR
           allEpisodeUrls.add(u);
         }
         if (xml.includes('<video:video>')) {
-          foundVideoXml = true;
           assert.match(xml, /xmlns:video="http:\/\/www\.google\.com\/schemas\/sitemap-video\/1\.1"/);
-          assert.ok(xml.includes('<video:player_loc>https://player.vimeo.com/video/123456789</video:player_loc>'));
+          if (xml.includes('<video:player_loc>https://kano-drama.live/dramaboxv2/watch/')) {
+            foundDramaVideoXml = true;
+          }
+          if (xml.includes('midnight-agent-chronicles-2026')) {
+            assert.ok(
+              xml.includes('<video:player_loc>https://player.vimeo.com/video/123456789</video:player_loc>'),
+              'Verified public movie Ep 1 embed_url must emit Vimeo player_loc'
+            );
+            assert.ok(
+              xml.includes(
+                '<video:player_loc>https://kano-drama.live/movie/watch/midnight-agent-chronicles-2026?ep=2</video:player_loc>'
+              ),
+              'Tokenized movie Ep 2 embed_url must safely fall back to canonical watch player_loc'
+            );
+            foundMovieVimeoVideoXml = true;
+          }
         }
       }
 
-      assert.equal(foundVideoXml, true, 'Verified public movie embed_url must emit <video:video>');
+      assert.equal(foundDramaVideoXml, true, 'Dramas with valid poster + synopsis must emit <video:video>');
+      assert.equal(foundMovieVimeoVideoXml, true, 'Verified public movie embed_url must emit <video:video>');
       assert.ok(allEpisodeUrls.has('https://kano-drama.live/dramaboxv2/detail/forbidden-bride'));
       assert.ok(allEpisodeUrls.has('https://kano-drama.live/dramaboxv2/watch/forbidden-bride?ep=42'));
       assert.ok(allEpisodeUrls.has('https://kano-drama.live/movie/detail/midnight-agent-chronicles-2026'));
@@ -1565,6 +1584,229 @@ test('10. Multi-part V2 episode sitemaps paginate large DB catalogs (<= 2,500 UR
         false,
         'Disabled/deleted movie must not remain in sitemap'
       );
+    }
+  );
+});
+
+test('11. Video Sitemap emits compliant tags only for real metadata, supports cached direct mp4 content_loc, and rejects fake/tokenized/boilerplate entries', async (t) => {
+  // Unit checks for resolveCompliantVideoMeta
+  assert.deepEqual(
+    resolveCompliantVideoMeta({
+      rawContentUrl: 'https://cdn.example.com/videos/ep1.mp4',
+      rawEmbedOrVideoUrl: 'https://kano-drama.live/dramaboxv2/watch/coffee-vow',
+      thumbnailLoc: 'https://img.kano-drama.live/coffee-vow.jpg',
+      title: 'Coffee Vow - Episode 1',
+      description: 'Episode 1 — Coffee Vow. A barista uncovers a hidden family heir contract.',
+      publicationDate: '2026-11-29',
+    }),
+    {
+      thumbnailLoc: 'https://img.kano-drama.live/coffee-vow.jpg',
+      title: 'Coffee Vow - Episode 1',
+      description: 'Episode 1 — Coffee Vow. A barista uncovers a hidden family heir contract.',
+      contentLoc: 'https://cdn.example.com/videos/ep1.mp4',
+      publicationDate: '2026-11-29',
+    }
+  );
+
+  // Canonical watch player fallback when direct content URL is tokenized or HLS .m3u8
+  const watchFallback = resolveCompliantVideoMeta({
+    rawContentUrl: 'https://cdn.example.com/videos/ep2.m3u8',
+    rawEmbedOrVideoUrl: 'https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=2',
+    thumbnailLoc: 'https://img.kano-drama.live/coffee-vow.jpg',
+    title: 'Coffee Vow - Episode 2',
+    description: 'Episode 2 — Coffee Vow. The contract leads to a midnight boardroom showdown.',
+    publicationDate: '2026-11-29',
+  });
+  assert.equal(watchFallback?.playerLoc, 'https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=2');
+  assert.equal(watchFallback?.contentLoc, undefined);
+
+  // Strict rejections: boilerplate, detail URL as player, /api/stream, /embed/, tokenized .mp4, private host
+  assert.equal(
+    resolveCompliantVideoMeta({
+      rawEmbedOrVideoUrl: 'https://kano-drama.live/dramaboxv2/watch/coffee-vow',
+      thumbnailLoc: 'https://img.kano-drama.live/coffee-vow.jpg',
+      title: 'Coffee Vow - Episode 1',
+      description: 'Watch free Coffee Vow in vertical HD theater mode on KanoDrama.',
+      publicationDate: '2026-11-29',
+    }),
+    null
+  );
+  assert.equal(
+    resolveCompliantVideoMeta({
+      rawEmbedOrVideoUrl: 'https://kano-drama.live/dramaboxv2/detail/coffee-vow',
+      thumbnailLoc: 'https://img.kano-drama.live/coffee-vow.jpg',
+      title: 'Coffee Vow',
+      description: 'Real drama synopsis about a coffee empire.',
+      publicationDate: '2026-11-29',
+    }),
+    null
+  );
+  assert.equal(
+    resolveCompliantVideoMeta({
+      rawEmbedOrVideoUrl: 'https://kano-drama.live/dramaboxv2/embed/coffee-vow',
+      thumbnailLoc: 'https://img.kano-drama.live/coffee-vow.jpg',
+      title: 'Coffee Vow',
+      description: 'Real drama synopsis about a coffee empire.',
+      publicationDate: '2026-11-29',
+    }),
+    null
+  );
+  assert.equal(
+    resolveCompliantVideoMeta({
+      rawEmbedOrVideoUrl: 'https://cdn.example.com/ep1.mp4?Expires=1799999&Signature=abc123',
+      thumbnailLoc: 'https://img.kano-drama.live/coffee-vow.jpg',
+      title: 'Coffee Vow',
+      description: 'Real drama synopsis about a coffee empire.',
+      publicationDate: '2026-11-29',
+    }),
+    null
+  );
+  assert.equal(
+    resolveCompliantVideoMeta({
+      rawEmbedOrVideoUrl: 'https://127.0.0.1/watch/coffee-vow',
+      thumbnailLoc: 'https://img.kano-drama.live/coffee-vow.jpg',
+      title: 'Coffee Vow',
+      description: 'Real drama synopsis about a coffee empire.',
+      publicationDate: '2026-11-29',
+    }),
+    null
+  );
+
+  const mockCatalogRows = [
+    {
+      slug: 'coffee-vow',
+      drama_id: '7701',
+      provider: 'DramaBoxV2',
+      title: 'Coffee Vow',
+      description: 'A fearless barista uncovers a corporate secret while fighting for her family cafe.',
+      cover: 'https://img.kano-drama.live/7701.jpg',
+      chapter_count: 3,
+      genres: ['Romance'],
+      updated_at: new Date('2026-11-29T08:00:00Z'),
+    },
+    {
+      slug: 'silent-no-synopsis',
+      drama_id: '7702',
+      provider: 'NetShort',
+      title: 'Silent No Synopsis',
+      description: '',
+      cover: 'https://img.kano-drama.live/7702.jpg',
+      chapter_count: 2,
+      genres: ['Drama'],
+      updated_at: new Date('2026-11-29T08:00:00Z'),
+    },
+    {
+      slug: 'boilerplate-only-drama',
+      drama_id: '7703',
+      provider: 'DramaBoxV2',
+      title: 'Boilerplate Only Drama',
+      description: 'Watch free Boilerplate Only Drama in vertical HD theater mode on KanoDrama.',
+      cover: 'https://img.kano-drama.live/7703.jpg',
+      chapter_count: 2,
+      genres: ['Drama'],
+      updated_at: new Date('2026-11-29T08:00:00Z'),
+    },
+  ];
+
+  const mockApiCacheRows = [
+    {
+      cache_key: 'ssr:drama:DramaBoxV2:7701',
+      payload_json: JSON.stringify({
+        episodes: [
+          {
+            episodeNumber: 1,
+            title: 'The Secret Espresso',
+            mp4Url: 'https://cdn.public-drama.live/7701/ep1.mp4',
+          },
+          {
+            episodeNumber: 2,
+            title: 'Midnight Contract',
+            mp4Url: 'https://cdn.public-drama.live/7701/ep2.mp4?token=secret-signed',
+          },
+          {
+            episodeNumber: 3,
+            title: 'Episode 3',
+            mp4Url: 'https://cdn.public-drama.live/7701/ep3.m3u8',
+          },
+        ],
+      }),
+      updated_at: new Date('2026-11-29T09:00:00Z').getTime(),
+    },
+  ];
+
+  const mockPool: any = {
+    query: async (sql: string) => {
+      if (/CREATE TABLE|CREATE INDEX|ALTER TABLE|SELECT 1/i.test(sql)) {
+        return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      }
+      if (sql.includes('FROM drama_catalog')) {
+        return { rows: mockCatalogRows, rowCount: mockCatalogRows.length };
+      }
+      if (sql.includes('FROM api_response_cache')) {
+        return { rows: mockApiCacheRows, rowCount: mockApiCacheRows.length };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+
+  _setDbPoolForTest(mockPool);
+  t.after(() => {
+    _setDbPoolForTest(null);
+  });
+
+  await withTestServer(
+    () =>
+      new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    async (base) => {
+      await clearHomeCatalogCache({ includeApiFeedCache: false });
+      const res = await fetch(`${base}/sitemaps/v2/episodes/1.xml`);
+      assert.equal(res.status, 200);
+      const xml = await res.text();
+
+      assert.match(xml, /xmlns:video="http:\/\/www\.google\.com\/schemas\/sitemap-video\/1\.1"/);
+      assert.doesNotMatch(xml, /secret-signed/i);
+      assert.doesNotMatch(xml, /\.m3u8/i);
+
+      // Parse per-<url> blocks
+      const blocks = xml.match(/<url>[\s\S]*?<\/url>/g) || [];
+      assert.equal(blocks.length, 7, 'Should include all 3 + 2 + 2 canonical URLs');
+
+      const findBlock = (loc: string) =>
+        blocks.find((b) => b.includes(`<loc>${loc}</loc>`)) || '';
+
+      const coffeeEp1 = findBlock('https://kano-drama.live/dramaboxv2/detail/coffee-vow');
+      assert.ok(coffeeEp1.includes('<video:video>'), 'Coffee Vow Ep 1 must emit <video:video>');
+      assert.ok(coffeeEp1.includes('<video:thumbnail_loc>https://img.kano-drama.live/7701.jpg</video:thumbnail_loc>'));
+      assert.ok(coffeeEp1.includes('<video:title>Coffee Vow - Episode 1: The Secret Espresso</video:title>'));
+      assert.ok(coffeeEp1.includes('<video:content_loc>https://cdn.public-drama.live/7701/ep1.mp4</video:content_loc>'));
+      assert.ok(coffeeEp1.includes('<video:publication_date>2026-11-29</video:publication_date>'));
+
+      const coffeeEp2 = findBlock('https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=2');
+      assert.ok(coffeeEp2.includes('<video:video>'), 'Coffee Vow Ep 2 must emit <video:video> with watch player_loc when mp4 is tokenized');
+      assert.ok(coffeeEp2.includes('<video:title>Coffee Vow - Episode 2: Midnight Contract</video:title>'));
+      assert.ok(coffeeEp2.includes('<video:player_loc>https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=2</video:player_loc>'));
+      assert.equal(coffeeEp2.includes('<video:content_loc>'), false);
+
+      const coffeeEp3 = findBlock('https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=3');
+      assert.ok(coffeeEp3.includes('<video:video>'));
+      assert.ok(coffeeEp3.includes('<video:title>Coffee Vow - Episode 3</video:title>'));
+      assert.ok(coffeeEp3.includes('<video:player_loc>https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=3</video:player_loc>'));
+
+      // Missing synopsis or boilerplate-only synopsis MUST stay in <url> sitemap WITHOUT fake <video:video>
+      const silentEp1 = findBlock('https://kano-drama.live/netshort/detail/silent-no-synopsis');
+      const silentEp2 = findBlock('https://kano-drama.live/netshort/watch/silent-no-synopsis?ep=2');
+      assert.ok(silentEp1.length > 0 && silentEp2.length > 0);
+      assert.equal(silentEp1.includes('<video:video>'), false, 'Drama without synopsis must NOT get fake <video:video>');
+      assert.equal(silentEp2.includes('<video:video>'), false);
+
+      const boilerplateEp1 = findBlock('https://kano-drama.live/dramaboxv2/detail/boilerplate-only-drama');
+      const boilerplateEp2 = findBlock('https://kano-drama.live/dramaboxv2/watch/boilerplate-only-drama?ep=2');
+      assert.ok(boilerplateEp1.length > 0 && boilerplateEp2.length > 0);
+      assert.equal(boilerplateEp1.includes('<video:video>'), false, 'Drama with generic boilerplate description must NOT get fake <video:video>');
+      assert.equal(boilerplateEp2.includes('<video:video>'), false);
     }
   );
 });

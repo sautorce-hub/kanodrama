@@ -4319,7 +4319,8 @@ export async function listMoviesForSitemapFromDb(limit = 2000): Promise<
   const res = await dbQuery<{
     slug: string;
     title: string;
-    synopsis: string;
+    synopsis?: string;
+    description?: string;
     cover: string;
     cover_hz: string;
     poster: string;
@@ -4362,7 +4363,7 @@ export async function listMoviesForSitemapFromDb(limit = 2000): Promise<
     .map((r) => ({
       slug: r.slug,
       title: r.title,
-      description: r.synopsis || '',
+      description: String(r.synopsis || r.description || '').trim(),
       cover: r.poster || r.cover || r.cover_hz || '',
       movieType: r.movie_type === 'series' ? 'series' : 'movie',
       genres: Array.isArray(r.genres) ? r.genres : [],
@@ -4375,6 +4376,7 @@ export async function listMovieEpisodesAndSourcesForSitemapFromDb(
 ): Promise<{
   episodesBySlug: Map<string, Array<{ episodeNumber: number; title: string; updatedAt: number }>>;
   publicEmbedByKey: Map<string, string>;
+  publicContentByKey: Map<string, string>;
 }> {
   const safeLimit = Math.min(250000, Math.max(1, Math.floor(limit)));
   const episodesBySlug = new Map<
@@ -4382,15 +4384,18 @@ export async function listMovieEpisodesAndSourcesForSitemapFromDb(
     Array<{ episodeNumber: number; title: string; updatedAt: number }>
   >();
   const publicEmbedByKey = new Map<string, string>();
+  const publicContentByKey = new Map<string, string>();
 
   const [epRes, srcRes] = await Promise.all([
     dbQuery<{
       slug: string;
       episode_number: number;
       title: string;
+      stream_url?: string;
+      raw_url?: string;
       updated_at: Date;
     }>(
-      `SELECT me.slug, me.episode_number, me.title, me.updated_at
+      `SELECT me.slug, me.episode_number, me.title, me.stream_url, me.raw_url, me.updated_at
        FROM movie_episodes me
        INNER JOIN movies m ON m.slug = me.slug
        WHERE m.is_available = TRUE
@@ -4402,14 +4407,20 @@ export async function listMovieEpisodesAndSourcesForSitemapFromDb(
     dbQuery<{
       slug: string;
       episode_number: number;
-      embed_url: string;
+      embed_url?: string;
+      stream_url?: string;
+      raw_url?: string;
     }>(
-      `SELECT ms.slug, ms.episode_number, ms.embed_url
+      `SELECT ms.slug, ms.episode_number, ms.embed_url, ms.stream_url, ms.raw_url
        FROM movie_sources ms
        INNER JOIN movies m ON m.slug = ms.slug
        WHERE m.is_available = TRUE
          AND ms.is_active = TRUE
-         AND COALESCE(TRIM(ms.embed_url), '') <> ''
+         AND (
+           COALESCE(TRIM(ms.embed_url), '') <> ''
+           OR COALESCE(TRIM(ms.raw_url), '') <> ''
+           OR COALESCE(TRIM(ms.stream_url), '') <> ''
+         )
        ORDER BY ms.updated_at DESC
        LIMIT $1`,
       [safeLimit]
@@ -4430,6 +4441,13 @@ export async function listMovieEpisodesAndSourcesForSitemapFromDb(
         });
         episodesBySlug.set(slug, list);
       }
+      const key = `${slug}:${epNum}`;
+      if (!publicContentByKey.has(key)) {
+        const directCand = String(r.raw_url || r.stream_url || '').trim();
+        if (directCand) {
+          publicContentByKey.set(key, directCand);
+        }
+      }
     }
   }
 
@@ -4438,15 +4456,19 @@ export async function listMovieEpisodesAndSourcesForSitemapFromDb(
       const slug = String(r.slug || '').trim().toLowerCase();
       const epNum = Math.max(1, Math.floor(Number(r.episode_number) || 1));
       const embedUrl = String(r.embed_url || '').trim();
-      if (!slug || !embedUrl || isMovieMarkedUnavailable(slug)) continue;
+      const directUrl = String(r.raw_url || r.stream_url || '').trim();
+      if (!slug || isMovieMarkedUnavailable(slug)) continue;
       const key = `${slug}:${epNum}`;
-      if (!publicEmbedByKey.has(key)) {
+      if (embedUrl && !publicEmbedByKey.has(key)) {
         publicEmbedByKey.set(key, embedUrl);
+      }
+      if (directUrl && !publicContentByKey.has(key)) {
+        publicContentByKey.set(key, directUrl);
       }
     }
   }
 
-  return { episodesBySlug, publicEmbedByKey };
+  return { episodesBySlug, publicEmbedByKey, publicContentByKey };
 }
 
 export async function listUnverifiedMoviesFromDb(limit = 40): Promise<
