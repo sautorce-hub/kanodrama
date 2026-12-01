@@ -10813,12 +10813,12 @@ async function startServer() {
     }, 60_000).unref();
     startHomeCacheWorker(getMolaToken);
     startLk21Prewarm(getMolaToken);
-    setTimeout(() => {
+    setImmediate(() => {
       const warm = app.locals.warmSitemapCache as (() => Promise<unknown>) | undefined;
       if (typeof warm === 'function') {
         void warm().catch(() => {});
       }
-    }, 2500).unref();
+    });
   });
 }
 

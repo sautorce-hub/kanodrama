@@ -2007,3 +2007,149 @@ test('11. Video Sitemap emits compliant tags only for real external player_loc o
     }
   );
 });
+
+test('12. Large 575-part catalog (1.43M+ URLs) serves /sitemap.xml and all 575 child sitemaps with HTTP 200 valid XML, identical Googlebot/browser output, zero duplicates, and immunity to DB-timeout cache poisoning', async (t) => {
+  // 2,875 dramas * 500 episodes = 1,437,500 URLs -> exactly 575 episode child sitemaps (2,500 URLs each)
+  const totalDramas = 2875;
+  const mockCatalogRows = Array.from({ length: totalDramas }, (_, idx) => {
+    const n = idx + 1;
+    return {
+      slug: `mega-catalog-series-${n}`,
+      drama_id: String(200000 + n),
+      provider: n % 2 === 0 ? 'NetShort' : 'DramaBoxV2',
+      title: `Mega Catalog Series ${n}`,
+      description: `Complete drama series ${n} synopsis for large sitemap verification.`,
+      cover: `https://img.kano-drama.live/mega-${n}.jpg`,
+      chapter_count: 500,
+      genres: ['Romance'],
+      updated_at: new Date('2026-12-01T08:00:00Z'),
+    };
+  });
+
+  let simulateCatalogDbError = false;
+  const mockPool: any = {
+    query: async (sql: string) => {
+      if (/CREATE TABLE|CREATE INDEX|ALTER TABLE|SELECT 1/i.test(sql)) {
+        return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      }
+      if (sql.includes('FROM drama_catalog')) {
+        if (simulateCatalogDbError) {
+          throw new Error('Simulated slow PostgreSQL timeout');
+        }
+        return { rows: mockCatalogRows, rowCount: mockCatalogRows.length };
+      }
+      if (sql.includes('FROM home_cache') || sql.includes('FROM api_response_cache')) {
+        return { rows: [], rowCount: 0 };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+
+  _setDbPoolForTest(mockPool);
+  t.after(() => {
+    _setDbPoolForTest(null);
+  });
+
+  await withTestServer(
+    () =>
+      new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    async (base) => {
+      await clearHomeCatalogCache({ includeApiFeedCache: false });
+
+      const browserIndexRes = await fetch(`${base}/sitemap.xml`, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0' },
+      });
+      const googlebotIndexRes = await fetch(`${base}/sitemap.xml`, {
+        headers: { 'User-Agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)' },
+      });
+
+      assert.equal(browserIndexRes.status, 200);
+      assert.equal(googlebotIndexRes.status, 200);
+      assert.match(googlebotIndexRes.headers.get('content-type') || '', /^application\/xml;\s*charset=utf-8$/i);
+
+      const browserIndexXml = await browserIndexRes.text();
+      const googlebotIndexXml = await googlebotIndexRes.text();
+      assert.equal(
+        googlebotIndexXml,
+        browserIndexXml,
+        'Googlebot and browsers must receive byte-identical /sitemap.xml'
+      );
+
+      const indexLocs = Array.from(googlebotIndexXml.matchAll(/<loc>([^<]+)<\/loc>/g)).map((m) => m[1]);
+      assert.equal(indexLocs[0], 'https://kano-drama.live/sitemaps/v2/static.xml');
+      const episodeLocs = indexLocs.slice(1);
+      assert.equal(episodeLocs.length, 575, 'Expected exactly 575 episode child sitemaps');
+      assert.equal(
+        episodeLocs[574],
+        'https://kano-drama.live/sitemaps/v2/episodes/575.xml'
+      );
+
+      // Verify static.xml + ALL 575 episode sitemaps return 200 valid XML with exact pagination & unique URLs
+      const staticRes = await fetch(`${base}/sitemaps/v2/static.xml`, {
+        headers: { 'User-Agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)' },
+      });
+      assert.equal(staticRes.status, 200);
+      assert.match(staticRes.headers.get('content-type') || '', /^application\/xml/i);
+      const staticXml = await staticRes.text();
+      assert.ok(staticXml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
+      assert.match(staticXml, /<urlset\b/);
+      assert.match(staticXml, /<\/urlset>\s*$/);
+
+      const allUniqueEpisodeUrls = new Set<string>();
+      for (let batchStart = 1; batchStart <= 575; batchStart += 25) {
+        const batchEnd = Math.min(575, batchStart + 24);
+        const batch = [];
+        for (let p = batchStart; p <= batchEnd; p++) {
+          batch.push(
+            fetch(`${base}/sitemaps/v2/episodes/${p}.xml`, {
+              headers: { 'User-Agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)' },
+            }).then(async (r) => ({ p, status: r.status, ct: r.headers.get('content-type') || '', xml: await r.text() }))
+          );
+        }
+        const results = await Promise.all(batch);
+        for (const item of results) {
+          assert.equal(item.status, 200, `Child sitemap ${item.p}.xml returned ${item.status}`);
+          assert.match(item.ct, /^application\/xml;\s*charset=utf-8$/i);
+          assert.ok(item.xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
+          assert.match(item.xml, /<urlset\b/);
+          assert.match(item.xml, /<\/urlset>\s*$/);
+          assert.doesNotMatch(item.xml, /<html|<!doctype/i);
+          const locs = Array.from(item.xml.matchAll(/<loc>([^<]+)<\/loc>/g)).map((m) => m[1]);
+          assert.equal(locs.length, 2500, `Part ${item.p}.xml should have 2500 URLs`);
+          for (const loc of locs) {
+            assert.equal(allUniqueEpisodeUrls.has(loc), false, `Duplicate URL ${loc} in part ${item.p}`);
+            allUniqueEpisodeUrls.add(loc);
+          }
+        }
+      }
+      assert.equal(allUniqueEpisodeUrls.size, 1_437_500);
+
+      // Part 576 must return XML 404
+      const overflowRes = await fetch(`${base}/sitemaps/v2/episodes/576.xml`);
+      assert.equal(overflowRes.status, 404);
+      assert.match(overflowRes.headers.get('content-type') || '', /^application\/xml/i);
+
+      // Even if catalog version bumps while PostgreSQL subsequently fails/times out,
+      // the full 575-part sitemap cache must NOT be replaced by a degraded partial fallback!
+      simulateCatalogDbError = true;
+      await clearHomeCatalogCache({ includeApiFeedCache: false });
+      const indexAfterTransientDbErr = await fetch(`${base}/sitemap.xml`, {
+        headers: { 'User-Agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)' },
+      });
+      assert.equal(indexAfterTransientDbErr.status, 200);
+      const degradedCheckXml = await indexAfterTransientDbErr.text();
+      assert.ok(
+        degradedCheckXml.includes('/sitemaps/v2/episodes/575.xml'),
+        'Healthy 575-part sitemap cache must survive transient catalog DB failures without downgrading'
+      );
+      const ep575AfterErr = await fetch(`${base}/sitemaps/v2/episodes/575.xml`, {
+        headers: { 'User-Agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)' },
+      });
+      assert.equal(ep575AfterErr.status, 200);
+    }
+  );
+});
+

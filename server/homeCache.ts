@@ -10,6 +10,7 @@ import {
   getTrendingStatsMapFromDb,
   isDatabaseEnabled,
   listCatalogForSitemapFromDb,
+  listCatalogForSitemapResultFromDb,
   upsertDramaCatalogBatchInDb,
 } from './db.ts';
 import { notifyCatalogAdditionsToGoogle } from './googleIndexing.ts';
@@ -2862,14 +2863,18 @@ const INVALID_SITEMAP_DRAMA_SLUGS = new Set([
   'undefined',
 ]);
 
-export async function getCachedDramasForSitemap(limit = 2000): Promise<{
+export async function getCachedDramasForSitemap(limit = 500000): Promise<{
   dramas: SitemapDramaEntry[];
   tags: string[];
   providers: string[];
+  dbCatalogStatus: 'ok' | 'timeout' | 'disabled';
 }> {
   const seenDramas = new Map<string, SitemapDramaEntry>();
   const tagSet = new Set<string>();
   const providerSet = new Set<string>();
+  let dbCatalogStatus: 'ok' | 'timeout' | 'disabled' = isDatabaseEnabled()
+    ? 'ok'
+    : 'disabled';
 
   const pushItem = (
     item: Partial<CachedDramaItem> | undefined,
@@ -2961,7 +2966,7 @@ export async function getCachedDramasForSitemap(limit = 2000): Promise<{
     }
   };
 
-  const withDbTimeout = async <T>(promise: Promise<T>, fallback: T, ms = 2500): Promise<T> => {
+  const withDbTimeout = async <T>(promise: Promise<T>, fallback: T, ms = 12000): Promise<T> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
@@ -2976,17 +2981,22 @@ export async function getCachedDramasForSitemap(limit = 2000): Promise<{
   };
 
   try {
-    // 1. Primary sources in parallel with strict timeout: indexed drama_catalog + home_cache
-    const [catalogRows, homeRes] = await Promise.all([
-      withDbTimeout(listCatalogForSitemapFromDb(limit), []),
+    // 1. Primary sources in parallel with bounded timeout: indexed drama_catalog + home_cache
+    const [catalogResult, homeRes] = await Promise.all([
+      withDbTimeout(listCatalogForSitemapResultFromDb(limit), { ok: false, rows: [] }, 12000),
       withDbTimeout(
         dbQuery<{
           payload_json: Partial<HomeCatalogPayload> | string;
           updated_at: string | number;
         }>('SELECT payload_json, updated_at FROM home_cache ORDER BY updated_at DESC LIMIT 12'),
-        null
+        null,
+        4000
       ),
     ]);
+    if (isDatabaseEnabled() && !catalogResult.ok) {
+      dbCatalogStatus = 'timeout';
+    }
+    const catalogRows = catalogResult.rows;
 
     for (const row of catalogRows) {
       const normalizedProvider = normalizeMediaProviderName(row.provider);
@@ -3144,6 +3154,7 @@ export async function getCachedDramasForSitemap(limit = 2000): Promise<{
     dramas: Array.from(seenDramas.values()),
     tags: Array.from(tagSet).slice(0, 40),
     providers: Array.from(providerSet),
+    dbCatalogStatus,
   };
 }
 

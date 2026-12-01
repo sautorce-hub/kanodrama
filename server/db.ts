@@ -3482,20 +3482,23 @@ export async function filterCatalogFromDb(input: {
   };
 }
 
-export async function listCatalogForSitemapFromDb(limit = 2000): Promise<
-  Array<{
-    slug: string;
-    dramaId: string;
-    provider: string;
-    title: string;
-    description: string;
-    cover: string;
-    chapterCount: number;
-    genres: string[];
-    updatedAt: number;
-  }>
-> {
-  const safeLimit = Math.min(250000, Math.max(1, Math.floor(limit)));
+export interface SitemapCatalogDbRow {
+  slug: string;
+  dramaId: string;
+  provider: string;
+  title: string;
+  description: string;
+  cover: string;
+  chapterCount: number;
+  genres: string[];
+  updatedAt: number;
+}
+
+export async function listCatalogForSitemapResultFromDb(limit = 500000): Promise<{
+  ok: boolean;
+  rows: SitemapCatalogDbRow[];
+}> {
+  const safeLimit = Math.min(1_000_000, Math.max(1, Math.floor(limit)));
   const res = await dbQuery<{
     slug: string;
     drama_id: string;
@@ -3506,9 +3509,20 @@ export async function listCatalogForSitemapFromDb(limit = 2000): Promise<
     chapter_count: number;
     genres: string[];
     drama_json?: Record<string, unknown> | null;
+    drama_json_ts?: string | null;
     updated_at: Date;
   }>(
-    `SELECT slug, drama_id, provider, title, description, cover, chapter_count, genres, drama_json, updated_at
+    `SELECT slug, drama_id, provider, title, description, cover, chapter_count, genres, updated_at,
+            COALESCE(
+              NULLIF(drama_json->>'publishTime', ''),
+              NULLIF(drama_json->>'publishedAt', ''),
+              NULLIF(drama_json->>'shelfTime', ''),
+              NULLIF(drama_json->>'releaseTime', ''),
+              NULLIF(drama_json->>'updateTime', ''),
+              NULLIF(drama_json->>'updatedAt', ''),
+              NULLIF(drama_json->>'createTime', ''),
+              NULLIF(drama_json->>'createdAt', '')
+            ) AS drama_json_ts
      FROM drama_catalog
      WHERE UPPER(provider) NOT IN ('LK21', 'LOOKSERIES')
        AND COALESCE(TRIM(slug), '') <> ''
@@ -3520,9 +3534,18 @@ export async function listCatalogForSitemapFromDb(limit = 2000): Promise<
      LIMIT $1`,
     [safeLimit]
   );
-  if (!res) return [];
+  if (!res) return { ok: false, rows: [] };
   const invalidSlugs = new Set(['watch-drama', 'series', 'drama', 'short-drama', 'unknown', 'null', 'undefined']);
+  const parseCandidateTs = (raw: unknown): number | null => {
+    if (raw === null || raw === undefined || raw === '') return null;
+    const num = typeof raw === 'number' ? raw : /^\d{10,13}$/.test(String(raw).trim()) ? Number(raw) : NaN;
+    const ms = Number.isFinite(num) && num > 0 ? (num < 1e11 ? num * 1000 : num) : Date.parse(String(raw));
+    if (!Number.isFinite(ms)) return null;
+    const yr = new Date(ms).getUTCFullYear();
+    return yr >= 2020 && yr <= 2100 ? ms : null;
+  };
   const resolveCatalogTimestamp = (
+    dramaJsonTs: unknown,
     dramaJson: Record<string, unknown> | null | undefined,
     updatedAtVal: unknown
   ): number => {
@@ -3534,6 +3557,8 @@ export async function listCatalogForSitemapFromDb(limit = 2000): Promise<
         : typeof updatedAtVal === 'string' && !Number.isNaN(Date.parse(updatedAtVal))
         ? Date.parse(updatedAtVal)
         : Date.now();
+    const scalarTs = parseCandidateTs(dramaJsonTs);
+    if (scalarTs !== null) return scalarTs;
     if (dramaJson && typeof dramaJson === 'object') {
       for (const key of [
         'publishTime',
@@ -3545,19 +3570,13 @@ export async function listCatalogForSitemapFromDb(limit = 2000): Promise<
         'createTime',
         'createdAt',
       ]) {
-        const raw = dramaJson[key];
-        if (raw === null || raw === undefined || raw === '') continue;
-        const num = typeof raw === 'number' ? raw : /^\d{10,13}$/.test(String(raw).trim()) ? Number(raw) : NaN;
-        const ms = Number.isFinite(num) && num > 0 ? (num < 1e11 ? num * 1000 : num) : Date.parse(String(raw));
-        if (Number.isFinite(ms)) {
-          const yr = new Date(ms).getUTCFullYear();
-          if (yr >= 2020 && yr <= 2100) return ms;
-        }
+        const parsed = parseCandidateTs(dramaJson[key]);
+        if (parsed !== null) return parsed;
       }
     }
     return dbMs;
   };
-  return res.rows
+  const rows = res.rows
     .filter((r) => {
       const s = String(r.slug || '').trim().toLowerCase();
       const t = String(r.title || '').trim();
@@ -3577,8 +3596,16 @@ export async function listCatalogForSitemapFromDb(limit = 2000): Promise<
       cover: r.cover || '',
       chapterCount: Number(r.chapter_count) || 1,
       genres: Array.isArray(r.genres) ? r.genres : [],
-      updatedAt: resolveCatalogTimestamp(r.drama_json, r.updated_at),
+      updatedAt: resolveCatalogTimestamp(r.drama_json_ts, r.drama_json, r.updated_at),
     }));
+  return { ok: true, rows };
+}
+
+export async function listCatalogForSitemapFromDb(
+  limit = 2000
+): Promise<SitemapCatalogDbRow[]> {
+  const { rows } = await listCatalogForSitemapResultFromDb(limit);
+  return rows;
 }
 
 // --- Real-Time Trending & Hot Today Badge Stats (from video_stats) ---
@@ -4351,7 +4378,7 @@ export async function listMoviesForSitemapFromDb(limit = 2000): Promise<
     updatedAt: number;
   }>
 > {
-  const safeLimit = Math.min(250000, Math.max(1, Math.floor(limit)));
+  const safeLimit = Math.min(1_000_000, Math.max(1, Math.floor(limit)));
   const res = await dbQuery<{
     slug: string;
     title: string;
@@ -4414,7 +4441,7 @@ export async function listMovieEpisodesAndSourcesForSitemapFromDb(
   publicEmbedByKey: Map<string, string>;
   publicContentByKey: Map<string, string>;
 }> {
-  const safeLimit = Math.min(250000, Math.max(1, Math.floor(limit)));
+  const safeLimit = Math.min(1_000_000, Math.max(1, Math.floor(limit)));
   const episodesBySlug = new Map<
     string,
     Array<{ episodeNumber: number; title: string; updatedAt: number }>
