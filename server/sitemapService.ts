@@ -16,11 +16,8 @@ import {
   getProviderRouteSlug,
   PROVIDER_SLUG_MAP,
 } from '../src/constants/providerLogos.ts';
-import {
-  DEFAULT_SITE_ORIGIN,
-  detectLanguageFromContent,
-} from '../src/i18n/helpers.ts';
-import type { LanguageCode, ProviderName } from '../src/types/drama.ts';
+import { DEFAULT_SITE_ORIGIN } from '../src/i18n/helpers.ts';
+import type { ProviderName } from '../src/types/drama.ts';
 import { CURATED_PROGRAMMATIC_PAGES } from '../src/utils/programmaticSeo.ts';
 import {
   cleanSeoDescription,
@@ -98,8 +95,6 @@ interface DynamicTitleGroup {
   priorityEpisode: string;
   image?: SitemapImageMeta;
   hasRealVideoMeta: boolean;
-  videoLang: LanguageCode;
-  isSingleFeature?: boolean;
   totalUrls: number;
 }
 
@@ -158,28 +153,58 @@ function isPrivateOrLocalHost(hostname: string): boolean {
   );
 }
 
-export function formatSitemapLastmod(rawDate: unknown, fallbackIso: string): string {
+const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+function parseSitemapTimestampMs(rawDate: unknown): number | null {
   if (rawDate === null || rawDate === undefined || rawDate === '') {
-    return fallbackIso;
+    return null;
   }
   try {
-    const parsed =
-      typeof rawDate === 'number'
-        ? Number.isFinite(rawDate) && rawDate > 0
-          ? new Date(rawDate)
-          : null
-        : new Date(String(rawDate));
-    if (!parsed || Number.isNaN(parsed.getTime())) {
-      return fallbackIso;
+    let ms: number;
+    if (rawDate instanceof Date) {
+      ms = rawDate.getTime();
+    } else if (typeof rawDate === 'number') {
+      if (!Number.isFinite(rawDate) || rawDate <= 0) return null;
+      ms = rawDate < 1e11 ? rawDate * 1000 : rawDate;
+    } else {
+      const s = String(rawDate).trim();
+      if (!s) return null;
+      if (/^\d{10,13}$/.test(s)) {
+        const n = Number(s);
+        ms = n < 1e11 ? n * 1000 : n;
+      } else {
+        ms = Date.parse(s);
+      }
     }
-    const year = parsed.getUTCFullYear();
-    if (year < 2020 || year > 2100) {
-      return fallbackIso;
-    }
-    return parsed.toISOString().split('T')[0];
+    if (!Number.isFinite(ms)) return null;
+    const year = new Date(ms).getUTCFullYear();
+    if (year < 2020 || year > 2100) return null;
+    return ms;
   } catch {
+    return null;
+  }
+}
+
+export function formatSitemapWibIso(rawDate: unknown, fallbackIso: string): string {
+  const ms = parseSitemapTimestampMs(rawDate);
+  if (ms === null) {
     return fallbackIso;
   }
+  const wib = new Date(ms + WIB_OFFSET_MS);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${wib.getUTCFullYear()}-${pad(wib.getUTCMonth() + 1)}-${pad(
+    wib.getUTCDate()
+  )}T${pad(wib.getUTCHours())}:${pad(wib.getUTCMinutes())}:${pad(
+    wib.getUTCSeconds()
+  )}+07:00`;
+}
+
+export function formatSitemapLastmod(rawDate: unknown, fallbackIso: string): string {
+  const ms = parseSitemapTimestampMs(rawDate);
+  if (ms === null) {
+    return fallbackIso;
+  }
+  return new Date(ms).toISOString().split('T')[0];
 }
 
 export function sanitizeSitemapLoc(
@@ -270,9 +295,8 @@ export function resolveGooglebotImageLoc(rawCover: string | undefined | null): s
     if (LEGACY_SITEMAP_BLOCK_RE.test(parsed.hostname)) return null;
     if (IMAGE_SECRET_OR_INTERNAL_URL_RE.test(parsed.toString())) return null;
     if (/[\s<>\\"]/.test(parsed.toString())) return null;
-    const lowerPath = parsed.pathname.toLowerCase();
-    // Convert .heic/.heif or insecure http:// posters via robots-allowed /api/og JPEG endpoint
-    if (lowerPath.endsWith('.heic') || lowerPath.endsWith('.heif') || parsed.protocol === 'http:') {
+    // Keep direct HTTPS poster URLs unproxied; only route insecure http:// posters via /api/og
+    if (parsed.protocol === 'http:') {
       return `${DEFAULT_SITE_ORIGIN}/api/og?url=${encodeURIComponent(parsed.toString())}`;
     }
     return parsed.toString();
@@ -305,90 +329,22 @@ export function isRealVideoDescription(
   return true;
 }
 
-const DISTINCTIVE_VIETNAMESE_RE =
-  /[ăđơưảãạằắẳẵặầấẩẫậẻẽẹềếểễệỉĩịỏõọồốổỗộờớởỡợủũụừứửữựỷỹỵ]|\b(?:tập|xem|miễn phí|của|không|những|người|trong|tình yêu|tổng tài)\b/i;
-
-function detectSitemapVideoLang(title: string, description: string): LanguageCode {
-  const detected = detectLanguageFromContent(
-    { title, description, tags: [] },
-    'en'
-  );
-  if (detected === 'vi') {
-    const combined = `${title} ${description}`;
-    if (!DISTINCTIVE_VIETNAMESE_RE.test(combined)) {
-      const asciiTitle = title.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-      const asciiDesc = description.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-      return detectLanguageFromContent(
-        { title: asciiTitle, description: asciiDesc, tags: [] },
-        'en'
-      );
-    }
-  }
-  return detected;
-}
-
-function formatLocalizedEpisodeLabel(epNum: number, lang: LanguageCode): string {
-  switch (lang) {
-    case 'cn':
-      return `第${epNum}集`;
-    case 'ja':
-      return `第${epNum}話`;
-    case 'ko':
-      return `${epNum}화`;
-    case 'vi':
-      return `Tập ${epNum}`;
-    case 'es':
-      return `Episodio ${epNum}`;
-    case 'th':
-      return `ตอนที่ ${epNum}`;
-    default:
-      return `Episode ${epNum}`;
-  }
-}
-
 function buildEpisodeVideoTitleAndDescription(input: {
   title: string;
   episodeNumber: number;
-  episodeCount: number;
-  episodeTitle?: string;
   synopsis: string;
-  lang: LanguageCode;
-  isSingleFeature?: boolean;
 }): { videoTitle: string; videoDescription: string } {
   const cleanTitle = String(input.title || '').replace(/\s+/g, ' ').trim();
   const cleanSynopsis = String(input.synopsis || '').replace(/\s+/g, ' ').trim();
-  const cleanEpTitle = String(input.episodeTitle || '').replace(/\s+/g, ' ').trim();
-  const epLabel = formatLocalizedEpisodeLabel(input.episodeNumber, input.lang);
-  const hasDistinctEpTitle =
-    Boolean(cleanEpTitle) &&
-    cleanEpTitle.toLowerCase() !== cleanTitle.toLowerCase() &&
-    !/^(?:ep|eps|episode|episodio|tập|ตอนที่|第)?\s*\d+(?:\s*[话集화話])?$/i.test(
-      cleanEpTitle
-    );
-
-  if (input.isSingleFeature || (input.episodeCount <= 1 && input.episodeNumber === 1)) {
-    const videoTitle = trimAtWordBoundary(cleanTitle, 100);
-    const alreadyStartsWithTitle = cleanSynopsis
-      .toLowerCase()
-      .startsWith(cleanTitle.toLowerCase());
-    const videoDescription = trimAtWordBoundary(
-      alreadyStartsWithTitle ? cleanSynopsis : `${cleanTitle} — ${cleanSynopsis}`,
-      2048
-    );
-    return { videoTitle, videoDescription };
-  }
-
-  const videoTitle = trimAtWordBoundary(
-    hasDistinctEpTitle
-      ? `${cleanTitle} ${epLabel}: ${cleanEpTitle}`
-      : `${cleanTitle} ${epLabel}`,
-    100
-  );
-  const descPrefix = hasDistinctEpTitle
-    ? `${epLabel} (${cleanEpTitle}) — ${cleanTitle}`
-    : `${epLabel} — ${cleanTitle}`;
+  const epSuffix = `Episode ${input.episodeNumber}`;
+  const maxTitleBaseLen = Math.max(20, 100 - epSuffix.length - 1);
+  const trimmedTitleBase =
+    cleanTitle.length > maxTitleBaseLen
+      ? trimAtWordBoundary(cleanTitle, maxTitleBaseLen)
+      : cleanTitle;
+  const videoTitle = `${trimmedTitleBase} ${epSuffix}`.trim();
   const videoDescription = trimAtWordBoundary(
-    `${descPrefix}. ${cleanSynopsis}`,
+    `${epSuffix} - ${cleanTitle}. ${cleanSynopsis}`,
     2048
   );
   return { videoTitle, videoDescription };
@@ -431,11 +387,15 @@ export function resolveCompliantVideoMeta(input: {
     return null;
   }
 
-  const pubDate = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(
-    String(input.publicationDate || '').trim()
+  const rawPubDate = String(input.publicationDate || '').trim();
+  const pubDate = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(
+    rawPubDate
   )
-    ? String(input.publicationDate).trim()
-    : formatSitemapLastmod(input.publicationDate, new Date().toISOString().split('T')[0]);
+    ? rawPubDate
+    : formatSitemapWibIso(
+        input.publicationDate,
+        formatSitemapWibIso(Date.now(), '2026-01-01T00:00:00+07:00')
+      );
 
   const expectedOriginHost = new URL(DEFAULT_SITE_ORIGIN).hostname.toLowerCase();
 
@@ -630,15 +590,10 @@ function sliceDynamicEpisodeEntries(
             buildEpisodeVideoTitleAndDescription({
               title: g.title,
               episodeNumber: 1,
-              episodeCount: totalEpCount,
-              episodeTitle: ep1Meta?.title,
               synopsis: ep1Synopsis,
-              lang: g.videoLang,
-              isSingleFeature: g.isSingleFeature,
             });
           detailVideo =
             resolveCompliantVideoMeta({
-              rawContentUrl: ep1Meta?.contentLoc,
               rawEmbedOrVideoUrl: ep1Meta?.playerLoc || g.watchBaseLoc,
               thumbnailLoc: g.image.loc,
               title: videoTitle,
@@ -649,8 +604,8 @@ function sliceDynamicEpisodeEntries(
         const ep1Caption = trimAtWordBoundary(ep1Synopsis, 2048) || g.image?.caption;
         result.push({
           loc: g.detailLoc,
-          changefreq: 'daily',
-          priority: g.priorityDetail,
+          changefreq: 'weekly',
+          priority: '0.6',
           lastmod: ep1Lastmod,
           image: g.image
             ? {
@@ -678,15 +633,10 @@ function sliceDynamicEpisodeEntries(
             buildEpisodeVideoTitleAndDescription({
               title: g.title,
               episodeNumber: epNum,
-              episodeCount: totalEpCount,
-              episodeTitle: epMeta?.title,
               synopsis: epSynopsis,
-              lang: g.videoLang,
-              isSingleFeature: false,
             });
           epVideo =
             resolveCompliantVideoMeta({
-              rawContentUrl: epMeta?.contentLoc,
               rawEmbedOrVideoUrl: epMeta?.playerLoc || epWatchLoc,
               thumbnailLoc: g.image.loc,
               title: videoTitle,
@@ -698,8 +648,8 @@ function sliceDynamicEpisodeEntries(
         const epCaption = trimAtWordBoundary(epSynopsis, 2048) || g.image?.caption;
         result.push({
           loc: epWatchLoc,
-          changefreq: 'daily',
-          priority: g.priorityEpisode,
+          changefreq: 'weekly',
+          priority: '0.6',
           lastmod: epLastmod,
           image: g.image
             ? {
@@ -731,7 +681,7 @@ function buildV2IndexXmlString(
   }
 
   const sitemapItems: string[] = [
-    `  <sitemap>\n    <loc>${escapeXml(`${siteOrigin}${SITEMAP_V2_STATIC_PATH}`)}</loc>\n    <lastmod>${escapeXml(staticLastmod)}</lastmod>\n  </sitemap>`,
+    `  <sitemap>\n    <loc>${escapeXml(`${siteOrigin}${SITEMAP_V2_STATIC_PATH}`)}</loc>\n    <lastmod>${escapeXml(staticLastmod.slice(0, 10))}</lastmod>\n  </sitemap>`,
   ];
 
   // Calculate per-part lastmod cleanly by walking group spans
@@ -742,7 +692,7 @@ function buildV2IndexXmlString(
     const endPart = Math.floor(
       Math.max(cursor, cursor + g.totalUrls - 1) / SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE
     );
-    const lm = getGroupLastmod(g, todayIso);
+    const lm = getGroupLastmod(g, todayIso).slice(0, 10);
     for (let p = startPart; p <= endPart && p < partLastmods.length; p++) {
       if (lm > partLastmods[p]) partLastmods[p] = lm;
     }
@@ -750,7 +700,7 @@ function buildV2IndexXmlString(
   }
 
   for (let part = 1; part <= record.totalEpisodeParts; part++) {
-    const partLastmod = partLastmods[part - 1] || todayIso;
+    const partLastmod = (partLastmods[part - 1] || todayIso).slice(0, 10);
     const partLoc = `${siteOrigin}${SITEMAP_V2_EPISODES_PREFIX}${part}.xml`;
     sitemapItems.push(
       `  <sitemap>\n    <loc>${escapeXml(partLoc)}</loc>\n    <lastmod>${escapeXml(partLastmod)}</lastmod>\n  </sitemap>`
@@ -966,7 +916,11 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
 
     const buildPromise = (async (): Promise<SitemapCacheRecord> => {
       const buildVersion = getSitemapCatalogVersion();
-      const todayIso = new Date().toISOString().split('T')[0];
+      const builtAtWibIso = formatSitemapWibIso(
+        Date.now(),
+        '2026-01-01T00:00:00+07:00'
+      );
+      const todayIso = builtAtWibIso.slice(0, 10);
 
       // 1) Parallel bounded fetch from catalog DB & homeCache
       const [cachedSitemap, cachedMovies, movieEpAndSrc, cachedDetailEnrichment] =
@@ -1079,11 +1033,15 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         if (!detailLoc || !watchBaseLoc || seenDynamicUrls.has(detailLoc)) return;
         seenDynamicUrls.add(detailLoc);
 
-        const lastmod = formatSitemapLastmod(
-          input.updatedAt || enrichedDramaMeta?.updatedAt,
+        const lastmod = formatSitemapWibIso(
+          enrichedDramaMeta?.updatedAt || input.updatedAt,
+          builtAtWibIso
+        );
+        const legacyDateLastmod = formatSitemapLastmod(
+          enrichedDramaMeta?.updatedAt || input.updatedAt,
           todayIso
         );
-        const priorityDetail = input.priorityIndex < 150 ? '0.9' : '0.8';
+        const priorityDetail = '0.6';
         const googleImageLoc = resolveGooglebotImageLoc(effectiveRawCover);
         const rawInputDesc = cleanSeoDescription(cleanText(input.description));
         const rawEnrichedDesc = cleanSeoDescription(cleanText(enrichedDramaMeta?.description));
@@ -1096,7 +1054,6 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           googleImageLoc && isRealVideoDescription(fullDesc, cleanTitle)
         );
         const captionDesc = trimAtWordBoundary(fullDesc, 2048);
-        const videoLang = detectSitemapVideoLang(cleanTitle, fullDesc);
 
         const cachedEpsForTitle = cachedDetailEnrichment.episodesByDrama.get(
           `${input.provider}:${input.bookId}`
@@ -1105,14 +1062,16 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         if (cachedEpsForTitle && cachedEpsForTitle.size > 0) {
           for (const [epNum, epMeta] of cachedEpsForTitle.entries()) {
             if (epNum < 1 || epNum > epCount) continue;
-            if (!epMeta.title && !epMeta.description && !epMeta.contentLoc) continue;
+            if (!epMeta.title && !epMeta.description && !epMeta.contentLoc && !epMeta.updatedAt) {
+              continue;
+            }
             if (!episodeOverrides) episodeOverrides = new Map();
             episodeOverrides.set(epNum, {
               title: epMeta.title,
               description: epMeta.description,
               contentLoc: epMeta.contentLoc,
               lastmod: epMeta.updatedAt
-                ? formatSitemapLastmod(epMeta.updatedAt, lastmod)
+                ? formatSitemapWibIso(epMeta.updatedAt, lastmod)
                 : undefined,
             });
           }
@@ -1136,7 +1095,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           episodeOverrides,
           lastmod,
           priorityDetail,
-          priorityEpisode: '0.75',
+          priorityEpisode: '0.6',
           image: googleImageLoc
             ? {
                 loc: googleImageLoc,
@@ -1145,8 +1104,6 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
               }
             : undefined,
           hasRealVideoMeta,
-          videoLang,
-          isSingleFeature: false,
           totalUrls: 1 + episodeNumbers.length,
         });
 
@@ -1155,8 +1112,8 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           legacyEntries.push({
             loc: detailLoc,
             changefreq: 'daily',
-            priority: priorityDetail,
-            lastmod,
+            priority: input.priorityIndex < 150 ? '0.9' : '0.8',
+            lastmod: legacyDateLastmod,
           });
         }
       };
@@ -1209,15 +1166,15 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         if (!detailLoc || !watchBaseLoc || seenDynamicUrls.has(detailLoc)) return;
         seenDynamicUrls.add(detailLoc);
 
-        const lastmod = formatSitemapLastmod(input.updatedAt, todayIso);
-        const priorityDetail = input.priorityIndex < 50 ? '0.9' : '0.85';
+        const lastmod = formatSitemapWibIso(input.updatedAt, builtAtWibIso);
+        const legacyDateLastmod = formatSitemapLastmod(input.updatedAt, todayIso);
+        const priorityDetail = '0.6';
         const googleImageLoc = resolveGooglebotImageLoc(input.cover);
         const fullDesc = cleanSeoDescription(cleanText(input.description));
         const hasRealVideoMeta = Boolean(
           googleImageLoc && isRealVideoDescription(fullDesc, cleanTitle)
         );
         const captionDesc = trimAtWordBoundary(fullDesc, 2048);
-        const videoLang = detectSitemapVideoLang(cleanTitle, fullDesc);
 
         const dbEps = movieEpAndSrc.episodesBySlug.get(cleanSlug) || [];
         const isMultiEpisodeSeries = input.movieType === 'series' && dbEps.length > 1;
@@ -1250,7 +1207,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         const ep1EmbedRaw = movieEpAndSrc.publicEmbedByKey.get(`${cleanSlug}:1`);
         const ep1ContentRaw = movieEpAndSrc.publicContentByKey?.get(`${cleanSlug}:1`);
         const ep1Lastmod = ep1DbMeta
-          ? formatSitemapLastmod(ep1DbMeta.updatedAt, lastmod)
+          ? formatSitemapWibIso(ep1DbMeta.updatedAt, lastmod)
           : lastmod;
         episodeOverrides.set(1, {
           title: ep1DbMeta?.title || undefined,
@@ -1271,7 +1228,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
             );
             if (!epLoc || seenDynamicUrls.has(epLoc)) continue;
             seenDynamicUrls.add(epLoc);
-            const epLastmod = formatSitemapLastmod(ep.updatedAt, lastmod);
+            const epLastmod = formatSitemapWibIso(ep.updatedAt, lastmod);
             const epEmbedRaw = movieEpAndSrc.publicEmbedByKey.get(
               `${cleanSlug}:${ep.episodeNumber}`
             );
@@ -1298,7 +1255,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           episodeOverrides,
           lastmod,
           priorityDetail,
-          priorityEpisode: '0.8',
+          priorityEpisode: '0.6',
           image: googleImageLoc
             ? {
                 loc: googleImageLoc,
@@ -1307,8 +1264,6 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
               }
             : undefined,
           hasRealVideoMeta,
-          videoLang,
-          isSingleFeature: !isMultiEpisodeSeries,
           totalUrls: 1 + episodeNumbers.length,
         });
 
@@ -1317,8 +1272,8 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           legacyEntries.push({
             loc: detailLoc,
             changefreq: 'daily',
-            priority: priorityDetail,
-            lastmod,
+            priority: input.priorityIndex < 50 ? '0.9' : '0.85',
+            lastmod: legacyDateLastmod,
           });
         }
       };
@@ -1438,18 +1393,47 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
                   : [];
                 for (const item of list) {
                   addDramaGroup({
-                    title: cleanText(item.bookName ?? item.title),
-                    bookId: cleanText(item.bookId ?? item.id),
+                    title: cleanText(item.bookName ?? item.title ?? item.book_name ?? item.name),
+                    bookId: cleanText(
+                      item.bookId ?? item.book_id ?? item.playlet_id ?? item.drama_id ?? item.id
+                    ),
                     provider,
                     cover: cleanText(
                       item.cover ??
                         item.coverUrl ??
                         item.bookCover ??
+                        item.book_cover ??
                         item.coverWap ??
+                        item.vertical_poster_url ??
                         item.poster
                     ),
-                    description: cleanText(item.introduction ?? item.description),
-                    chapterCount: Number(item.chapterCount ?? item.totalEpisodes ?? 1) || 1,
+                    description: cleanText(
+                      item.introduction ??
+                        item.description ??
+                        item.synopsis ??
+                        item.intro ??
+                        item.summary ??
+                        item.brief ??
+                        item.desc ??
+                        item.abstract ??
+                        item.shortPlayIntroduce ??
+                        item.introduce
+                    ),
+                    chapterCount:
+                      Number(
+                        item.chapterCount ??
+                          item.totalEpisodes ??
+                          item.episodeCount ??
+                          item.episode_count ??
+                          1
+                      ) || 1,
+                    updatedAt: (item.publishTime ??
+                      item.publishedAt ??
+                      item.shelfTime ??
+                      item.updateTime ??
+                      item.updatedAt ??
+                      item.createTime ??
+                      item.createdAt) as number | string | undefined,
                     priorityIndex: validDramaIndex++,
                   });
                 }

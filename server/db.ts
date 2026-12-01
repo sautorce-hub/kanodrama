@@ -3505,9 +3505,10 @@ export async function listCatalogForSitemapFromDb(limit = 2000): Promise<
     cover: string;
     chapter_count: number;
     genres: string[];
+    drama_json?: Record<string, unknown> | null;
     updated_at: Date;
   }>(
-    `SELECT slug, drama_id, provider, title, description, cover, chapter_count, genres, updated_at
+    `SELECT slug, drama_id, provider, title, description, cover, chapter_count, genres, drama_json, updated_at
      FROM drama_catalog
      WHERE UPPER(provider) NOT IN ('LK21', 'LOOKSERIES')
        AND COALESCE(TRIM(slug), '') <> ''
@@ -3521,6 +3522,41 @@ export async function listCatalogForSitemapFromDb(limit = 2000): Promise<
   );
   if (!res) return [];
   const invalidSlugs = new Set(['watch-drama', 'series', 'drama', 'short-drama', 'unknown', 'null', 'undefined']);
+  const resolveCatalogTimestamp = (
+    dramaJson: Record<string, unknown> | null | undefined,
+    updatedAtVal: unknown
+  ): number => {
+    const dbMs =
+      updatedAtVal instanceof Date
+        ? updatedAtVal.getTime()
+        : typeof updatedAtVal === 'number' && Number.isFinite(updatedAtVal)
+        ? updatedAtVal
+        : typeof updatedAtVal === 'string' && !Number.isNaN(Date.parse(updatedAtVal))
+        ? Date.parse(updatedAtVal)
+        : Date.now();
+    if (dramaJson && typeof dramaJson === 'object') {
+      for (const key of [
+        'publishTime',
+        'publishedAt',
+        'shelfTime',
+        'releaseTime',
+        'updateTime',
+        'updatedAt',
+        'createTime',
+        'createdAt',
+      ]) {
+        const raw = dramaJson[key];
+        if (raw === null || raw === undefined || raw === '') continue;
+        const num = typeof raw === 'number' ? raw : /^\d{10,13}$/.test(String(raw).trim()) ? Number(raw) : NaN;
+        const ms = Number.isFinite(num) && num > 0 ? (num < 1e11 ? num * 1000 : num) : Date.parse(String(raw));
+        if (Number.isFinite(ms)) {
+          const yr = new Date(ms).getUTCFullYear();
+          if (yr >= 2020 && yr <= 2100) return ms;
+        }
+      }
+    }
+    return dbMs;
+  };
   return res.rows
     .filter((r) => {
       const s = String(r.slug || '').trim().toLowerCase();
@@ -3541,7 +3577,7 @@ export async function listCatalogForSitemapFromDb(limit = 2000): Promise<
       cover: r.cover || '',
       chapterCount: Number(r.chapter_count) || 1,
       genres: Array.isArray(r.genres) ? r.genres : [],
-      updatedAt: r.updated_at instanceof Date ? r.updated_at.getTime() : Date.now(),
+      updatedAt: resolveCatalogTimestamp(r.drama_json, r.updated_at),
     }));
 }
 

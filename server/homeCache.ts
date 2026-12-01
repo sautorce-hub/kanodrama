@@ -3301,7 +3301,7 @@ export async function getCachedSitemapDetailEnrichment(): Promise<SitemapCachedD
     meta: SitemapCachedEpisodeMeta
   ) => {
     if (!provider || !bookId || !Number.isFinite(epNum) || epNum < 1) return;
-    if (!meta.title && !meta.description && !meta.contentLoc) return;
+    if (!meta.title && !meta.description && !meta.contentLoc && !meta.updatedAt) return;
     const key = `${provider}:${bookId}`;
     let epMap = episodesByDrama.get(key);
     if (!epMap) {
@@ -3334,6 +3334,50 @@ export async function getCachedSitemapDetailEnrichment(): Promise<SitemapCachedD
       .filter((n) => n >= 0);
     const hasZeroBased = rawIndices.length > 0 && Math.min(...rawIndices) === 0;
 
+    const extractTimestampMs = (
+      obj: Record<string, unknown> | null | undefined,
+      fallbackMs?: number
+    ): number | undefined => {
+      if (obj && typeof obj === 'object') {
+        for (const k of [
+          'publishTime',
+          'publishedAt',
+          'publish_time',
+          'published_at',
+          'shelfTime',
+          'releaseTime',
+          'updateTime',
+          'updatedAt',
+          'update_time',
+          'updated_at',
+          'createTime',
+          'createdAt',
+          'create_time',
+          'created_at',
+        ]) {
+          const raw = obj[k];
+          if (raw === null || raw === undefined || raw === '') continue;
+          const num =
+            typeof raw === 'number'
+              ? raw
+              : /^\d{10,13}$/.test(String(raw).trim())
+              ? Number(raw)
+              : NaN;
+          const ms =
+            Number.isFinite(num) && num > 0
+              ? num < 1e11
+                ? num * 1000
+                : num
+              : Date.parse(String(raw));
+          if (Number.isFinite(ms)) {
+            const yr = new Date(ms).getUTCFullYear();
+            if (yr >= 2020 && yr <= 2100) return ms;
+          }
+        }
+      }
+      return fallbackMs;
+    };
+
     rawEps.forEach((ep, idx) => {
       const rawVal = ep.chapterIndex ?? ep.episodeIndex ?? ep.episode;
       const parsedVal =
@@ -3346,19 +3390,70 @@ export async function getCachedSitemapDetailEnrichment(): Promise<SitemapCachedD
           : idx + 1;
       const rawTitle = cleanText(ep.chapterName ?? ep.title);
       const epDesc = isRealCachedSynopsis(
-        ep.description ?? ep.introduction ?? ep.synopsis ?? ep.intro ?? ep.summary
+        ep.description ??
+          ep.introduction ??
+          ep.synopsis ??
+          ep.intro ??
+          ep.summary ??
+          ep.brief ??
+          ep.desc
       );
       const contentLoc = pickPublicDirectVideoUrl(ep);
+      const epTimestamp = extractTimestampMs(ep, updatedAt);
       recordEpisode(provider, bookId, epNum, {
         title: isDistinctCachedEpisodeTitle(rawTitle, epNum) ? rawTitle : undefined,
         description: epDesc,
         contentLoc,
-        updatedAt,
+        updatedAt: epTimestamp,
       });
     });
   };
 
   const ingestPayload = (cacheKey: string, payloadJson: string, updatedAt?: number) => {
+    const pickTs = (
+      obj: Record<string, unknown> | null | undefined,
+      fallbackMs?: number
+    ): number | undefined => {
+      if (obj && typeof obj === 'object') {
+        for (const k of [
+          'publishTime',
+          'publishedAt',
+          'publish_time',
+          'published_at',
+          'shelfTime',
+          'releaseTime',
+          'updateTime',
+          'updatedAt',
+          'update_time',
+          'updated_at',
+          'createTime',
+          'createdAt',
+          'create_time',
+          'created_at',
+        ]) {
+          const raw = obj[k];
+          if (raw === null || raw === undefined || raw === '') continue;
+          const num =
+            typeof raw === 'number'
+              ? raw
+              : /^\d{10,13}$/.test(String(raw).trim())
+              ? Number(raw)
+              : NaN;
+          const ms =
+            Number.isFinite(num) && num > 0
+              ? num < 1e11
+                ? num * 1000
+                : num
+              : Date.parse(String(raw));
+          if (Number.isFinite(ms)) {
+            const yr = new Date(ms).getUTCFullYear();
+            if (yr >= 2020 && yr <= 2100) return ms;
+          }
+        }
+      }
+      return fallbackMs;
+    };
+
     try {
       if (cacheKey.startsWith('ssr:drama:')) {
         const rest = cacheKey.slice('ssr:drama:'.length);
@@ -3371,10 +3466,18 @@ export async function getCachedSitemapDetailEnrichment(): Promise<SitemapCachedD
           drama?: Record<string, unknown> | null;
           episodes?: Array<Record<string, unknown>>;
         };
+        const dramaTs = pickTs(parsed.drama, updatedAt);
         if (parsed.drama && typeof parsed.drama === 'object') {
           const d = parsed.drama;
           const desc = isRealCachedSynopsis(
-            d.description ?? d.introduction ?? d.synopsis ?? d.intro ?? d.summary
+            d.description ??
+              d.introduction ??
+              d.synopsis ??
+              d.intro ??
+              d.summary ??
+              d.brief ??
+              d.desc ??
+              d.abstract
           );
           const cover = cleanText(
             d.cover ?? d.coverUrl ?? d.bookCover ?? d.poster ?? d.image
@@ -3387,7 +3490,7 @@ export async function getCachedSitemapDetailEnrichment(): Promise<SitemapCachedD
             {
               description: desc,
               cover: cover || undefined,
-              updatedAt,
+              updatedAt: dramaTs,
             },
             dramaTitle,
             dramaSlug
@@ -3399,14 +3502,15 @@ export async function getCachedSitemapDetailEnrichment(): Promise<SitemapCachedD
             if (epNum < 1) continue;
             const rawTitle = cleanText(ep?.title);
             const epDesc = isRealCachedSynopsis(
-              ep?.description ?? ep?.synopsis ?? ep?.intro ?? ep?.summary
+              ep?.description ?? ep?.synopsis ?? ep?.intro ?? ep?.summary ?? ep?.brief
             );
             const contentLoc = pickPublicDirectVideoUrl(ep);
+            const epTs = pickTs(ep, dramaTs);
             recordEpisode(provider, bookId, epNum, {
               title: isDistinctCachedEpisodeTitle(rawTitle, epNum) ? rawTitle : undefined,
               description: epDesc,
               contentLoc,
-              updatedAt,
+              updatedAt: epTs,
             });
           }
         }
@@ -3437,7 +3541,17 @@ export async function getCachedSitemapDetailEnrichment(): Promise<SitemapCachedD
           : null;
 
       if (/(?:detail|book|drama|info)/i.test(subPath)) {
-        const rawObj = dataObj || json;
+        const nestedObj =
+          (dataObj?.drama && typeof dataObj.drama === 'object'
+            ? (dataObj.drama as Record<string, unknown>)
+            : null) ||
+          (dataObj?.book && typeof dataObj.book === 'object'
+            ? (dataObj.book as Record<string, unknown>)
+            : null) ||
+          (dataObj?.info && typeof dataObj.info === 'object'
+            ? (dataObj.info as Record<string, unknown>)
+            : null);
+        const rawObj = nestedObj || dataObj || json;
         const resolvedId =
           queryBookId ||
           cleanText(
@@ -3454,7 +3568,12 @@ export async function getCachedSitemapDetailEnrichment(): Promise<SitemapCachedD
               rawObj.introduction ??
               rawObj.synopsis ??
               rawObj.intro ??
-              rawObj.summary
+              rawObj.summary ??
+              rawObj.brief ??
+              rawObj.desc ??
+              rawObj.abstract ??
+              rawObj.shortPlayIntroduce ??
+              rawObj.introduce
           );
           const cover = cleanText(
             rawObj.cover ??
@@ -3475,7 +3594,7 @@ export async function getCachedSitemapDetailEnrichment(): Promise<SitemapCachedD
             {
               description: desc,
               cover: cover || undefined,
-              updatedAt,
+              updatedAt: pickTs(rawObj, updatedAt),
             },
             dTitle,
             dSlug
