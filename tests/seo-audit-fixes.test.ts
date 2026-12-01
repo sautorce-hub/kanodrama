@@ -1364,7 +1364,7 @@ test('9. Sitemap /sitemap.xml, /sitemaps/v2/static.xml, and /sitemaps/v2/episode
   );
 });
 
-test('10. Multi-part V2 episode sitemaps paginate large DB catalogs (<= 2,500 URLs & < 45 MB each), emit verified video metadata without token leaks, and reflect live catalog updates', async (t) => {
+test('10. Multi-part V2 episode sitemaps paginate large DB catalogs (<= 10,000 URLs & < 45 MB each), emit verified video metadata without token leaks, and reflect live catalog updates', async (t) => {
   const totalMockDramas = 2650;
   const mockCatalogRows = Array.from({ length: totalMockDramas }, (_, idx) => {
     const n = idx + 1;
@@ -1481,8 +1481,8 @@ test('10. Multi-part V2 episode sitemaps paginate large DB catalogs (<= 2,500 UR
         'First entry in /sitemap.xml must be /sitemaps/v2/static.xml'
       );
       const episodeLocs = indexLocs.slice(1);
-      // 2,650*50 + 42 + 2 = 132,544 URLs -> ceil(132544 / 2500) = 54 episode sitemap files
-      assert.ok(episodeLocs.length >= 50, `Expected >= 50 episode sitemap parts, got ${episodeLocs.length}`);
+      // 2,650*50 + 42 + 2 = 132,544 URLs -> ceil(132544 / 10000) = 14 episode sitemap files
+      assert.equal(episodeLocs.length, 14, `Expected 14 episode sitemap parts, got ${episodeLocs.length}`);
       assert.deepEqual(
         episodeLocs,
         episodeLocs.map((_, i) => `https://kano-drama.live/sitemaps/v2/episodes/${i + 1}.xml`)
@@ -1521,7 +1521,8 @@ test('10. Multi-part V2 episode sitemaps paginate large DB catalogs (<= 2,500 UR
         );
 
         const urls = Array.from(xml.matchAll(/<loc>([^<]+)<\/loc>/g)).map((m) => m[1]);
-        assert.ok(urls.length >= 1 && urls.length <= 2500, `Part ${part} URL count=${urls.length} out of bounds`);
+        const expectedCount: number = part < episodeLocs.length ? 10000 : 2544;
+        assert.equal(urls.length, expectedCount, `Part ${part} URL count=${urls.length} expected=${expectedCount}`);
         for (const u of urls) {
           assert.ok(u.startsWith('https://kano-drama.live/'), `Unexpected origin: ${u}`);
           assert.equal(allEpisodeUrls.has(u), false, `Duplicate URL across episode parts: ${u}`);
@@ -2008,8 +2009,9 @@ test('11. Video Sitemap emits compliant tags only for real external player_loc o
   );
 });
 
-test('12. Large 575-part catalog (1.43M+ URLs) serves /sitemap.xml and all 575 child sitemaps with HTTP 200 valid XML, identical Googlebot/browser output, zero duplicates, and immunity to DB-timeout cache poisoning', async (t) => {
-  // 2,875 dramas * 500 episodes = 1,437,500 URLs -> exactly 575 episode child sitemaps (2,500 URLs each)
+test('12. Large 144-part catalog (1,437,500 URLs @ 10,000/file) serves /sitemap.xml and all 144 child sitemaps with HTTP 200 valid XML, remainder on last page, identical Googlebot/browser output, zero duplicates, and immunity to DB-timeout cache poisoning', async (t) => {
+  // 2,875 dramas * 500 episodes = 1,437,500 URLs -> Math.ceil(1,437,500 / 10,000) = 144 episode child sitemaps
+  // Parts 1..143 have 10,000 URLs each; part 144 has the remaining 7,500 URLs
   const totalDramas = 2875;
   const mockCatalogRows = Array.from({ length: totalDramas }, (_, idx) => {
     const n = idx + 1;
@@ -2069,6 +2071,7 @@ test('12. Large 575-part catalog (1.43M+ URLs) serves /sitemap.xml and all 575 c
       assert.equal(browserIndexRes.status, 200);
       assert.equal(googlebotIndexRes.status, 200);
       assert.match(googlebotIndexRes.headers.get('content-type') || '', /^application\/xml;\s*charset=utf-8$/i);
+      assert.match(googlebotIndexRes.headers.get('etag') || '', /10000/);
 
       const browserIndexXml = await browserIndexRes.text();
       const googlebotIndexXml = await googlebotIndexRes.text();
@@ -2081,13 +2084,31 @@ test('12. Large 575-part catalog (1.43M+ URLs) serves /sitemap.xml and all 575 c
       const indexLocs = Array.from(googlebotIndexXml.matchAll(/<loc>([^<]+)<\/loc>/g)).map((m) => m[1]);
       assert.equal(indexLocs[0], 'https://kano-drama.live/sitemaps/v2/static.xml');
       const episodeLocs = indexLocs.slice(1);
-      assert.equal(episodeLocs.length, 575, 'Expected exactly 575 episode child sitemaps');
+      assert.equal(episodeLocs.length, 144, 'Expected exactly 144 episode child sitemaps');
       assert.equal(
-        episodeLocs[574],
-        'https://kano-drama.live/sitemaps/v2/episodes/575.xml'
+        episodeLocs[0],
+        'https://kano-drama.live/sitemaps/v2/episodes/1.xml'
+      );
+      assert.equal(
+        episodeLocs[71],
+        'https://kano-drama.live/sitemaps/v2/episodes/72.xml'
+      );
+      assert.equal(
+        episodeLocs[143],
+        'https://kano-drama.live/sitemaps/v2/episodes/144.xml'
+      );
+      assert.equal(
+        googlebotIndexXml.includes('/sitemaps/v2/episodes/145.xml'),
+        false,
+        'Index must not include old/out-of-range sitemap 145.xml'
+      );
+      assert.equal(
+        googlebotIndexXml.includes('/sitemaps/v2/episodes/575.xml'),
+        false,
+        'Index must not include old 575-part sitemap URLs'
       );
 
-      // Verify static.xml + ALL 575 episode sitemaps return 200 valid XML with exact pagination & unique URLs
+      // Verify static.xml + ALL 144 episode sitemaps (including first, middle, last) return 200 valid XML with exact pagination & unique URLs
       const staticRes = await fetch(`${base}/sitemaps/v2/static.xml`, {
         headers: { 'User-Agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)' },
       });
@@ -2099,26 +2120,38 @@ test('12. Large 575-part catalog (1.43M+ URLs) serves /sitemap.xml and all 575 c
       assert.match(staticXml, /<\/urlset>\s*$/);
 
       const allUniqueEpisodeUrls = new Set<string>();
-      for (let batchStart = 1; batchStart <= 575; batchStart += 25) {
-        const batchEnd = Math.min(575, batchStart + 24);
+      for (let batchStart = 1; batchStart <= 144; batchStart += 24) {
+        const batchEnd = Math.min(144, batchStart + 23);
         const batch = [];
         for (let p = batchStart; p <= batchEnd; p++) {
           batch.push(
             fetch(`${base}/sitemaps/v2/episodes/${p}.xml`, {
               headers: { 'User-Agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)' },
-            }).then(async (r) => ({ p, status: r.status, ct: r.headers.get('content-type') || '', xml: await r.text() }))
+            }).then(async (r) => ({
+              p,
+              status: r.status,
+              ct: r.headers.get('content-type') || '',
+              etag: r.headers.get('etag') || '',
+              xml: await r.text(),
+            }))
           );
         }
         const results = await Promise.all(batch);
         for (const item of results) {
           assert.equal(item.status, 200, `Child sitemap ${item.p}.xml returned ${item.status}`);
           assert.match(item.ct, /^application\/xml;\s*charset=utf-8$/i);
+          assert.match(item.etag, /10000/);
           assert.ok(item.xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
           assert.match(item.xml, /<urlset\b/);
           assert.match(item.xml, /<\/urlset>\s*$/);
+          assert.ok(
+            Buffer.byteLength(item.xml, 'utf8') < 45 * 1024 * 1024,
+            `Part ${item.p}.xml exceeds 45 MB`
+          );
           assert.doesNotMatch(item.xml, /<html|<!doctype/i);
           const locs = Array.from(item.xml.matchAll(/<loc>([^<]+)<\/loc>/g)).map((m) => m[1]);
-          assert.equal(locs.length, 2500, `Part ${item.p}.xml should have 2500 URLs`);
+          const expectedCount: number = item.p < 144 ? 10000 : 7500;
+          assert.equal(locs.length, expectedCount, `Part ${item.p}.xml should have ${expectedCount} URLs`);
           for (const loc of locs) {
             assert.equal(allUniqueEpisodeUrls.has(loc), false, `Duplicate URL ${loc} in part ${item.p}`);
             allUniqueEpisodeUrls.add(loc);
@@ -2127,13 +2160,17 @@ test('12. Large 575-part catalog (1.43M+ URLs) serves /sitemap.xml and all 575 c
       }
       assert.equal(allUniqueEpisodeUrls.size, 1_437_500);
 
-      // Part 576 must return XML 404
-      const overflowRes = await fetch(`${base}/sitemaps/v2/episodes/576.xml`);
-      assert.equal(overflowRes.status, 404);
-      assert.match(overflowRes.headers.get('content-type') || '', /^application\/xml/i);
+      // Part 145 and legacy part 575 must return XML 404
+      for (const oldPage of [145, 575]) {
+        const overflowRes = await fetch(`${base}/sitemaps/v2/episodes/${oldPage}.xml`);
+        assert.equal(overflowRes.status, 404, `episodes/${oldPage}.xml must return 404`);
+        assert.match(overflowRes.headers.get('content-type') || '', /^application\/xml/i);
+        const overflowXml = await overflowRes.text();
+        assert.doesNotMatch(overflowXml, /<html|<!doctype/i);
+      }
 
       // Even if catalog version bumps while PostgreSQL subsequently fails/times out,
-      // the full 575-part sitemap cache must NOT be replaced by a degraded partial fallback!
+      // the full 144-part sitemap cache must NOT be replaced by a degraded partial fallback!
       simulateCatalogDbError = true;
       await clearHomeCatalogCache({ includeApiFeedCache: false });
       const indexAfterTransientDbErr = await fetch(`${base}/sitemap.xml`, {
@@ -2142,13 +2179,13 @@ test('12. Large 575-part catalog (1.43M+ URLs) serves /sitemap.xml and all 575 c
       assert.equal(indexAfterTransientDbErr.status, 200);
       const degradedCheckXml = await indexAfterTransientDbErr.text();
       assert.ok(
-        degradedCheckXml.includes('/sitemaps/v2/episodes/575.xml'),
-        'Healthy 575-part sitemap cache must survive transient catalog DB failures without downgrading'
+        degradedCheckXml.includes('/sitemaps/v2/episodes/144.xml'),
+        'Healthy 144-part sitemap cache must survive transient catalog DB failures without downgrading'
       );
-      const ep575AfterErr = await fetch(`${base}/sitemaps/v2/episodes/575.xml`, {
+      const ep144AfterErr = await fetch(`${base}/sitemaps/v2/episodes/144.xml`, {
         headers: { 'User-Agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)' },
       });
-      assert.equal(ep575AfterErr.status, 200);
+      assert.equal(ep144AfterErr.status, 200);
     }
   );
 });

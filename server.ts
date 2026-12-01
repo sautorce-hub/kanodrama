@@ -99,7 +99,10 @@ import {
   notifyCatalogAdditionsToGoogle,
   notifyGoogleIndexingUrls,
 } from './server/googleIndexing.ts';
-import { registerSitemapRoutes } from './server/sitemapService.ts';
+import {
+  clearSitemapServiceCache,
+  registerSitemapRoutes,
+} from './server/sitemapService.ts';
 import {
   getLk21Detail,
   getLk21Episodes,
@@ -4773,6 +4776,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         req.body?.clear === true;
       if (shouldClear) {
         await clearHomeCatalogCache({ lang, provider });
+        clearSitemapServiceCache();
       }
       const result = triggerAsyncHomeRevalidate(getMolaToken(), lang, provider);
       res.status(result.started ? 202 : 200).json({
@@ -4811,6 +4815,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         provider,
         includeApiFeedCache,
       });
+      clearSitemapServiceCache();
       const shouldWarm =
         req.query.warm !== '0' && req.body?.warm !== false && Boolean(getMolaToken());
       if (shouldWarm) {

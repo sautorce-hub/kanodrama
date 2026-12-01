@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { Express, Request, Response } from 'express';
 import {
   getSitemapCatalogVersion,
@@ -27,9 +28,10 @@ import {
 
 export const SITEMAP_V2_STATIC_PATH = '/sitemaps/v2/static.xml';
 export const SITEMAP_V2_EPISODES_PREFIX = '/sitemaps/v2/episodes/';
-export const SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE = 2500;
+export const SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE = 10_000;
 export const SITEMAP_LEGACY_MAX_URLS_PER_FILE = 1200;
 export const SITEMAP_MAX_EPISODES_PER_TITLE = 500;
+const SITEMAP_CACHE_SCHEMA_VERSION = 2;
 const SITEMAP_MAX_XML_BYTES = 45 * 1024 * 1024; // Safety margin below Google's 50 MB uncompressed cap
 const SITEMAP_MAX_CACHED_PART_XMLS = 64;
 const SITEMAP_DB_FETCH_LIMIT = 500_000;
@@ -106,6 +108,8 @@ interface SitemapCacheRecord {
   expiresAt: number;
   staleUntil: number;
   version: number;
+  schemaVersion: number;
+  batchSize: number;
   builtAtIso: string;
   degraded?: boolean;
   staticEntries: SitemapUrlEntry[];
@@ -880,7 +884,13 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
     const cached = sitemapCache.get(siteOrigin);
     const now = Date.now();
 
-    if (!opts.forceRefresh && cached && cached.version === currentCatalogVersion) {
+    if (
+      !opts.forceRefresh &&
+      cached &&
+      cached.version === currentCatalogVersion &&
+      cached.schemaVersion === SITEMAP_CACHE_SCHEMA_VERSION &&
+      cached.batchSize === SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE
+    ) {
       if (now < cached.expiresAt) {
         return cached;
       }
@@ -894,8 +904,15 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
 
     const makeFallbackRecord = (): SitemapCacheRecord => {
       if (cached) {
+        const totalEpisodeParts =
+          cached.totalEpisodeUrls > 0
+            ? Math.ceil(cached.totalEpisodeUrls / SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE)
+            : 0;
         return {
           ...cached,
+          schemaVersion: SITEMAP_CACHE_SCHEMA_VERSION,
+          batchSize: SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE,
+          totalEpisodeParts,
           legacyEntries: filterSafeLegacyEntries(cached.legacyEntries),
           indexXml: undefined,
           staticXml: undefined,
@@ -909,6 +926,8 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         expiresAt: now + SITEMAP_COLD_CACHE_TTL_MS,
         staleUntil: now + SITEMAP_STALE_TTL_MS,
         version: currentCatalogVersion,
+        schemaVersion: SITEMAP_CACHE_SCHEMA_VERSION,
+        batchSize: SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE,
         builtAtIso: todayIso,
         degraded: true,
         staticEntries,
@@ -1490,11 +1509,26 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
       }
 
       if (isDegraded && cached && cached.dynamicGroups.length > dynamicGroups.length) {
+        const sameBatchConfig =
+          cached.schemaVersion === SITEMAP_CACHE_SCHEMA_VERSION &&
+          cached.batchSize === SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE;
+        const preservedParts =
+          cached.totalEpisodeUrls > 0
+            ? Math.ceil(cached.totalEpisodeUrls / SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE)
+            : 0;
         const preserved: SitemapCacheRecord = {
           ...cached,
+          schemaVersion: SITEMAP_CACHE_SCHEMA_VERSION,
+          batchSize: SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE,
+          totalEpisodeParts: preservedParts,
+          indexXml: sameBatchConfig ? cached.indexXml : undefined,
+          episodePartXmls: sameBatchConfig ? cached.episodePartXmls : new Map(),
           expiresAt: Date.now() + SITEMAP_COLD_CACHE_TTL_MS,
           staleUntil: Date.now() + SITEMAP_STALE_TTL_MS,
         };
+        if (!preserved.indexXml) {
+          preserved.indexXml = buildV2IndexXmlString(preserved, siteOrigin, escapeXml);
+        }
         sitemapCache.set(siteOrigin, preserved);
         return preserved;
       }
@@ -1515,6 +1549,8 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         expiresAt: builtAt + ttl,
         staleUntil: builtAt + SITEMAP_STALE_TTL_MS,
         version: buildVersion,
+        schemaVersion: SITEMAP_CACHE_SCHEMA_VERSION,
+        batchSize: SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE,
         builtAtIso: todayIso,
         degraded: isDegraded,
         staticEntries,
@@ -1544,11 +1580,21 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
   };
 
   const sendXmlSuccess = (res: Response, xml: string, cacheControl: string) => {
+    const hash = crypto
+      .createHash('sha1')
+      .update(xml)
+      .digest('hex')
+      .slice(0, 16);
     res
       .status(200)
       .setHeader('Content-Type', 'application/xml; charset=utf-8')
       .setHeader('X-Content-Type-Options', 'nosniff')
       .setHeader('Cache-Control', cacheControl)
+      .setHeader(
+        'ETag',
+        `"sm-v${SITEMAP_CACHE_SCHEMA_VERSION}-${SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE}-${hash}"`
+      )
+      .setHeader('Vary', 'Accept-Encoding')
       .send(xml);
   };
 
@@ -1574,7 +1620,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
   };
 
   const CACHE_CONTROL_PUBLIC =
-    'public, max-age=60, s-maxage=120, must-revalidate';
+    'public, max-age=60, s-maxage=60, must-revalidate';
 
   const handleSitemapIndexXml = async (req: Request, res: Response) => {
     const siteOrigin = DEFAULT_SITE_ORIGIN;
