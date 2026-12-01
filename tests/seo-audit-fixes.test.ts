@@ -1524,19 +1524,21 @@ test('10. Multi-part V2 episode sitemaps paginate large DB catalogs (<= 2,500 UR
         }
         if (xml.includes('<video:video>')) {
           assert.match(xml, /xmlns:video="http:\/\/www\.google\.com\/schemas\/sitemap-video\/1\.1"/);
-          if (xml.includes('<video:player_loc>https://kano-drama.live/dramaboxv2/watch/')) {
+          if (xml.includes('<video:player_loc allow_embed="yes">https://kano-drama.live/dramaboxv2/watch/')) {
             foundDramaVideoXml = true;
           }
           if (xml.includes('midnight-agent-chronicles-2026')) {
             assert.ok(
-              xml.includes('<video:player_loc>https://player.vimeo.com/video/123456789</video:player_loc>'),
-              'Verified public movie Ep 1 embed_url must emit Vimeo player_loc'
+              xml.includes(
+                '<video:player_loc allow_embed="yes">https://player.vimeo.com/video/123456789</video:player_loc>'
+              ),
+              'Verified public movie Ep 1 embed_url must emit Vimeo player_loc with allow_embed="yes"'
             );
             assert.ok(
               xml.includes(
-                '<video:player_loc>https://kano-drama.live/movie/watch/midnight-agent-chronicles-2026?ep=2</video:player_loc>'
+                '<video:player_loc allow_embed="yes">https://kano-drama.live/movie/watch/midnight-agent-chronicles-2026?ep=2</video:player_loc>'
               ),
-              'Tokenized movie Ep 2 embed_url must safely fall back to canonical watch player_loc'
+              'Tokenized movie Ep 2 embed_url must safely fall back to canonical watch player_loc with allow_embed="yes"'
             );
             foundMovieVimeoVideoXml = true;
           }
@@ -1588,22 +1590,23 @@ test('10. Multi-part V2 episode sitemaps paginate large DB catalogs (<= 2,500 UR
   );
 });
 
-test('11. Video Sitemap emits compliant tags only for real metadata, supports cached direct mp4 content_loc, and rejects fake/tokenized/boilerplate entries', async (t) => {
-  // Unit checks for resolveCompliantVideoMeta
+test('11. Video Sitemap emits compliant tags with allow_embed, recovers SSR/detail synopses, supports MeloLoV2 HEIC OG thumbnails, and rejects fake/tokenized/boilerplate entries', async (t) => {
+  // Unit checks for resolveCompliantVideoMeta (both content_loc + player_loc preserved when both valid)
   assert.deepEqual(
     resolveCompliantVideoMeta({
       rawContentUrl: 'https://cdn.example.com/videos/ep1.mp4',
       rawEmbedOrVideoUrl: 'https://kano-drama.live/dramaboxv2/watch/coffee-vow',
       thumbnailLoc: 'https://img.kano-drama.live/coffee-vow.jpg',
-      title: 'Coffee Vow - Episode 1',
+      title: 'Coffee Vow Episode 1',
       description: 'Episode 1 — Coffee Vow. A barista uncovers a hidden family heir contract.',
       publicationDate: '2026-11-29',
     }),
     {
       thumbnailLoc: 'https://img.kano-drama.live/coffee-vow.jpg',
-      title: 'Coffee Vow - Episode 1',
+      title: 'Coffee Vow Episode 1',
       description: 'Episode 1 — Coffee Vow. A barista uncovers a hidden family heir contract.',
       contentLoc: 'https://cdn.example.com/videos/ep1.mp4',
+      playerLoc: 'https://kano-drama.live/dramaboxv2/watch/coffee-vow',
       publicationDate: '2026-11-29',
     }
   );
@@ -1613,7 +1616,7 @@ test('11. Video Sitemap emits compliant tags only for real metadata, supports ca
     rawContentUrl: 'https://cdn.example.com/videos/ep2.m3u8',
     rawEmbedOrVideoUrl: 'https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=2',
     thumbnailLoc: 'https://img.kano-drama.live/coffee-vow.jpg',
-    title: 'Coffee Vow - Episode 2',
+    title: 'Coffee Vow Episode 2',
     description: 'Episode 2 — Coffee Vow. The contract leads to a midnight boardroom showdown.',
     publicationDate: '2026-11-29',
   });
@@ -1625,7 +1628,7 @@ test('11. Video Sitemap emits compliant tags only for real metadata, supports ca
     resolveCompliantVideoMeta({
       rawEmbedOrVideoUrl: 'https://kano-drama.live/dramaboxv2/watch/coffee-vow',
       thumbnailLoc: 'https://img.kano-drama.live/coffee-vow.jpg',
-      title: 'Coffee Vow - Episode 1',
+      title: 'Coffee Vow Episode 1',
       description: 'Watch free Coffee Vow in vertical HD theater mode on KanoDrama.',
       publicationDate: '2026-11-29',
     }),
@@ -1672,13 +1675,17 @@ test('11. Video Sitemap emits compliant tags only for real metadata, supports ca
     null
   );
 
+  const longSynopsis =
+    'Seven years ago, a fearless barista uncovered an encrypted ledger hidden inside the roastery vault while fighting to save her late grandfather’s historic coffee house from hostile corporate raiders. Despite betrayal from her closest business partner, she rebuilt every supplier relationship from scratch across three continents and forged a secret alliance with the heir of a rival conglomerate until every truth was finally revealed in court.';
+  assert.ok(longSynopsis.length > 410, 'Test synopsis must exceed 400 chars to verify no excessive truncation');
+
   const mockCatalogRows = [
     {
       slug: 'coffee-vow',
       drama_id: '7701',
       provider: 'DramaBoxV2',
       title: 'Coffee Vow',
-      description: 'A fearless barista uncovers a corporate secret while fighting for her family cafe.',
+      description: longSynopsis,
       cover: 'https://img.kano-drama.live/7701.jpg',
       chapter_count: 3,
       genres: ['Romance'],
@@ -1706,6 +1713,31 @@ test('11. Video Sitemap emits compliant tags only for real metadata, supports ca
       genres: ['Drama'],
       updated_at: new Date('2026-11-29T08:00:00Z'),
     },
+    {
+      // ReelShortV2 row whose catalog feed lacked synopsis, recovered from ssr:drama:* cache
+      slug: 'uncle-william-promise',
+      drama_id: '7704',
+      provider: 'ReelShortV2',
+      title: 'Uncle William Promise',
+      description: '',
+      cover: 'https://img.kano-drama.live/7704.jpg',
+      chapter_count: 2,
+      genres: ['Billionaire'],
+      updated_at: new Date('2026-11-29T08:00:00Z'),
+    },
+    {
+      // MeloLoV2 row with HEIC ByteDance CDN poster wrapped in /api/proxy & boilerplate catalog desc
+      slug: 'from-penny-to-heir',
+      drama_id: '7705',
+      provider: 'MeloLoV2',
+      title: 'From Penny To Heir',
+      description: 'Watch free From Penny To Heir in vertical HD theater mode on KanoDrama.',
+      cover:
+        '/api/proxy?url=https%3A%2F%2Fp16-novel-sign.fizzopic.org%2Fnovel-images%2Fposter7705.heic%3Frk3s%3D253f70db%26x-expires%3D1797812125%26x-signature%3DQW0T%252FsIg%253D',
+      chapter_count: 2,
+      genres: ['Revenge'],
+      updated_at: new Date('2026-11-29T08:00:00Z'),
+    },
   ];
 
   const mockApiCacheRows = [
@@ -1729,6 +1761,31 @@ test('11. Video Sitemap emits compliant tags only for real metadata, supports ca
             mp4Url: 'https://cdn.public-drama.live/7701/ep3.m3u8',
           },
         ],
+      }),
+      updated_at: new Date('2026-11-29T09:00:00Z').getTime(),
+    },
+    {
+      cache_key: 'ssr:drama:ReelShortV2:7704',
+      payload_json: JSON.stringify({
+        drama: {
+          bookId: '7704',
+          title: 'Uncle William Promise',
+          description:
+            'After saving powerful businessman William from a near-fatal crash, she enters a secret one-year marriage contract to protect her grandmother.',
+        },
+        episodes: [{ episodeNumber: 1, title: 'EP 1' }, { episodeNumber: 2, title: 'EP 2' }],
+      }),
+      updated_at: new Date('2026-11-29T09:00:00Z').getTime(),
+    },
+    {
+      cache_key: 'mola:/melolo/detail?book_id=7705&lang=en',
+      payload_json: JSON.stringify({
+        data: {
+          book_id: '7705',
+          title: 'From Penny To Heir',
+          introduction:
+            'Humiliated with a single penny at a diner, Jake returns five years later as the mysterious chair of the city grand chamber.',
+        },
       }),
       updated_at: new Date('2026-11-29T09:00:00Z').getTime(),
     },
@@ -1769,31 +1826,67 @@ test('11. Video Sitemap emits compliant tags only for real metadata, supports ca
       assert.match(xml, /xmlns:video="http:\/\/www\.google\.com\/schemas\/sitemap-video\/1\.1"/);
       assert.doesNotMatch(xml, /secret-signed/i);
       assert.doesNotMatch(xml, /\.m3u8/i);
+      assert.doesNotMatch(xml, /\/api\/proxy/i);
 
       // Parse per-<url> blocks
       const blocks = xml.match(/<url>[\s\S]*?<\/url>/g) || [];
-      assert.equal(blocks.length, 7, 'Should include all 3 + 2 + 2 canonical URLs');
+      assert.equal(blocks.length, 11, 'Should include all 3 + 2 + 2 + 2 + 2 canonical URLs');
 
       const findBlock = (loc: string) =>
         blocks.find((b) => b.includes(`<loc>${loc}</loc>`)) || '';
 
       const coffeeEp1 = findBlock('https://kano-drama.live/dramaboxv2/detail/coffee-vow');
       assert.ok(coffeeEp1.includes('<video:video>'), 'Coffee Vow Ep 1 must emit <video:video>');
+      assert.ok(coffeeEp1.includes('<image:title>Coffee Vow</image:title>'));
+      assert.ok(
+        coffeeEp1.includes('finally revealed in court.</image:caption>'),
+        'image:caption must preserve full >400-char synopsis without excessive truncation'
+      );
       assert.ok(coffeeEp1.includes('<video:thumbnail_loc>https://img.kano-drama.live/7701.jpg</video:thumbnail_loc>'));
-      assert.ok(coffeeEp1.includes('<video:title>Coffee Vow - Episode 1: The Secret Espresso</video:title>'));
+      assert.ok(coffeeEp1.includes('<video:title>Coffee Vow Episode 1: The Secret Espresso</video:title>'));
       assert.ok(coffeeEp1.includes('<video:content_loc>https://cdn.public-drama.live/7701/ep1.mp4</video:content_loc>'));
+      assert.ok(
+        coffeeEp1.includes('<video:player_loc allow_embed="yes">https://kano-drama.live/dramaboxv2/watch/coffee-vow</video:player_loc>')
+      );
       assert.ok(coffeeEp1.includes('<video:publication_date>2026-11-29</video:publication_date>'));
 
       const coffeeEp2 = findBlock('https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=2');
       assert.ok(coffeeEp2.includes('<video:video>'), 'Coffee Vow Ep 2 must emit <video:video> with watch player_loc when mp4 is tokenized');
-      assert.ok(coffeeEp2.includes('<video:title>Coffee Vow - Episode 2: Midnight Contract</video:title>'));
-      assert.ok(coffeeEp2.includes('<video:player_loc>https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=2</video:player_loc>'));
+      assert.ok(coffeeEp2.includes('<image:title>Coffee Vow</image:title>'), 'image:title on Ep 2 must match drama title');
+      assert.ok(coffeeEp2.includes('<video:title>Coffee Vow Episode 2: Midnight Contract</video:title>'));
+      assert.ok(coffeeEp2.includes('<video:player_loc allow_embed="yes">https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=2</video:player_loc>'));
       assert.equal(coffeeEp2.includes('<video:content_loc>'), false);
 
       const coffeeEp3 = findBlock('https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=3');
       assert.ok(coffeeEp3.includes('<video:video>'));
-      assert.ok(coffeeEp3.includes('<video:title>Coffee Vow - Episode 3</video:title>'));
-      assert.ok(coffeeEp3.includes('<video:player_loc>https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=3</video:player_loc>'));
+      assert.ok(coffeeEp3.includes('<video:title>Coffee Vow Episode 3</video:title>'));
+      assert.ok(coffeeEp3.includes('<video:player_loc allow_embed="yes">https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=3</video:player_loc>'));
+      assert.ok(coffeeEp3.includes('finally revealed in court.</video:description>'));
+
+      // ReelShortV2 drama with empty catalog synopsis recovers synopsis from ssr:drama:* cache on all episodes
+      const reelEp2 = findBlock('https://kano-drama.live/reelshortv2/watch/uncle-william-promise?ep=2');
+      assert.ok(reelEp2.includes('<video:video>'), 'ReelShortV2 Ep 2 must emit <video:video> via SSR cache synopsis');
+      assert.ok(reelEp2.includes('<video:title>Uncle William Promise Episode 2</video:title>'));
+      assert.ok(reelEp2.includes('secret one-year marriage contract to protect her grandmother.'));
+      assert.ok(
+        reelEp2.includes(
+          '<video:player_loc allow_embed="yes">https://kano-drama.live/reelshortv2/watch/uncle-william-promise?ep=2</video:player_loc>'
+        )
+      );
+
+      // MeloLoV2 drama with HEIC poster + mola:/melolo/detail synopsis emits /api/og JPEG URL + <video:video>
+      const meloloEp2 = findBlock('https://kano-drama.live/melolov2/watch/from-penny-to-heir?ep=2');
+      assert.ok(meloloEp2.includes('<video:video>'), 'MeloLoV2 Ep 2 must emit <video:video> with /api/og JPEG cover');
+      assert.ok(
+        meloloEp2.includes('<video:thumbnail_loc>https://kano-drama.live/api/og?url='),
+        'MeloLoV2 HEIC cover should resolve cleanly via /api/og JPEG endpoint'
+      );
+      assert.ok(meloloEp2.includes('mysterious chair of the city grand chamber.'));
+      assert.ok(
+        meloloEp2.includes(
+          '<video:player_loc allow_embed="yes">https://kano-drama.live/melolov2/watch/from-penny-to-heir?ep=2</video:player_loc>'
+        )
+      );
 
       // Missing synopsis or boilerplate-only synopsis MUST stay in <url> sitemap WITHOUT fake <video:video>
       const silentEp1 = findBlock('https://kano-drama.live/netshort/detail/silent-no-synopsis');

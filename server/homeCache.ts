@@ -2918,18 +2918,46 @@ export async function getCachedDramasForSitemap(limit = 2000): Promise<{
         }
       }
     }
+    const isGenericFeedDesc = (d?: string): boolean => {
+      const s = cleanText(d);
+      if (!s || s.length < 8) return true;
+      return /^(?:Watch free .+ in vertical HD theater mode on KanoDrama\.?|Tonton gratis .+ dalam mode teater HD vertikal di KanoDrama\.?|在 KanoDrama 免费观看《.+》竖屏高清剧场版。?|Xem miễn phí .+ chất lượng HD màn hình dọc trên KanoDrama\.?)$/i.test(
+        s
+      );
+    };
+
     const key = `${provider}:${cleanId}`;
-    if (!seenDramas.has(key) && seenDramas.size < limit) {
-      seenDramas.set(key, {
-        bookId: cleanId,
-        slug: cleanSlug,
-        title: cleanTitle,
-        provider,
-        cover: cover || undefined,
-        description: description || undefined,
-        chapterCount,
-        updatedAt,
-      });
+    const existing = seenDramas.get(key);
+    if (!existing) {
+      if (seenDramas.size < limit) {
+        seenDramas.set(key, {
+          bookId: cleanId,
+          slug: cleanSlug,
+          title: cleanTitle,
+          provider,
+          cover: cover || undefined,
+          description: description || undefined,
+          chapterCount,
+          updatedAt,
+        });
+      }
+    } else {
+      if (description && isGenericFeedDesc(existing.description) && !isGenericFeedDesc(description)) {
+        existing.description = description;
+      } else if (
+        description &&
+        !isGenericFeedDesc(description) &&
+        existing.description &&
+        description.length > existing.description.length + 20
+      ) {
+        existing.description = description;
+      }
+      if (!existing.cover && cover) {
+        existing.cover = cover;
+      }
+      if (chapterCount > (existing.chapterCount || 0)) {
+        existing.chapterCount = chapterCount;
+      }
     }
   };
 
@@ -3121,13 +3149,34 @@ export async function getCachedDramasForSitemap(limit = 2000): Promise<{
 
 export interface SitemapCachedEpisodeMeta {
   title?: string;
+  description?: string;
   contentLoc?: string;
   updatedAt?: number;
+}
+
+export interface SitemapCachedDramaMeta {
+  description?: string;
+  cover?: string;
+  updatedAt?: number;
+}
+
+export interface SitemapCachedDetailEnrichment {
+  episodesByDrama: Map<string, Map<number, SitemapCachedEpisodeMeta>>;
+  dramaMetaByDrama: Map<string, SitemapCachedDramaMeta>;
 }
 
 const DIRECT_VIDEO_FILE_URL_RE = /\.(?:mp4|webm|m4v|mov)(?:$|[?#])/i;
 const TOKEN_OR_SIGNED_MEDIA_URL_RE =
   /(?:[?&](?:token|api_key|apikey|st|sig|signature|expires|x-amz-signature|x-goog-signature|policy|key-pair-id|sign|auth_key|hdnea|auth|secret|cookie|session)=|\/api\/(?:stream|proxy|mola))/i;
+const SITEMAP_FEED_BOILERPLATE_DESC_RE =
+  /^(?:Watch free .+ in vertical HD theater mode on KanoDrama\.?|Tonton gratis .+ dalam mode teater HD vertikal di KanoDrama\.?|在 KanoDrama 免费观看《.+》竖屏高清剧场版。?|Xem miễn phí .+ chất lượng HD màn hình dọc trên KanoDrama\.?|No\s+(?:description|synopsis|summary|intro)|Coming\s+soon|TBA|N\/A|-|\.{2,})$/i;
+
+function isRealCachedSynopsis(rawDesc: unknown): string | undefined {
+  const clean = cleanText(rawDesc);
+  if (!clean || clean.length < 8) return undefined;
+  if (SITEMAP_FEED_BOILERPLATE_DESC_RE.test(clean)) return undefined;
+  return clean;
+}
 
 function pickPublicDirectVideoUrl(rawEp: Record<string, unknown>): string | undefined {
   const candidates: string[] = [];
@@ -3203,10 +3252,47 @@ function isDistinctCachedEpisodeTitle(rawTitle: string, epNum: number): boolean 
   return true;
 }
 
-export async function getCachedEpisodeMetaForSitemap(): Promise<
-  Map<string, Map<number, SitemapCachedEpisodeMeta>>
-> {
-  const out = new Map<string, Map<number, SitemapCachedEpisodeMeta>>();
+export async function getCachedSitemapDetailEnrichment(): Promise<SitemapCachedDetailEnrichment> {
+  const episodesByDrama = new Map<string, Map<number, SitemapCachedEpisodeMeta>>();
+  const dramaMetaByDrama = new Map<string, SitemapCachedDramaMeta>();
+
+  const recordDramaMeta = (
+    provider: string,
+    bookId: string,
+    meta: SitemapCachedDramaMeta,
+    title?: string,
+    slug?: string
+  ) => {
+    if (!provider || !bookId) return;
+    if (!meta.description && !meta.cover) return;
+    const upsertKey = (k: string) => {
+      const prev = dramaMetaByDrama.get(k);
+      const nextDesc =
+        meta.description &&
+        (!prev?.description || meta.description.length > prev.description.length + 12)
+          ? meta.description
+          : prev?.description;
+      const nextCover = prev?.cover || meta.cover;
+      const nextUpdated = meta.updatedAt || prev?.updatedAt;
+      if (nextDesc || nextCover) {
+        dramaMetaByDrama.set(k, {
+          description: nextDesc,
+          cover: nextCover,
+          updatedAt: nextUpdated,
+        });
+      }
+    };
+    upsertKey(`${provider}:${bookId}`);
+    const cleanSlug = resolveCanonicalDramaSlug({
+      title: cleanText(title),
+      slug: cleanText(slug),
+      bookId,
+      provider,
+    });
+    if (cleanSlug) {
+      upsertKey(`${provider}:slug:${cleanSlug}`);
+    }
+  };
 
   const recordEpisode = (
     provider: string,
@@ -3215,18 +3301,60 @@ export async function getCachedEpisodeMetaForSitemap(): Promise<
     meta: SitemapCachedEpisodeMeta
   ) => {
     if (!provider || !bookId || !Number.isFinite(epNum) || epNum < 1) return;
-    if (!meta.title && !meta.contentLoc) return;
+    if (!meta.title && !meta.description && !meta.contentLoc) return;
     const key = `${provider}:${bookId}`;
-    let epMap = out.get(key);
+    let epMap = episodesByDrama.get(key);
     if (!epMap) {
       epMap = new Map<number, SitemapCachedEpisodeMeta>();
-      out.set(key, epMap);
+      episodesByDrama.set(key, epMap);
     }
     const prev = epMap.get(epNum);
     epMap.set(epNum, {
       title: meta.title || prev?.title,
+      description: meta.description || prev?.description,
       contentLoc: meta.contentLoc || prev?.contentLoc,
       updatedAt: meta.updatedAt || prev?.updatedAt,
+    });
+  };
+
+  const ingestEpisodeList = (
+    provider: string,
+    bookId: string,
+    rawEps: Record<string, unknown>[],
+    updatedAt?: number
+  ) => {
+    if (rawEps.length === 0) return;
+    const rawIndices = rawEps
+      .map((ep) => {
+        const rawVal = ep.chapterIndex ?? ep.episodeIndex ?? ep.episode;
+        if (rawVal === null || rawVal === undefined || rawVal === '') return -1;
+        const n = Number(rawVal);
+        return Number.isFinite(n) && n >= 0 ? Math.floor(n) : -1;
+      })
+      .filter((n) => n >= 0);
+    const hasZeroBased = rawIndices.length > 0 && Math.min(...rawIndices) === 0;
+
+    rawEps.forEach((ep, idx) => {
+      const rawVal = ep.chapterIndex ?? ep.episodeIndex ?? ep.episode;
+      const parsedVal =
+        rawVal !== null && rawVal !== undefined && rawVal !== '' ? Number(rawVal) : NaN;
+      const epNum =
+        Number.isFinite(parsedVal) && parsedVal >= 0
+          ? hasZeroBased
+            ? Math.floor(parsedVal) + 1
+            : Math.max(1, Math.floor(parsedVal))
+          : idx + 1;
+      const rawTitle = cleanText(ep.chapterName ?? ep.title);
+      const epDesc = isRealCachedSynopsis(
+        ep.description ?? ep.introduction ?? ep.synopsis ?? ep.intro ?? ep.summary
+      );
+      const contentLoc = pickPublicDirectVideoUrl(ep);
+      recordEpisode(provider, bookId, epNum, {
+        title: isDistinctCachedEpisodeTitle(rawTitle, epNum) ? rawTitle : undefined,
+        description: epDesc,
+        contentLoc,
+        updatedAt,
+      });
     });
   };
 
@@ -3240,86 +3368,138 @@ export async function getCachedEpisodeMetaForSitemap(): Promise<
         const bookId = cleanText(rest.slice(sep + 1));
         if (!provider || !bookId || provider === 'LK21' || provider === 'LookSeries') return;
         const parsed = JSON.parse(payloadJson) as {
+          drama?: Record<string, unknown> | null;
           episodes?: Array<Record<string, unknown>>;
         };
-        if (!Array.isArray(parsed.episodes)) return;
-        for (const ep of parsed.episodes) {
-          const epNum = Math.floor(Number(ep?.episodeNumber) || 0);
-          if (epNum < 1) continue;
-          const rawTitle = cleanText(ep?.title);
-          const contentLoc = pickPublicDirectVideoUrl(ep);
-          recordEpisode(provider, bookId, epNum, {
-            title: isDistinctCachedEpisodeTitle(rawTitle, epNum) ? rawTitle : undefined,
-            contentLoc,
-            updatedAt,
-          });
+        if (parsed.drama && typeof parsed.drama === 'object') {
+          const d = parsed.drama;
+          const desc = isRealCachedSynopsis(
+            d.description ?? d.introduction ?? d.synopsis ?? d.intro ?? d.summary
+          );
+          const cover = cleanText(
+            d.cover ?? d.coverUrl ?? d.bookCover ?? d.poster ?? d.image
+          );
+          const dramaTitle = cleanText(d.title ?? d.bookName ?? d.name);
+          const dramaSlug = cleanText(d.slug);
+          recordDramaMeta(
+            provider,
+            bookId,
+            {
+              description: desc,
+              cover: cover || undefined,
+              updatedAt,
+            },
+            dramaTitle,
+            dramaSlug
+          );
+        }
+        if (Array.isArray(parsed.episodes)) {
+          for (const ep of parsed.episodes) {
+            const epNum = Math.floor(Number(ep?.episodeNumber) || 0);
+            if (epNum < 1) continue;
+            const rawTitle = cleanText(ep?.title);
+            const epDesc = isRealCachedSynopsis(
+              ep?.description ?? ep?.synopsis ?? ep?.intro ?? ep?.summary
+            );
+            const contentLoc = pickPublicDirectVideoUrl(ep);
+            recordEpisode(provider, bookId, epNum, {
+              title: isDistinctCachedEpisodeTitle(rawTitle, epNum) ? rawTitle : undefined,
+              description: epDesc,
+              contentLoc,
+              updatedAt,
+            });
+          }
         }
         return;
       }
 
-      const molaEpMatch = cacheKey.match(/^mola:\/([^/?]+)\/(allepisode|episodes|chapter)/i);
-      if (molaEpMatch) {
-        const segment = molaEpMatch[1].toLowerCase();
-        if (segment === 'lk21' || segment === 'lookseries') return;
-        const provider = resolveProviderFromMolaSegment(segment) || 'DramaBoxV2';
-        const qIndex = cacheKey.indexOf('?');
-        const params = qIndex >= 0 ? new URLSearchParams(cacheKey.slice(qIndex + 1)) : null;
-        const bookId = cleanText(
-          params?.get('book_id') ??
-            params?.get('bookId') ??
-            params?.get('drama_id') ??
-            params?.get('playlet_id') ??
-            params?.get('album_id') ??
-            params?.get('id')
-        );
-        if (!bookId) return;
+      const molaMatch = cacheKey.match(/^mola:\/([^/?]+)\/([^?]+)/i);
+      if (!molaMatch) return;
+      const segment = molaMatch[1].toLowerCase();
+      const subPath = molaMatch[2].toLowerCase();
+      if (segment === 'lk21' || segment === 'lookseries') return;
+      const provider = resolveProviderFromMolaSegment(segment) || 'DramaBoxV2';
+      const qIndex = cacheKey.indexOf('?');
+      const params = qIndex >= 0 ? new URLSearchParams(cacheKey.slice(qIndex + 1)) : null;
+      const queryBookId = cleanText(
+        params?.get('book_id') ??
+          params?.get('bookId') ??
+          params?.get('drama_id') ??
+          params?.get('playlet_id') ??
+          params?.get('album_id') ??
+          params?.get('id')
+      );
 
-        const json = JSON.parse(payloadJson) as Record<string, unknown>;
-        const dataObj =
-          json?.data && !Array.isArray(json.data) && typeof json.data === 'object'
-            ? (json.data as Record<string, unknown>)
-            : null;
+      const json = JSON.parse(payloadJson) as Record<string, unknown>;
+      const dataObj =
+        json?.data && !Array.isArray(json.data) && typeof json.data === 'object'
+          ? (json.data as Record<string, unknown>)
+          : null;
+
+      if (/(?:detail|book|drama|info)/i.test(subPath)) {
+        const rawObj = dataObj || json;
+        const resolvedId =
+          queryBookId ||
+          cleanText(
+            rawObj.bookId ??
+              rawObj.book_id ??
+              rawObj.playlet_id ??
+              rawObj.drama_id ??
+              rawObj.album_id ??
+              rawObj.id
+          );
+        if (resolvedId) {
+          const desc = isRealCachedSynopsis(
+            rawObj.description ??
+              rawObj.introduction ??
+              rawObj.synopsis ??
+              rawObj.intro ??
+              rawObj.summary
+          );
+          const cover = cleanText(
+            rawObj.cover ??
+              rawObj.coverUrl ??
+              rawObj.bookCover ??
+              rawObj.book_cover ??
+              rawObj.coverWap ??
+              rawObj.poster ??
+              rawObj.image
+          );
+          const dTitle = cleanText(
+            rawObj.bookName ?? rawObj.title ?? rawObj.name ?? rawObj.dramaName
+          );
+          const dSlug = cleanText(rawObj.slug);
+          recordDramaMeta(
+            provider,
+            resolvedId,
+            {
+              description: desc,
+              cover: cover || undefined,
+              updatedAt,
+            },
+            dTitle,
+            dSlug
+          );
+        }
+      }
+
+      if (/(?:allepisode|episodes|chapter|detail)/i.test(subPath) && queryBookId) {
         const rawEps = Array.isArray(json.episodes)
           ? (json.episodes as Record<string, unknown>[])
           : Array.isArray(json.chapterList)
           ? (json.chapterList as Record<string, unknown>[])
+          : Array.isArray(json.video_list)
+          ? (json.video_list as Record<string, unknown>[])
           : Array.isArray(dataObj?.chapterList)
           ? (dataObj.chapterList as Record<string, unknown>[])
           : Array.isArray(dataObj?.episodes)
           ? (dataObj.episodes as Record<string, unknown>[])
+          : Array.isArray(dataObj?.video_list)
+          ? (dataObj.video_list as Record<string, unknown>[])
           : Array.isArray(json.data)
           ? (json.data as Record<string, unknown>[])
           : [];
-        if (rawEps.length === 0) return;
-
-        const rawIndices = rawEps
-          .map((ep) => {
-            const rawVal = ep.chapterIndex ?? ep.episodeIndex ?? ep.episode;
-            if (rawVal === null || rawVal === undefined || rawVal === '') return -1;
-            const n = Number(rawVal);
-            return Number.isFinite(n) && n >= 0 ? Math.floor(n) : -1;
-          })
-          .filter((n) => n >= 0);
-        const hasZeroBased = rawIndices.length > 0 && Math.min(...rawIndices) === 0;
-
-        rawEps.forEach((ep, idx) => {
-          const rawVal = ep.chapterIndex ?? ep.episodeIndex ?? ep.episode;
-          const parsedVal =
-            rawVal !== null && rawVal !== undefined && rawVal !== '' ? Number(rawVal) : NaN;
-          const epNum =
-            Number.isFinite(parsedVal) && parsedVal >= 0
-              ? hasZeroBased
-                ? Math.floor(parsedVal) + 1
-                : Math.max(1, Math.floor(parsedVal))
-              : idx + 1;
-          const rawTitle = cleanText(ep.chapterName ?? ep.title);
-          const contentLoc = pickPublicDirectVideoUrl(ep);
-          recordEpisode(provider, bookId, epNum, {
-            title: isDistinctCachedEpisodeTitle(rawTitle, epNum) ? rawTitle : undefined,
-            contentLoc,
-            updatedAt,
-          });
-        });
+        ingestEpisodeList(provider, queryBookId, rawEps, updatedAt);
       }
     } catch {
       // Ignore malformed cached payload
@@ -3340,10 +3520,10 @@ export async function getCachedEpisodeMetaForSitemap(): Promise<
         payload_json: string;
         updated_at: string | number;
       }>(
-        "SELECT cache_key, payload_json, updated_at FROM api_response_cache WHERE cache_key LIKE 'ssr:drama:%' ORDER BY updated_at DESC LIMIT 400"
+        "SELECT cache_key, payload_json, updated_at FROM api_response_cache WHERE cache_key LIKE 'ssr:drama:%' OR cache_key LIKE 'mola:/%/detail%' OR cache_key LIKE 'mola:/%/allepisode%' OR cache_key LIKE 'mola:/%/episodes%' ORDER BY updated_at DESC LIMIT 4000"
       ).catch(() => null),
       new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), 1500);
+        timer = setTimeout(() => resolve(null), 2500);
       }),
     ]).finally(() => {
       if (timer) clearTimeout(timer);
@@ -3362,5 +3542,12 @@ export async function getCachedEpisodeMetaForSitemap(): Promise<
     // Ignore DB cache fallback failure
   }
 
-  return out;
+  return { episodesByDrama, dramaMetaByDrama };
+}
+
+export async function getCachedEpisodeMetaForSitemap(): Promise<
+  Map<string, Map<number, SitemapCachedEpisodeMeta>>
+> {
+  const { episodesByDrama } = await getCachedSitemapDetailEnrichment();
+  return episodesByDrama;
 }

@@ -7,8 +7,8 @@ import {
 } from './db.ts';
 import {
   getCachedDramasForSitemap,
-  getCachedEpisodeMetaForSitemap,
-  type SitemapCachedEpisodeMeta,
+  getCachedSitemapDetailEnrichment,
+  type SitemapCachedDetailEnrichment,
 } from './homeCache.ts';
 import { getLk21Home } from './lk21Service.ts';
 import { getLookSeriesFeed } from './lookseriesService.ts';
@@ -48,8 +48,10 @@ const LEGACY_ID_SUFFIX_SLUG_RE =
   /(?:^|-)(?:dram|book|db|ns|ar|ml|rs|sm|gs|fr|dw|fl|vg|fx|dd|ff|sr|vs|ct|md|fd|fs|ts|hs|pd|id)-\d{2,}$|-\d{5,}$/i;
 const SECRET_OR_INTERNAL_URL_RE =
   /(?:^|[?&/])(token|api_key|apikey|st|sig|signature|expires|x-amz-signature|x-goog-signature|policy|key-pair-id|sign|auth_key|hdnea|auth|secret|cookie|session)=|\/api\/(?:stream|proxy|mola|lk21\/proxy|lookseries\/proxy)|api\.molatv\.id|\/embed(?:\/|$)/i;
+const IMAGE_SECRET_OR_INTERNAL_URL_RE =
+  /(?:^|[?&/])(token|api_key|apikey|st|auth|secret|cookie|session)=|\/api\/(?:stream|proxy|mola|lk21\/proxy|lookseries\/proxy)|api\.molatv\.id|\/embed(?:\/|$)/i;
 const BOILERPLATE_VIDEO_DESC_RE =
-  /^(?:Watch free .+ in vertical HD theater mode on KanoDrama\.?|Tonton gratis .+ dalam mode teater HD vertikal di KanoDrama\.?|在 KanoDrama 免费观看《.+》竖屏高清剧场版。?|Xem miễn phí .+ chất lượng HD màn hình dọc trên KanoDrama\.?|Watch .+ (?:Episode \d+ )?online(?: in HD)? on KanoDrama\.?|Nonton streaming .+ di MolaTV\.?)$/i;
+  /^(?:Watch free .+ in vertical HD theater mode on KanoDrama\.?|Tonton gratis .+ dalam mode teater HD vertikal di KanoDrama\.?|在 KanoDrama 免费观看《.+》竖屏高清剧场版。?|Xem miễn phí .+ chất lượng HD màn hình dọc trên KanoDrama\.?|Watch .+ (?:Episode \d+ )?online(?: in HD)? on KanoDrama\.?|Watch episode now\.?|Nonton streaming .+ di MolaTV\.?|No\s+(?:description|synopsis|summary|intro)|Coming\s+soon|TBA|N\/A|-|\.{2,})$/i;
 
 export interface SitemapImageMeta {
   loc: string;
@@ -77,6 +79,7 @@ export interface SitemapUrlEntry {
 
 interface DynamicEpisodeOverride {
   title?: string;
+  description?: string;
   lastmod?: string;
   playerLoc?: string;
   contentLoc?: string;
@@ -232,22 +235,24 @@ export function resolveGooglebotImageLoc(rawCover: string | undefined | null): s
     return null;
   }
 
-  // Never emit placeholder posters or OG image generators into <image:loc>
-  if (
-    candidate === '/og-image.jpg' ||
-    candidate.endsWith('/og-image.jpg') ||
-    candidate.startsWith('/api/og') ||
-    candidate.includes('/api/og?')
-  ) {
+  // Never emit placeholder posters into <image:loc>
+  if (candidate === '/og-image.jpg' || candidate.endsWith('/og-image.jpg')) {
     return null;
   }
 
-  // Unwrap /api/proxy?url=... ONLY if inner URL is a clean direct HTTPS image accessible to Googlebot
-  if (candidate.startsWith('/api/proxy') || candidate.includes('/api/proxy?')) {
+  // Reject bare /api/og without ?url=; unwrap /api/proxy?url=... or /api/og?url=... safely
+  if (
+    candidate.startsWith('/api/proxy') ||
+    candidate.includes('/api/proxy?') ||
+    candidate.startsWith('/api/og') ||
+    candidate.includes('/api/og?')
+  ) {
     try {
-      const parsedProxy = new URL(candidate, DEFAULT_SITE_ORIGIN);
-      const inner = parsedProxy.searchParams.get('url')?.trim() || '';
-      if (!inner) return null;
+      const parsedWrapper = new URL(candidate, DEFAULT_SITE_ORIGIN);
+      const inner = parsedWrapper.searchParams.get('url')?.trim() || '';
+      if (!inner || inner.endsWith('/og-image.jpg') || inner === '/og-image.jpg') {
+        return null;
+      }
       candidate = inner;
     } catch {
       return null;
@@ -260,13 +265,16 @@ export function resolveGooglebotImageLoc(rawCover: string | undefined | null): s
 
   try {
     const parsed = new URL(candidate);
-    if (parsed.protocol !== 'https:') return null;
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
     if (isPrivateOrLocalHost(parsed.hostname)) return null;
     if (LEGACY_SITEMAP_BLOCK_RE.test(parsed.hostname)) return null;
-    if (SECRET_OR_INTERNAL_URL_RE.test(parsed.toString())) return null;
-    const lowerPath = parsed.pathname.toLowerCase();
-    if (lowerPath.endsWith('.heic') || lowerPath.endsWith('.heif')) return null;
+    if (IMAGE_SECRET_OR_INTERNAL_URL_RE.test(parsed.toString())) return null;
     if (/[\s<>\\"]/.test(parsed.toString())) return null;
+    const lowerPath = parsed.pathname.toLowerCase();
+    // Convert .heic/.heif or insecure http:// posters via robots-allowed /api/og JPEG endpoint
+    if (lowerPath.endsWith('.heic') || lowerPath.endsWith('.heif') || parsed.protocol === 'http:') {
+      return `${DEFAULT_SITE_ORIGIN}/api/og?url=${encodeURIComponent(parsed.toString())}`;
+    }
     return parsed.toString();
   } catch {
     return null;
@@ -295,6 +303,28 @@ export function isRealVideoDescription(
     return false;
   }
   return true;
+}
+
+const DISTINCTIVE_VIETNAMESE_RE =
+  /[ăđơưảãạằắẳẵặầấẩẫậẻẽẹềếểễệỉĩịỏõọồốổỗộờớởỡợủũụừứửữựỷỹỵ]|\b(?:tập|xem|miễn phí|của|không|những|người|trong|tình yêu|tổng tài)\b/i;
+
+function detectSitemapVideoLang(title: string, description: string): LanguageCode {
+  const detected = detectLanguageFromContent(
+    { title, description, tags: [] },
+    'en'
+  );
+  if (detected === 'vi') {
+    const combined = `${title} ${description}`;
+    if (!DISTINCTIVE_VIETNAMESE_RE.test(combined)) {
+      const asciiTitle = title.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const asciiDesc = description.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      return detectLanguageFromContent(
+        { title: asciiTitle, description: asciiDesc, tags: [] },
+        'en'
+      );
+    }
+  }
+  return detected;
 }
 
 function formatLocalizedEpisodeLabel(epNum: number, lang: LanguageCode): string {
@@ -350,8 +380,8 @@ function buildEpisodeVideoTitleAndDescription(input: {
 
   const videoTitle = trimAtWordBoundary(
     hasDistinctEpTitle
-      ? `${cleanTitle} - ${epLabel}: ${cleanEpTitle}`
-      : `${cleanTitle} - ${epLabel}`,
+      ? `${cleanTitle} ${epLabel}: ${cleanEpTitle}`
+      : `${cleanTitle} ${epLabel}`,
     100
   );
   const descPrefix = hasDistinctEpTitle
@@ -460,17 +490,19 @@ export function resolveCompliantVideoMeta(input: {
   };
 
   const validContentLoc = validateDirectContentUrl(input.rawContentUrl);
+  const resolvedLoc = validatePlayerOrFallbackUrl(input.rawEmbedOrVideoUrl);
+
   if (validContentLoc) {
     return {
       thumbnailLoc: thumb,
       title: cleanTitle,
       description: cleanDesc,
       contentLoc: validContentLoc,
+      ...(resolvedLoc?.playerLoc ? { playerLoc: resolvedLoc.playerLoc } : {}),
       publicationDate: pubDate,
     };
   }
 
-  const resolvedLoc = validatePlayerOrFallbackUrl(input.rawEmbedOrVideoUrl);
   if (!resolvedLoc) return null;
 
   return {
@@ -588,6 +620,10 @@ function sliceDynamicEpisodeEntries(
       if (i === 0) {
         const ep1Meta = g.episodeOverrides?.get(1);
         const ep1Lastmod = ep1Meta?.lastmod || g.lastmod;
+        const ep1Synopsis =
+          ep1Meta?.description && isRealVideoDescription(ep1Meta.description, g.title)
+            ? ep1Meta.description
+            : g.description;
         let detailVideo: SitemapVideoMeta | undefined;
         if (g.hasRealVideoMeta && g.image?.loc) {
           const { videoTitle, videoDescription } =
@@ -596,7 +632,7 @@ function sliceDynamicEpisodeEntries(
               episodeNumber: 1,
               episodeCount: totalEpCount,
               episodeTitle: ep1Meta?.title,
-              synopsis: g.description,
+              synopsis: ep1Synopsis,
               lang: g.videoLang,
               isSingleFeature: g.isSingleFeature,
             });
@@ -610,12 +646,19 @@ function sliceDynamicEpisodeEntries(
               publicationDate: ep1Lastmod,
             }) ?? undefined;
         }
+        const ep1Caption = trimAtWordBoundary(ep1Synopsis, 2048) || g.image?.caption;
         result.push({
           loc: g.detailLoc,
           changefreq: 'daily',
           priority: g.priorityDetail,
           lastmod: ep1Lastmod,
-          image: g.image,
+          image: g.image
+            ? {
+                loc: g.image.loc,
+                title: g.image.title,
+                ...(ep1Caption ? { caption: ep1Caption } : {}),
+              }
+            : undefined,
           video: detailVideo,
         });
       } else {
@@ -623,11 +666,11 @@ function sliceDynamicEpisodeEntries(
         if (!epNum) continue;
         const epMeta = g.episodeOverrides?.get(epNum);
         const epLastmod = epMeta?.lastmod || g.lastmod;
-        const epLabel = formatLocalizedEpisodeLabel(epNum, g.videoLang);
-        const epImageTitle = epMeta?.title
-          ? `${g.title} - ${epLabel}: ${epMeta.title}`
-          : `${g.title} - ${epLabel}`;
         const epWatchLoc = `${g.watchBaseLoc}?ep=${epNum}`;
+        const epSynopsis =
+          epMeta?.description && isRealVideoDescription(epMeta.description, g.title)
+            ? epMeta.description
+            : g.description;
 
         let epVideo: SitemapVideoMeta | undefined;
         if (g.hasRealVideoMeta && g.image?.loc) {
@@ -637,7 +680,7 @@ function sliceDynamicEpisodeEntries(
               episodeNumber: epNum,
               episodeCount: totalEpCount,
               episodeTitle: epMeta?.title,
-              synopsis: g.description,
+              synopsis: epSynopsis,
               lang: g.videoLang,
               isSingleFeature: false,
             });
@@ -652,6 +695,7 @@ function sliceDynamicEpisodeEntries(
             }) ?? undefined;
         }
 
+        const epCaption = trimAtWordBoundary(epSynopsis, 2048) || g.image?.caption;
         result.push({
           loc: epWatchLoc,
           changefreq: 'daily',
@@ -660,8 +704,8 @@ function sliceDynamicEpisodeEntries(
           image: g.image
             ? {
                 loc: g.image.loc,
-                title: epImageTitle,
-                caption: g.image.caption,
+                title: g.image.title,
+                ...(epCaption ? { caption: epCaption } : {}),
               }
             : undefined,
           video: epVideo,
@@ -779,9 +823,10 @@ function buildEpisodeRichUrlsetXmlString(
           lines.push(
             `      <video:content_loc>${escapeXml(entry.video.contentLoc)}</video:content_loc>`
           );
-        } else if (entry.video.playerLoc) {
+        }
+        if (entry.video.playerLoc) {
           lines.push(
-            `      <video:player_loc>${escapeXml(entry.video.playerLoc)}</video:player_loc>`
+            `      <video:player_loc allow_embed="yes">${escapeXml(entry.video.playerLoc)}</video:player_loc>`
           );
         }
         lines.push(
@@ -924,7 +969,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
       const todayIso = new Date().toISOString().split('T')[0];
 
       // 1) Parallel bounded fetch from catalog DB & homeCache
-      const [cachedSitemap, cachedMovies, movieEpAndSrc, cachedDramaEpMeta] =
+      const [cachedSitemap, cachedMovies, movieEpAndSrc, cachedDetailEnrichment] =
         await Promise.all([
           withSitemapTimeout(
             getCachedDramasForSitemap(100000),
@@ -947,10 +992,13 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
               publicContentByKey: new Map(),
             }
           ),
-          withSitemapTimeout(
-            getCachedEpisodeMetaForSitemap(),
-            2000,
-            new Map<string, Map<number, SitemapCachedEpisodeMeta>>()
+          withSitemapTimeout<SitemapCachedDetailEnrichment>(
+            getCachedSitemapDetailEnrichment(),
+            2800,
+            {
+              episodesByDrama: new Map(),
+              dramaMetaByDrama: new Map(),
+            }
           ),
         ]);
 
@@ -999,6 +1047,10 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           SITEMAP_MAX_EPISODES_PER_TITLE,
           Math.max(0, Math.floor(Number(input.chapterCount) || 0))
         );
+        const enrichedDramaMeta =
+          cachedDetailEnrichment.dramaMetaByDrama.get(`${input.provider}:${input.bookId}`) ||
+          cachedDetailEnrichment.dramaMetaByDrama.get(`${input.provider}:slug:${cleanSlug}`);
+        const effectiveRawCover = cleanText(input.cover) || cleanText(enrichedDramaMeta?.cover);
         if (
           !cleanTitle ||
           cleanTitle.length < 2 ||
@@ -1006,7 +1058,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           hasStrictLegacyProviderIdSuffix(cleanSlug) ||
           LEGACY_ID_SUFFIX_SLUG_RE.test(cleanSlug) ||
           epCount < 1 ||
-          !cleanText(input.cover)
+          !effectiveRawCover
         ) {
           return;
         }
@@ -1027,30 +1079,37 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         if (!detailLoc || !watchBaseLoc || seenDynamicUrls.has(detailLoc)) return;
         seenDynamicUrls.add(detailLoc);
 
-        const lastmod = formatSitemapLastmod(input.updatedAt, todayIso);
+        const lastmod = formatSitemapLastmod(
+          input.updatedAt || enrichedDramaMeta?.updatedAt,
+          todayIso
+        );
         const priorityDetail = input.priorityIndex < 150 ? '0.9' : '0.8';
-        const googleImageLoc = resolveGooglebotImageLoc(input.cover);
-        const fullDesc = cleanSeoDescription(cleanText(input.description));
+        const googleImageLoc = resolveGooglebotImageLoc(effectiveRawCover);
+        const rawInputDesc = cleanSeoDescription(cleanText(input.description));
+        const rawEnrichedDesc = cleanSeoDescription(cleanText(enrichedDramaMeta?.description));
+        const fullDesc = isRealVideoDescription(rawInputDesc, cleanTitle)
+          ? rawInputDesc
+          : isRealVideoDescription(rawEnrichedDesc, cleanTitle)
+          ? rawEnrichedDesc
+          : '';
         const hasRealVideoMeta = Boolean(
           googleImageLoc && isRealVideoDescription(fullDesc, cleanTitle)
         );
-        const captionDesc = trimAtWordBoundary(fullDesc, 400);
-        const videoLang = detectLanguageFromContent(
-          { title: cleanTitle, description: fullDesc, tags: [] },
-          'en'
-        );
+        const captionDesc = trimAtWordBoundary(fullDesc, 2048);
+        const videoLang = detectSitemapVideoLang(cleanTitle, fullDesc);
 
-        const cachedEpsForTitle = cachedDramaEpMeta.get(
+        const cachedEpsForTitle = cachedDetailEnrichment.episodesByDrama.get(
           `${input.provider}:${input.bookId}`
         );
         let episodeOverrides: Map<number, DynamicEpisodeOverride> | undefined;
         if (cachedEpsForTitle && cachedEpsForTitle.size > 0) {
           for (const [epNum, epMeta] of cachedEpsForTitle.entries()) {
             if (epNum < 1 || epNum > epCount) continue;
-            if (!epMeta.title && !epMeta.contentLoc) continue;
+            if (!epMeta.title && !epMeta.description && !epMeta.contentLoc) continue;
             if (!episodeOverrides) episodeOverrides = new Map();
             episodeOverrides.set(epNum, {
               title: epMeta.title,
+              description: epMeta.description,
               contentLoc: epMeta.contentLoc,
               lastmod: epMeta.updatedAt
                 ? formatSitemapLastmod(epMeta.updatedAt, lastmod)
@@ -1157,11 +1216,8 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         const hasRealVideoMeta = Boolean(
           googleImageLoc && isRealVideoDescription(fullDesc, cleanTitle)
         );
-        const captionDesc = trimAtWordBoundary(fullDesc, 400);
-        const videoLang = detectLanguageFromContent(
-          { title: cleanTitle, description: fullDesc, tags: [] },
-          'en'
-        );
+        const captionDesc = trimAtWordBoundary(fullDesc, 2048);
+        const videoLang = detectSitemapVideoLang(cleanTitle, fullDesc);
 
         const dbEps = movieEpAndSrc.episodesBySlug.get(cleanSlug) || [];
         const isMultiEpisodeSeries = input.movieType === 'series' && dbEps.length > 1;
