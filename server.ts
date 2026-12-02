@@ -4691,6 +4691,282 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
     res.status(404).type('text/plain').send('OG image not found');
   });
 
+  // 301 canonical host redirect for legacy domains and www alias on non-API GET/HEAD requests
+  app.use((req: Request, res: Response, next) => {
+    if (
+      (req.method === 'GET' || req.method === 'HEAD') &&
+      !req.path.startsWith('/api/') &&
+      !req.path.startsWith('/_serverFn/')
+    ) {
+      const rawHost = (
+        (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() ||
+        req.get('host') ||
+        ''
+      )
+        .split(':')[0]
+        .trim()
+        .toLowerCase();
+      if (
+        rawHost === 'www.kano-drama.live' ||
+        rawHost === 'kano-drama.xyz' ||
+        rawHost === 'www.kano-drama.xyz'
+      ) {
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        res.redirect(301, `${DEFAULT_SITE_ORIGIN}${req.originalUrl || '/'}`);
+        return;
+      }
+    }
+    next();
+  });
+
+  app.get('/llms.txt', (_req: Request, res: Response) => {
+    const siteOrigin = DEFAULT_SITE_ORIGIN;
+    const curatedLinks = CURATED_PROGRAMMATIC_PAGES.slice(0, 12).map(
+      (p) => `- [${p.label}](${siteOrigin}/genre/${encodeURIComponent(p.slug)}): ${p.description}`
+    );
+
+    const markdown = [
+      '# KanoDrama',
+      '',
+      `> KanoDrama (${siteOrigin}) adalah platform streaming drama pendek (short drama), serial Asia, drama China dan Korea, serta film gratis dengan dukungan subtitle Bahasa Indonesia (Sub Indo) maupun pilihan bahasa lainnya.`,
+      `> KanoDrama (${siteOrigin}) is a free streaming platform for vertical short dramas, Asian series, Chinese & Korean dramas, and full-length movies with Indonesian subtitles (Sub Indo) and multilingual options.`,
+      '',
+      '## Primary Sections',
+      `- [Home](${siteOrigin}/): Beranda KanoDrama — streaming drama pendek, serial Asia, drama China/Korea, dan film gratis Sub Indo.`,
+      `- [Explore Catalog](${siteOrigin}/explore): Browse and watch free from the full multi-provider short drama catalog.`,
+      `- [Providers Directory](${siteOrigin}/providers): Full directory of 82+ short drama providers including DramaBox V2, NetShort, MeloLo V2, AnyReel, ReelShort V2, GoodShort, and DramaWave.`,
+      `- [Trending Series](${siteOrigin}/trending): Watch free daily most-watched and top-ranked short dramas.`,
+      `- [Latest Releases](${siteOrigin}/latest): Watch free newly added episodes and recent drama premieres.`,
+      `- [VIP Selection](${siteOrigin}/vip): Watch free premium vertical drama series and complete boxsets.`,
+      `- [Movies](${siteOrigin}/movies): Watch free full-length Asian & international movies online in HD with Indonesian and English subtitles.`,
+      `- [Rewards & Referral](${siteOrigin}/rewards): Watch short dramas to earn points, claim daily milestones, and redeem IDR/USD payouts.`,
+      `- [My Account](${siteOrigin}/account): User profile, Gmail login counter, saved watchlist, and watch history.`,
+      '',
+      '## Canonical Route Patterns',
+      `- Detail Page: ${siteOrigin}/<provider>/detail/<slug>`,
+      `- Episode Player: ${siteOrigin}/<provider>/watch/<slug>`,
+      `- Provider Hub: ${siteOrigin}/provider/<provider-slug>`,
+      `- Movie Detail: ${siteOrigin}/movie/detail/<slug>`,
+      `- Movie Player: ${siteOrigin}/movie/watch/<slug>`,
+      '',
+      '## Providers & Curated Collections',
+      `- [Multi-Provider Hub](${siteOrigin}/providers): Streaming aggregation across ${Object.keys(PROVIDER_LOGO_PATHS).length}+ short drama & movie providers including DramaBox V2, NetShort, MeloLo V2, AnyReel, ReelShort V2, GoodShort, DramaWave, LK21 Movies, and LookSeries Movies.`,
+      ...curatedLinks,
+      '',
+      '## Machine-Readable Catalog & Site Info',
+      `- [AI Catalog JSON](${siteOrigin}/ai-catalog.json): Structured JSON metadata, collections, providers, and featured catalog index.`,
+      `- [XML Sitemap](${siteOrigin}/sitemap.xml): Standard sitemap index for homepage, categories, providers, dramas, and movies.`,
+      `- [Robots Policy](${siteOrigin}/robots.txt): Crawler access rules and sitemap declarations.`,
+      '',
+    ].join('\n');
+
+    res
+      .status(200)
+      .setHeader('Content-Type', 'text/markdown; charset=utf-8')
+      .setHeader('Cache-Control', 'public, max-age=3600')
+      .send(markdown);
+  });
+
+  app.get('/ai-catalog.json', async (req: Request, res: Response) => {
+    const origin = resolveOrigin(req);
+    const siteOrigin = DEFAULT_SITE_ORIGIN;
+    let featuredItems: Array<{
+      id: string;
+      title: string;
+      provider: string;
+      url: string;
+      cover?: string;
+      chapterCount?: number;
+      description?: string;
+    }> = [];
+
+    try {
+      const [cached, cachedMovies] = await Promise.all([
+        getCachedDramasForSitemap(18),
+        listMoviesForSitemapFromDb(6).catch(() => []),
+      ]);
+      const dramaEntries = cached.dramas.slice(0, 18).map((item) => ({
+        id: item.bookId,
+        title: item.title,
+        provider: item.provider,
+        url: `${siteOrigin}/${getProviderRouteSlug(item.provider)}/detail/${encodeURIComponent(item.slug)}`,
+        cover: item.cover
+          ? buildOgImageEndpointUrl(item.cover, siteOrigin, item.title)
+          : undefined,
+        chapterCount: item.chapterCount,
+        description: item.description,
+      }));
+      let movieEntries = cachedMovies.slice(0, 6).map((m) => ({
+        id: m.slug,
+        title: m.title,
+        provider: /^ls-/i.test(m.slug) ? 'LookSeries' : 'LK21',
+        url: `${siteOrigin}/movie/detail/${encodeURIComponent(m.slug)}`,
+        chapterCount: 1,
+      }));
+      if (movieEntries.length === 0) {
+        const homeMovies = await getLk21Home(getMolaToken, origin).catch(() => null);
+        const flat = (homeMovies?.rows || []).flatMap((r) => r.items || []);
+        const seenSlug = new Set<string>();
+        for (const item of flat) {
+          const slug = cleanText(item.slug).toLowerCase();
+          const title = cleanText(item.title);
+          const hasCover = Boolean(cleanText(item.cover || item.coverHz || item.coverVt));
+          if (
+            !slug ||
+            !title ||
+            !hasCover ||
+            isMovieMarkedUnavailable(slug) ||
+            seenSlug.has(slug)
+          ) {
+            continue;
+          }
+          seenSlug.add(slug);
+          movieEntries.push({
+            id: slug,
+            title,
+            provider: 'LK21',
+            url: `${siteOrigin}/movie/detail/${encodeURIComponent(slug)}`,
+            chapterCount: 1,
+          });
+          if (movieEntries.length >= 6) break;
+        }
+      }
+      featuredItems = [...dramaEntries, ...movieEntries].slice(0, 24);
+    } catch {
+      featuredItems = [];
+    }
+
+    const seenProvSlugs = new Set<string>();
+    const providerDirectory = Object.keys(PROVIDER_SLUG_MAP)
+      .filter((name) => name !== 'LK21' && name !== 'LookSeries')
+      .map((name) => ({
+        name,
+        slug: getProviderRouteSlug(name),
+      }))
+      .filter((entry) => {
+        if (seenProvSlugs.has(entry.slug)) return false;
+        seenProvSlugs.add(entry.slug);
+        return true;
+      })
+      .map((entry) => ({
+        ...entry,
+        url: `${siteOrigin}/provider/${entry.slug}`,
+      }));
+
+    const payload = {
+      schemaVersion: '1.0',
+      name: 'KanoDrama',
+      url: siteOrigin,
+      description:
+        `KanoDrama (${siteOrigin}) is a free streaming platform for short dramas (drama pendek), Asian series, Chinese & Korean dramas, and HD movies with Indonesian subtitles (Sub Indo) and multilingual options.`,
+      language: 'id, en',
+      supportedLanguages: ['id', 'en'],
+      generatedAt: new Date().toISOString(),
+      endpoints: {
+        home: `${siteOrigin}/`,
+        explore: `${siteOrigin}/explore`,
+        providersHub: `${siteOrigin}/providers`,
+        trending: `${siteOrigin}/trending`,
+        latest: `${siteOrigin}/latest`,
+        vip: `${siteOrigin}/vip`,
+        movies: `${siteOrigin}/movies`,
+        account: `${siteOrigin}/account`,
+        detailPattern: `${siteOrigin}/<provider>/detail/<slug>`,
+        watchPattern: `${siteOrigin}/<provider>/watch/<slug>`,
+        providerPattern: `${siteOrigin}/provider/<slug>`,
+        lookseriesForYouApi: `${siteOrigin}/api/lookseries/foryou`,
+        llmsTxt: `${siteOrigin}/llms.txt`,
+        homeCatalogApi: `${siteOrigin}/api/home`,
+        catalogFilterApi: `${siteOrigin}/api/catalog/filter`,
+        sitemap: `${siteOrigin}/sitemap.xml`,
+        robotsTxt: `${siteOrigin}/robots.txt`,
+      },
+      providers: Object.keys(PROVIDER_LOGO_PATHS),
+      providerDirectory,
+      collections: CURATED_PROGRAMMATIC_PAGES.map((p) => ({
+        slug: p.slug,
+        title: p.label,
+        description: p.description,
+        url: `${siteOrigin}/genre/${encodeURIComponent(p.slug)}`,
+      })),
+      featuredItems,
+    };
+
+    res
+      .status(200)
+      .setHeader('Content-Type', 'application/json; charset=utf-8')
+      .setHeader('Cache-Control', 'public, max-age=1800')
+      .send(JSON.stringify(payload, null, 2));
+  });
+
+  app.get('/robots.txt', (_req: Request, res: Response) => {
+    const siteOrigin = DEFAULT_SITE_ORIGIN;
+    res
+      .status(200)
+      .type('text/plain; charset=utf-8')
+      .setHeader('Cache-Control', 'public, max-age=3600')
+      .send(
+        [
+          'User-agent: *',
+          'Allow: /',
+          'Allow: /explore',
+          'Allow: /trending',
+          'Allow: /latest',
+          'Allow: /movies',
+          'Allow: /providers',
+          'Allow: /provider/',
+          'Allow: /*/detail/',
+          'Allow: /genre/',
+          'Allow: /category/',
+          'Allow: /tag/',
+          'Allow: /vip',
+          'Allow: /rewards',
+          'Allow: /llms.txt',
+          'Allow: /ai-catalog.json',
+          'Allow: /og-image.jpg',
+          'Allow: /sitemap.xml',
+          'Allow: /sitemaps/',
+          'Allow: /api/og',
+          'Allow: /api/og?*',
+          'Disallow: /*/watch/',
+          'Disallow: /watch/',
+          'Disallow: /account',
+          'Disallow: /dashboard',
+          'Disallow: /watchlist',
+          'Disallow: /_serverFn/',
+          'Disallow: /api/',
+          'Disallow: /*.m3u8',
+          'Disallow: /*.m3u8?*',
+          'Disallow: /*?token=*',
+          'Disallow: /*&token=*',
+          'Disallow: /*?st=*',
+          'Disallow: /*&st=*',
+          '',
+          `Sitemap: ${siteOrigin}/sitemap.xml`,
+          '',
+        ].join('\n')
+      );
+  });
+
+  // Register XML sitemap routes BEFORE Vite / static file handlers so /sitemaps/*.xml is never intercepted
+  registerSitemapRoutes(app, {
+    molatvApiBase: MOLATV_API_BASE,
+    getMolaToken,
+    resolveOrigin,
+    cleanText,
+    slugifyTitle,
+    escapeXml,
+    isValidSitemapSlug,
+  });
+
+  // Deprecated video sitemap cleanly returns 404 + noindex
+  app.get('/video-sitemap.xml', (_req: Request, res: Response) => {
+    res.status(404);
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    res.setHeader('Cache-Control', 'no-store');
+    res.type('text/plain; charset=utf-8').send('Not found');
+  });
+
   let vite: ViteDevServer | null = null;
   if (!IS_PROD && enableVite) {
     vite = await createViteServer({
@@ -9407,280 +9683,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
     }
   );
 
-  // 301 canonical host redirect for legacy domains and www alias on non-API GET/HEAD requests
-  app.use((req: Request, res: Response, next) => {
-    if (
-      (req.method === 'GET' || req.method === 'HEAD') &&
-      !req.path.startsWith('/api/') &&
-      !req.path.startsWith('/_serverFn/')
-    ) {
-      const rawHost = (
-        (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() ||
-        req.get('host') ||
-        ''
-      )
-        .split(':')[0]
-        .trim()
-        .toLowerCase();
-      if (
-        rawHost === 'www.kano-drama.live' ||
-        rawHost === 'kano-drama.xyz' ||
-        rawHost === 'www.kano-drama.xyz'
-      ) {
-        res.setHeader('Cache-Control', 'public, max-age=3600');
-        res.redirect(301, `${DEFAULT_SITE_ORIGIN}${req.originalUrl || '/'}`);
-        return;
-      }
-    }
-    next();
-  });
-
-  app.get('/llms.txt', (_req: Request, res: Response) => {
-    const siteOrigin = DEFAULT_SITE_ORIGIN;
-    const curatedLinks = CURATED_PROGRAMMATIC_PAGES.slice(0, 12).map(
-      (p) => `- [${p.label}](${siteOrigin}/genre/${encodeURIComponent(p.slug)}): ${p.description}`
-    );
-
-    const markdown = [
-      '# KanoDrama',
-      '',
-      `> KanoDrama (${siteOrigin}) adalah platform streaming drama pendek (short drama), serial Asia, drama China dan Korea, serta film gratis dengan dukungan subtitle Bahasa Indonesia (Sub Indo) maupun pilihan bahasa lainnya.`,
-      `> KanoDrama (${siteOrigin}) is a free streaming platform for vertical short dramas, Asian series, Chinese & Korean dramas, and full-length movies with Indonesian subtitles (Sub Indo) and multilingual options.`,
-      '',
-      '## Primary Sections',
-      `- [Home](${siteOrigin}/): Beranda KanoDrama — streaming drama pendek, serial Asia, drama China/Korea, dan film gratis Sub Indo.`,
-      `- [Explore Catalog](${siteOrigin}/explore): Browse and watch free from the full multi-provider short drama catalog.`,
-      `- [Providers Directory](${siteOrigin}/providers): Full directory of 82+ short drama providers including DramaBox V2, NetShort, MeloLo V2, AnyReel, ReelShort V2, GoodShort, and DramaWave.`,
-      `- [Trending Series](${siteOrigin}/trending): Watch free daily most-watched and top-ranked short dramas.`,
-      `- [Latest Releases](${siteOrigin}/latest): Watch free newly added episodes and recent drama premieres.`,
-      `- [VIP Selection](${siteOrigin}/vip): Watch free premium vertical drama series and complete boxsets.`,
-      `- [Movies](${siteOrigin}/movies): Watch free full-length Asian & international movies online in HD with Indonesian and English subtitles.`,
-      `- [Rewards & Referral](${siteOrigin}/rewards): Watch short dramas to earn points, claim daily milestones, and redeem IDR/USD payouts.`,
-      `- [My Account](${siteOrigin}/account): User profile, Gmail login counter, saved watchlist, and watch history.`,
-      '',
-      '## Canonical Route Patterns',
-      `- Detail Page: ${siteOrigin}/<provider>/detail/<slug>`,
-      `- Episode Player: ${siteOrigin}/<provider>/watch/<slug>`,
-      `- Provider Hub: ${siteOrigin}/provider/<provider-slug>`,
-      `- Movie Detail: ${siteOrigin}/movie/detail/<slug>`,
-      `- Movie Player: ${siteOrigin}/movie/watch/<slug>`,
-      '',
-      '## Providers & Curated Collections',
-      `- [Multi-Provider Hub](${siteOrigin}/providers): Streaming aggregation across ${Object.keys(PROVIDER_LOGO_PATHS).length}+ short drama & movie providers including DramaBox V2, NetShort, MeloLo V2, AnyReel, ReelShort V2, GoodShort, DramaWave, LK21 Movies, and LookSeries Movies.`,
-      ...curatedLinks,
-      '',
-      '## Machine-Readable Catalog & Site Info',
-      `- [AI Catalog JSON](${siteOrigin}/ai-catalog.json): Structured JSON metadata, collections, providers, and featured catalog index.`,
-      `- [XML Sitemap](${siteOrigin}/sitemap.xml): Standard sitemap index for homepage, categories, providers, dramas, and movies.`,
-      `- [Robots Policy](${siteOrigin}/robots.txt): Crawler access rules and sitemap declarations.`,
-      '',
-    ].join('\n');
-
-    res
-      .status(200)
-      .setHeader('Content-Type', 'text/markdown; charset=utf-8')
-      .setHeader('Cache-Control', 'public, max-age=3600')
-      .send(markdown);
-  });
-
-  app.get('/ai-catalog.json', async (req: Request, res: Response) => {
-    const origin = resolveOrigin(req);
-    const siteOrigin = DEFAULT_SITE_ORIGIN;
-    let featuredItems: Array<{
-      id: string;
-      title: string;
-      provider: string;
-      url: string;
-      cover?: string;
-      chapterCount?: number;
-      description?: string;
-    }> = [];
-
-    try {
-      const [cached, cachedMovies] = await Promise.all([
-        getCachedDramasForSitemap(18),
-        listMoviesForSitemapFromDb(6).catch(() => []),
-      ]);
-      const dramaEntries = cached.dramas.slice(0, 18).map((item) => ({
-        id: item.bookId,
-        title: item.title,
-        provider: item.provider,
-        url: `${siteOrigin}/${getProviderRouteSlug(item.provider)}/detail/${encodeURIComponent(item.slug)}`,
-        cover: item.cover
-          ? buildOgImageEndpointUrl(item.cover, siteOrigin, item.title)
-          : undefined,
-        chapterCount: item.chapterCount,
-        description: item.description,
-      }));
-      let movieEntries = cachedMovies.slice(0, 6).map((m) => ({
-        id: m.slug,
-        title: m.title,
-        provider: /^ls-/i.test(m.slug) ? 'LookSeries' : 'LK21',
-        url: `${siteOrigin}/movie/detail/${encodeURIComponent(m.slug)}`,
-        chapterCount: 1,
-      }));
-      if (movieEntries.length === 0) {
-        const homeMovies = await getLk21Home(getMolaToken, origin).catch(() => null);
-        const flat = (homeMovies?.rows || []).flatMap((r) => r.items || []);
-        const seenSlug = new Set<string>();
-        for (const item of flat) {
-          const slug = cleanText(item.slug).toLowerCase();
-          const title = cleanText(item.title);
-          const hasCover = Boolean(cleanText(item.cover || item.coverHz || item.coverVt));
-          if (
-            !slug ||
-            !title ||
-            !hasCover ||
-            isMovieMarkedUnavailable(slug) ||
-            seenSlug.has(slug)
-          ) {
-            continue;
-          }
-          seenSlug.add(slug);
-          movieEntries.push({
-            id: slug,
-            title,
-            provider: 'LK21',
-            url: `${siteOrigin}/movie/detail/${encodeURIComponent(slug)}`,
-            chapterCount: 1,
-          });
-          if (movieEntries.length >= 6) break;
-        }
-      }
-      featuredItems = [...dramaEntries, ...movieEntries].slice(0, 24);
-    } catch {
-      featuredItems = [];
-    }
-
-    const seenProvSlugs = new Set<string>();
-    const providerDirectory = Object.keys(PROVIDER_SLUG_MAP)
-      .filter((name) => name !== 'LK21' && name !== 'LookSeries')
-      .map((name) => ({
-        name,
-        slug: getProviderRouteSlug(name),
-      }))
-      .filter((entry) => {
-        if (seenProvSlugs.has(entry.slug)) return false;
-        seenProvSlugs.add(entry.slug);
-        return true;
-      })
-      .map((entry) => ({
-        ...entry,
-        url: `${siteOrigin}/provider/${entry.slug}`,
-      }));
-
-    const payload = {
-      schemaVersion: '1.0',
-      name: 'KanoDrama',
-      url: siteOrigin,
-      description:
-        `KanoDrama (${siteOrigin}) is a free streaming platform for short dramas (drama pendek), Asian series, Chinese & Korean dramas, and HD movies with Indonesian subtitles (Sub Indo) and multilingual options.`,
-      language: 'id, en',
-      supportedLanguages: ['id', 'en'],
-      generatedAt: new Date().toISOString(),
-      endpoints: {
-        home: `${siteOrigin}/`,
-        explore: `${siteOrigin}/explore`,
-        providersHub: `${siteOrigin}/providers`,
-        trending: `${siteOrigin}/trending`,
-        latest: `${siteOrigin}/latest`,
-        vip: `${siteOrigin}/vip`,
-        movies: `${siteOrigin}/movies`,
-        account: `${siteOrigin}/account`,
-        detailPattern: `${siteOrigin}/<provider>/detail/<slug>`,
-        watchPattern: `${siteOrigin}/<provider>/watch/<slug>`,
-        providerPattern: `${siteOrigin}/provider/<slug>`,
-        lookseriesForYouApi: `${siteOrigin}/api/lookseries/foryou`,
-        llmsTxt: `${siteOrigin}/llms.txt`,
-        homeCatalogApi: `${siteOrigin}/api/home`,
-        catalogFilterApi: `${siteOrigin}/api/catalog/filter`,
-        sitemap: `${siteOrigin}/sitemap.xml`,
-        robotsTxt: `${siteOrigin}/robots.txt`,
-      },
-      providers: Object.keys(PROVIDER_LOGO_PATHS),
-      providerDirectory,
-      collections: CURATED_PROGRAMMATIC_PAGES.map((p) => ({
-        slug: p.slug,
-        title: p.label,
-        description: p.description,
-        url: `${siteOrigin}/genre/${encodeURIComponent(p.slug)}`,
-      })),
-      featuredItems,
-    };
-
-    res
-      .status(200)
-      .setHeader('Content-Type', 'application/json; charset=utf-8')
-      .setHeader('Cache-Control', 'public, max-age=1800')
-      .send(JSON.stringify(payload, null, 2));
-  });
-
-  app.get('/robots.txt', (_req: Request, res: Response) => {
-    const siteOrigin = DEFAULT_SITE_ORIGIN;
-    res
-      .status(200)
-      .type('text/plain; charset=utf-8')
-      .setHeader('Cache-Control', 'public, max-age=3600')
-      .send(
-        [
-          'User-agent: *',
-          'Allow: /',
-          'Allow: /explore',
-          'Allow: /trending',
-          'Allow: /latest',
-          'Allow: /movies',
-          'Allow: /providers',
-          'Allow: /provider/',
-          'Allow: /*/detail/',
-          'Allow: /genre/',
-          'Allow: /category/',
-          'Allow: /tag/',
-          'Allow: /vip',
-          'Allow: /rewards',
-          'Allow: /llms.txt',
-          'Allow: /ai-catalog.json',
-          'Allow: /og-image.jpg',
-          'Allow: /sitemap.xml',
-          'Allow: /sitemaps/',
-          'Allow: /api/og',
-          'Allow: /api/og?*',
-          'Disallow: /*/watch/',
-          'Disallow: /watch/',
-          'Disallow: /account',
-          'Disallow: /dashboard',
-          'Disallow: /watchlist',
-          'Disallow: /_serverFn/',
-          'Disallow: /api/',
-          'Disallow: /*.m3u8',
-          'Disallow: /*.m3u8?*',
-          'Disallow: /*?token=*',
-          'Disallow: /*&token=*',
-          'Disallow: /*?st=*',
-          'Disallow: /*&st=*',
-          '',
-          `Sitemap: ${siteOrigin}/sitemap.xml`,
-          '',
-        ].join('\n')
-      );
-  });
-
-  registerSitemapRoutes(app, {
-    molatvApiBase: MOLATV_API_BASE,
-    getMolaToken,
-    resolveOrigin,
-    cleanText,
-    slugifyTitle,
-    escapeXml,
-    isValidSitemapSlug,
-  });
-
-  // Deprecated video sitemap & embed routes cleanly return 404 + noindex
-  app.get('/video-sitemap.xml', (_req: Request, res: Response) => {
-    res.status(404);
-    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
-    res.setHeader('Cache-Control', 'no-store');
-    res.type('text/plain; charset=utf-8').send('Not found');
-  });
+  // Deprecated embed route cleanly returns 404 + noindex
 
   app.use('/embed', (_req: Request, res: Response) => {
     res.status(404);

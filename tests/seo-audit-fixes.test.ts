@@ -2304,3 +2304,153 @@ test('13. Full SEO Audit Fixes: robots.txt allows catalog APIs, /trending & sect
   );
 });
 
+test('14. Child sitemap routes (/sitemaps/static.xml and /sitemaps/dramas-1..4.xml) always return 200 XML on GET/HEAD even with Vite or static middlewares enabled, while /sitemaps/v2/* stays 404 noindex', async (t) => {
+  const totalDramas = 40_005;
+  const mockCatalogRows = Array.from({ length: totalDramas }, (_, idx) => {
+    const n = idx + 1;
+    return {
+      slug: `vite-order-series-${n}-hd`,
+      drama_id: String(300000 + n),
+      provider: n % 2 === 0 ? 'NetShort' : 'DramaBoxV2',
+      title: `Vite Order Series ${n} HD`,
+      description: `Synopsis for series ${n}.`,
+      cover: `https://img.kano-drama.live/vite-${n}.jpg`,
+      chapter_count: 20,
+      genres: ['Romance'],
+      updated_at: new Date('2026-12-01T12:00:00Z'),
+    };
+  });
+
+  const mockPool: any = {
+    query: async (sql: string) => {
+      if (/CREATE TABLE|CREATE INDEX|ALTER TABLE|SELECT 1/i.test(sql)) {
+        return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      }
+      if (sql.includes('FROM drama_catalog')) {
+        return { rows: mockCatalogRows, rowCount: mockCatalogRows.length };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+
+  _setDbPoolForTest(mockPool);
+  t.after(() => {
+    _setDbPoolForTest(null);
+  });
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+    if (url.startsWith('http://127.0.0.1:') || url.startsWith('http://localhost:')) {
+      return originalFetch(input, init);
+    }
+    if (url.startsWith('https://api.molatv.id/')) {
+      return new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+
+  try {
+    for (const enableVite of [true, false]) {
+      const { app, vite } = await createServerApp({ enableVite });
+      const server = http.createServer(app);
+      await new Promise<void>((resolve) =>
+        server.listen(0, '127.0.0.1', () => resolve())
+      );
+      const { port } = server.address() as AddressInfo;
+      const base = `http://127.0.0.1:${port}`;
+
+      try {
+        await clearHomeCatalogCache({ includeApiFeedCache: false });
+
+        const indexRes = await fetch(`${base}/sitemap.xml`);
+        assert.equal(indexRes.status, 200);
+        const indexXml = await indexRes.text();
+        assert.ok(indexXml.includes('https://kano-drama.live/sitemaps/static.xml'));
+        assert.ok(indexXml.includes('https://kano-drama.live/sitemaps/dramas-4.xml'));
+
+        const validChildPaths = [
+          '/sitemaps/static.xml',
+          '/sitemaps/static.xml/',
+          '/sitemaps/dramas-1.xml',
+          '/sitemaps/dramas-1.xml/',
+          '/sitemaps/dramas-2.xml',
+          '/sitemaps/dramas-3.xml',
+          '/sitemaps/dramas-4.xml',
+        ];
+
+        for (const childPath of validChildPaths) {
+          const getRes = await fetch(`${base}${childPath}`, {
+            headers: {
+              'User-Agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)',
+            },
+          });
+          assert.equal(
+            getRes.status,
+            200,
+            `enableVite=${enableVite} GET ${childPath} expected 200, got ${getRes.status}`
+          );
+          assert.match(
+            getRes.headers.get('content-type') || '',
+            /^application\/xml;\s*charset=utf-8$/i
+          );
+          const body = await getRes.text();
+          assert.ok(
+            body.startsWith('<?xml version="1.0" encoding="UTF-8"?>'),
+            `${childPath} must return valid XML`
+          );
+
+          const headRes = await fetch(`${base}${childPath}`, {
+            method: 'HEAD',
+            headers: {
+              'User-Agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)',
+            },
+          });
+          assert.equal(
+            headRes.status,
+            200,
+            `enableVite=${enableVite} HEAD ${childPath} expected 200, got ${headRes.status}`
+          );
+          assert.match(
+            headRes.headers.get('content-type') || '',
+            /^application\/xml;\s*charset=utf-8$/i
+          );
+        }
+
+        for (const deprecatedPath of [
+          '/sitemaps/v2/static.xml',
+          '/sitemaps/v2/episodes/1.xml',
+        ]) {
+          const v2Res = await fetch(`${base}${deprecatedPath}`);
+          assert.equal(v2Res.status, 404);
+          assert.match(
+            v2Res.headers.get('content-type') || '',
+            /^application\/xml;\s*charset=utf-8$/i
+          );
+          assert.match(
+            v2Res.headers.get('x-robots-tag') || '',
+            /noindex,\s*nofollow/i
+          );
+        }
+      } finally {
+        await clearHomeCatalogCache({ includeApiFeedCache: false });
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        if (vite) {
+          await vite.close();
+        }
+      }
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+

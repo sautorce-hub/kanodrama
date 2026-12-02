@@ -27,6 +27,12 @@ import {
 
 export const SITEMAP_STATIC_PATH = '/sitemaps/static.xml';
 export const SITEMAP_DRAMAS_PREFIX = '/sitemaps/dramas-';
+export const SITEMAP_DRAMAS_PATHS = [
+  '/sitemaps/dramas-1.xml',
+  '/sitemaps/dramas-2.xml',
+  '/sitemaps/dramas-3.xml',
+  '/sitemaps/dramas-4.xml',
+] as const;
 export const SITEMAP_DRAMAS_MAX_URLS_PER_FILE = 10_000;
 export const SITEMAP_MAX_CHILD_SITEMAPS = 5;
 export const SITEMAP_MAX_DRAMA_FILES = SITEMAP_MAX_CHILD_SITEMAPS - 1; // 1 static.xml + up to 4 dramas-N.xml = 2..5 child sitemaps
@@ -1447,12 +1453,21 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
     }
   };
 
-  app.get('/index.xml', handleSitemapIndexXml);
-  app.get('/sitemap.xml', handleSitemapIndexXml);
-  app.get('/sitemap_index.xml', handleSitemapIndexXml);
-  app.get(SITEMAP_STATIC_PATH, handleStaticSitemapXml);
   app.get(
-    /^\/sitemaps\/dramas-([a-zA-Z0-9_-]+)\.xml$/,
+    ['/index.xml', '/sitemap.xml', '/sitemap_index.xml'],
+    handleSitemapIndexXml
+  );
+  app.get([SITEMAP_STATIC_PATH, `${SITEMAP_STATIC_PATH}/`], handleStaticSitemapXml);
+  for (let idx = 0; idx < SITEMAP_DRAMAS_PATHS.length; idx++) {
+    const fixedPage = String(idx + 1);
+    const fixedPath = SITEMAP_DRAMAS_PATHS[idx];
+    app.get([fixedPath, `${fixedPath}/`], (req: Request, res: Response) => {
+      req.params.page = fixedPage;
+      return handleDramasSitemapXml(req, res);
+    });
+  }
+  app.get(
+    /^\/sitemaps\/dramas-([a-zA-Z0-9_-]+)\.xml\/?$/,
     handleDramasSitemapXml
   );
   // Legacy /sitemaps/v2/* routes cleanly return 404 XML + noindex so GSC drops fragmented episode sitemaps
@@ -1461,7 +1476,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
   });
   // Legacy compatibility endpoints (detail + static URLs only, zero watch URLs)
   app.get(
-    /^\/(?:sitemap-part-|sitemaps\/pages-)([a-zA-Z0-9_-]+)\.xml$/,
+    /^\/(?:sitemap-part-|sitemaps\/pages-)([a-zA-Z0-9_-]+)\.xml\/?$/,
     handleLegacySitemapPartXml
   );
 
