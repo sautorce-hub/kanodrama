@@ -2190,3 +2190,309 @@ test('12. Large 144-part catalog (1,437,500 URLs @ 10,000/file) serves /sitemap.
   );
 });
 
+test('13. Full SEO Audit Fixes: robots.txt allows catalog APIs, /trending & section routes render SSR items without Soft 404, sitemap canonical lock prevents 301->404 drift, sparse tag/provider fall back cleanly, and unverified LK21 entries stay out of sitemap', async (t) => {
+  const mockCatalogRows = [
+    {
+      slug: 'meraih-mentari',
+      drama_id: 'vel-9981',
+      provider: 'Velolo',
+      title: 'Meraih Mentari',
+      description: 'Kisah perjuangan cinta dan keluarga meraih matahari baru.',
+      cover: 'https://img.kano-drama.live/vel-9981.jpg',
+      chapter_count: 10,
+      genres: ['Romance', 'Family'],
+      status: 'Completed',
+      rating: 4.9,
+      popularity_score: 9200,
+      updated_at: new Date('2026-12-01T10:00:00Z'),
+      drama_json: {
+        bookId: 'vel-9981',
+        title: 'Meraih Mentari',
+        slug: 'meraih-mentari',
+        cover: 'https://img.kano-drama.live/vel-9981.jpg',
+        description: 'Kisah perjuangan cinta dan keluarga meraih matahari baru.',
+        chapterCount: 10,
+        tags: ['Romance', 'Family'],
+        isVip: false,
+        provider: 'Velolo',
+      },
+    },
+    {
+      slug: 'hidden-billionaire-vow',
+      drama_id: 'db-5501',
+      provider: 'DramaBoxV2',
+      title: 'Hidden Billionaire Vow',
+      description: 'A secret billionaire protects his contract bride in the city.',
+      cover: 'https://img.kano-drama.live/db-5501.jpg',
+      chapter_count: 15,
+      genres: ['CEO', 'Romance'],
+      status: 'Completed',
+      rating: 4.8,
+      popularity_score: 8900,
+      updated_at: new Date('2026-12-01T09:00:00Z'),
+      drama_json: {
+        bookId: 'db-5501',
+        title: 'Hidden Billionaire Vow',
+        slug: 'hidden-billionaire-vow',
+        cover: 'https://img.kano-drama.live/db-5501.jpg',
+        description: 'A secret billionaire protects his contract bride in the city.',
+        chapterCount: 15,
+        tags: ['CEO', 'Romance'],
+        isVip: true,
+        provider: 'DramaBoxV2',
+      },
+    },
+  ];
+
+  const mockMovieRows = [
+    {
+      slug: 'verified-cinema-hit-2025',
+      title: 'Verified Cinema Hit (2025)',
+      synopsis: 'Verified movie with full detail metadata.',
+      cover: 'https://img.kano-drama.live/verified-movie.jpg',
+      cover_hz: '',
+      poster: 'https://img.kano-drama.live/verified-movie.jpg',
+      movie_type: 'movie',
+      genres: ['Action'],
+      detail_verified: true,
+      popularity_score: 7000,
+      director: 'Jane Doe',
+      actors: ['Actor One'],
+      providers_json: [{ name: 'Server 1', url: 'https://embed.example/1' }],
+      updated_at: new Date('2026-12-01T08:00:00Z'),
+    },
+    {
+      slug: 'ls-777123-lookseries-hit',
+      title: 'LookSeries Hit',
+      synopsis: 'Verified LookSeries show.',
+      cover: 'https://img.kano-drama.live/ls-hit.jpg',
+      cover_hz: '',
+      poster: 'https://img.kano-drama.live/ls-hit.jpg',
+      movie_type: 'series',
+      genres: ['Drama'],
+      detail_verified: false,
+      popularity_score: 3000,
+      director: '',
+      actors: [],
+      providers_json: [],
+      updated_at: new Date('2026-12-01T07:00:00Z'),
+    },
+    {
+      slug: 'unverified-broken-lk21-feed-2024',
+      title: 'Unverified Broken LK21 Feed',
+      synopsis: '',
+      cover: 'https://img.kano-drama.live/broken-lk21.jpg',
+      cover_hz: '',
+      poster: 'https://img.kano-drama.live/broken-lk21.jpg',
+      movie_type: 'movie',
+      genres: ['Action'],
+      detail_verified: false,
+      popularity_score: 5000,
+      director: '',
+      actors: [],
+      providers_json: [],
+      updated_at: new Date('2026-12-01T06:00:00Z'),
+    },
+  ];
+
+  const mockPool: any = {
+    query: async (sql: string, params?: unknown[]) => {
+      if (/CREATE TABLE|CREATE INDEX|ALTER TABLE|SELECT 1/i.test(sql)) {
+        return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      }
+      if (sql.includes('FROM drama_catalog')) {
+        if (sql.includes('WHERE (LOWER(slug) = ANY($1::text[]) OR drama_id = $2)')) {
+          const candidates = Array.isArray(params?.[0])
+            ? (params[0] as string[]).map((s) => String(s).toLowerCase())
+            : [];
+          const dramaId = String(params?.[1] || '');
+          const found = mockCatalogRows.filter(
+            (r) => candidates.includes(r.slug.toLowerCase()) || r.drama_id === dramaId
+          );
+          return { rows: found, rowCount: found.length };
+        }
+        if (sql.includes('COUNT(*) OVER()::text AS total_count')) {
+          const hasProviderOrGenreFilter =
+            sql.includes('LOWER(provider) = LOWER') ||
+            sql.includes('unNest(genres)') ||
+            sql.includes('unnest(genres)') ||
+            sql.includes('ILIKE');
+          // Simulate zero results for obscure provider / obscure keyword so server fallbacks are exercised
+          const paramValues = (params || []).map((v) => String(v).toLowerCase());
+          if (
+            hasProviderOrGenreFilter &&
+            paramValues.some((v) => v.includes('dynastyshorts') || v.includes('age gap'))
+          ) {
+            return { rows: [], rowCount: 0 };
+          }
+          const rows = mockCatalogRows.map((r) => ({
+            ...r,
+            total_count: String(mockCatalogRows.length),
+          }));
+          return { rows, rowCount: rows.length };
+        }
+        return { rows: mockCatalogRows, rowCount: mockCatalogRows.length };
+      }
+      if (sql.includes('FROM movies')) {
+        const filtered = mockMovieRows.filter((m) => {
+          if (sql.includes('detail_verified = TRUE')) {
+            return (
+              m.detail_verified ||
+              m.slug.toLowerCase().startsWith('ls-') ||
+              Boolean(m.director) ||
+              m.actors.length > 0 ||
+              m.providers_json.length > 0
+            );
+          }
+          return true;
+        });
+        return { rows: filtered, rowCount: filtered.length };
+      }
+      if (sql.includes('FROM home_cache') || sql.includes('FROM api_response_cache')) {
+        return { rows: [], rowCount: 0 };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+
+  _setDbPoolForTest(mockPool);
+  t.after(() => {
+    _setDbPoolForTest(null);
+  });
+
+  await withTestServer(
+    (url) => {
+      // Simulate upstream Velolo returning English title "Reach For The Sun" for book vel-9981
+      if (url.includes('velolo') && url.includes('vel-9981')) {
+        return new Response(
+          JSON.stringify({
+            id: 'vel-9981',
+            title: 'Reach For The Sun',
+            synopsis: 'Reach For The Sun official upstream synopsis.',
+            cover: 'https://img.kano-drama.live/vel-9981.jpg',
+            chapters: [
+              { id: 'ep1', number: 1, title: 'Episode 1' },
+              { id: 'ep2', number: 2, title: 'Episode 2' },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+    async (base) => {
+      await clearHomeCatalogCache({ includeApiFeedCache: false });
+
+      // 13a. robots.txt allows public SEO/catalog APIs needed for Googlebot rendering while keeping private endpoints blocked
+      const robotsRes = await fetch(`${base}/robots.txt`);
+      assert.equal(robotsRes.status, 200);
+      const robotsTxt = await robotsRes.text();
+      for (const allowedApi of [
+        'Allow: /api/home',
+        'Allow: /api/trending',
+        'Allow: /api/seo/landing',
+        'Allow: /api/catalog/filter',
+        'Allow: /api/drama/resolve',
+        'Allow: /api/lk21/detail',
+        'Allow: /api/lookseries/detail',
+      ]) {
+        assert.ok(robotsTxt.includes(allowedApi), `robots.txt missing ${allowedApi}`);
+      }
+      for (const disallowedPath of [
+        'Disallow: /api/mola',
+        'Disallow: /api/stream',
+        'Disallow: /api/proxy',
+        'Disallow: /api/',
+      ]) {
+        assert.ok(robotsTxt.includes(disallowedPath), `robots.txt missing ${disallowedPath}`);
+      }
+
+      // 13b. Collection routes (/trending, /latest, /vip, /explore, /movies, /providers) render real SSR links + ItemList JSON-LD for Googlebot Smartphone
+      const googlebotMobileHeaders = {
+        'User-Agent':
+          'Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+      };
+      for (const sectionPath of [
+        '/trending',
+        '/latest',
+        '/vip',
+        '/explore',
+        '/movies',
+        '/providers',
+      ]) {
+        const res = await fetch(`${base}${sectionPath}`, {
+          headers: googlebotMobileHeaders,
+          redirect: 'manual',
+        });
+        assert.equal(res.status, 200, `${sectionPath} must return 200 OK`);
+        const html = await res.text();
+        assert.doesNotMatch(html, /No dramas matched your keyword/i);
+        assert.ok(
+          html.includes(`href="https://kano-drama.live${sectionPath}"`),
+          `${sectionPath} must include self-referencing canonical`
+        );
+        assert.match(html, /<h1[^>]*>[^<]+<\/h1>/i);
+        assert.ok(html.includes('"@type":"ItemList"'), `${sectionPath} must emit ItemList JSON-LD`);
+        assert.match(
+          html,
+          /<ul>[\s\S]*<li><a href="https:\/\/kano-drama\.live\/(?:provider\/|movie\/detail\/|[a-z0-9]+\/detail\/)/i,
+          `${sectionPath} must render real SSR catalog links inside root`
+        );
+      }
+
+      // 13c. Sitemap slug lock prevents 301->404 loop when upstream live title differs in language from clean DB slug
+      for (const path of [
+        '/velolo/detail/meraih-mentari',
+        '/velolo/watch/meraih-mentari?ep=2',
+      ]) {
+        const res = await fetch(`${base}${path}`, {
+          headers: googlebotMobileHeaders,
+          redirect: 'manual',
+        });
+        assert.equal(
+          res.status,
+          200,
+          `${path} must stay 200 OK on authoritative sitemap slug without redirecting away`
+        );
+        const html = await res.text();
+        assert.ok(
+          html.includes(`href="https://kano-drama.live${path}"`),
+          `${path} canonical must match sitemap URL`
+        );
+      }
+
+      // 13d. Sparse topic & zero-catalog provider routes fall back to populated catalog instead of 0-item Soft 404
+      for (const sparsePath of ['/tag/age-gap-love', '/provider/dynastyshorts']) {
+        const res = await fetch(`${base}${sparsePath}`, {
+          headers: googlebotMobileHeaders,
+        });
+        assert.equal(res.status, 200);
+        const html = await res.text();
+        assert.doesNotMatch(html, /No dramas matched your keyword/i);
+        assert.match(
+          html,
+          /<li><a href="https:\/\/kano-drama\.live\/[a-z0-9]+\/detail\//i,
+          `${sparsePath} must render populated catalog links even on sparse filter fallback`
+        );
+      }
+
+      // 13e. Unverified LK21 list feed movies must NOT enter /sitemaps/v2/episodes/1.xml
+      const ep1Res = await fetch(`${base}/sitemaps/v2/episodes/1.xml`, {
+        headers: googlebotMobileHeaders,
+      });
+      assert.equal(ep1Res.status, 200);
+      const ep1Xml = await ep1Res.text();
+      assert.ok(ep1Xml.includes('https://kano-drama.live/movie/detail/verified-cinema-hit-2025'));
+      assert.ok(ep1Xml.includes('https://kano-drama.live/movie/detail/ls-777123-lookseries-hit'));
+      assert.equal(
+        ep1Xml.includes('unverified-broken-lk21-feed-2024'),
+        false,
+        'Unverified LK21 list entry with detail_verified=FALSE must not appear in episode sitemap'
+      );
+    }
+  );
+});
+

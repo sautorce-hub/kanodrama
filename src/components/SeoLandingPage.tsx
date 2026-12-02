@@ -92,18 +92,56 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
         if (rows.length < 8) {
           void searchAllProviders(landing.searchFallbackQuery, 1, 'All')
             .then((res) => {
-              if (!cancelled) setLiveFallbackItems(res.items);
+              if (!cancelled && res.items.length > 0) {
+                setLiveFallbackItems(res.items);
+                return;
+              }
+              return fetch(`/api/catalog/filter?limit=24&sort=${encodeURIComponent(sortBy)}`)
+                .then((cr) => (cr.ok ? cr.json() : null))
+                .then((cdata: { ok?: boolean; items?: DramaItem[] } | null) => {
+                  if (!cancelled && Array.isArray(cdata?.items) && cdata.items.length > 0) {
+                    setLiveFallbackItems(cdata.items);
+                  }
+                });
             })
-            .catch(() => {});
+            .catch(() => {
+              void fetch(`/api/catalog/filter?limit=24&sort=${encodeURIComponent(sortBy)}`)
+                .then((cr) => (cr.ok ? cr.json() : null))
+                .then((cdata: { ok?: boolean; items?: DramaItem[] } | null) => {
+                  if (!cancelled && Array.isArray(cdata?.items) && cdata.items.length > 0) {
+                    setLiveFallbackItems(cdata.items);
+                  }
+                })
+                .catch(() => {});
+            });
         }
       })
       .catch(() => {
         if (cancelled) return;
         void searchAllProviders(landing.searchFallbackQuery, 1, 'All')
           .then((res) => {
-            if (!cancelled) setLiveFallbackItems(res.items);
+            if (!cancelled && res.items.length > 0) {
+              setLiveFallbackItems(res.items);
+              return;
+            }
+            return fetch(`/api/catalog/filter?limit=24&sort=${encodeURIComponent(sortBy)}`)
+              .then((cr) => (cr.ok ? cr.json() : null))
+              .then((cdata: { ok?: boolean; items?: DramaItem[] } | null) => {
+                if (!cancelled && Array.isArray(cdata?.items) && cdata.items.length > 0) {
+                  setLiveFallbackItems(cdata.items);
+                }
+              });
           })
-          .catch(() => {});
+          .catch(() => {
+            void fetch(`/api/catalog/filter?limit=24&sort=${encodeURIComponent(sortBy)}`)
+              .then((cr) => (cr.ok ? cr.json() : null))
+              .then((cdata: { ok?: boolean; items?: DramaItem[] } | null) => {
+                if (!cancelled && Array.isArray(cdata?.items) && cdata.items.length > 0) {
+                  setLiveFallbackItems(cdata.items);
+                }
+              })
+              .catch(() => {});
+          });
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -116,17 +154,25 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
 
   const combinedItems = useMemo(() => {
     const queryLower = (landing.filter.genre || landing.searchFallbackQuery).toLowerCase();
-    const localMatches = localPool.filter((d) => {
-      if (statusFilter !== 'all' && d.status && d.status !== statusFilter) {
-        return false;
-      }
+    const queryTokens = landing.searchFallbackQuery
+      .toLowerCase()
+      .split(/\s+/)
+      .map((tok) => tok.trim())
+      .filter((tok) => tok.length >= 4);
+    const statusPool = localPool.filter(
+      (d) => statusFilter === 'all' || !d.status || d.status === statusFilter
+    );
+    const localMatches = statusPool.filter((d) => {
       const hay = `${d.title} ${d.description} ${d.tags.join(' ')}`.toLowerCase();
-      return hay.includes(queryLower);
+      return (
+        hay.includes(queryLower) ||
+        queryTokens.some((tok) => hay.includes(tok))
+      );
     });
 
     const merged: DramaItem[] = [];
     const seen = new Set<string>();
-    for (const list of [dbItems, liveFallbackItems, localMatches]) {
+    const pushList = (list: DramaItem[]) => {
       for (const item of list) {
         if (!item?.bookId) continue;
         const key = `${item.provider}:${item.bookId}`;
@@ -135,6 +181,12 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
           merged.push(item);
         }
       }
+    };
+    pushList(dbItems);
+    pushList(liveFallbackItems);
+    pushList(localMatches);
+    if (merged.length === 0 && statusFilter === 'all') {
+      pushList(localPool.slice(0, 24));
     }
     return merged;
   }, [dbItems, liveFallbackItems, localPool, landing, statusFilter]);
@@ -309,8 +361,12 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
         ) : combinedItems.length === 0 ? (
           <div className="my-10 p-10 rounded-2xl bg-[var(--cd-surface)] border border-white/10 text-center max-w-lg mx-auto space-y-3">
             <Film className="w-8 h-8 cd-accent-text mx-auto opacity-75" />
-            <h2 className="text-lg font-bold text-white">{t.search.noResults}</h2>
-            <p className="text-sm text-[#A1A1AA]">{t.search.tryAnother}</p>
+            <h2 className="text-lg font-bold text-white">
+              {statusFilter !== 'all'
+                ? t.exploreFilters.noFilterMatches
+                : t.ui.unableToLoadCatalog}
+            </h2>
+            <p className="text-sm text-[#A1A1AA]">{landing.intro}</p>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
               {(statusFilter !== 'all' || sortBy !== 'popular') && (
                 <button

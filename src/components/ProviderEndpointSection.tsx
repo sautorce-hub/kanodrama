@@ -448,8 +448,10 @@ export const ProviderEndpointSection: React.FC<ProviderEndpointSectionProps> = (
         <div className="py-12 px-6 rounded-2xl bg-[var(--cd-surface)] border border-white/10 text-center space-y-3">
           <Layers className="w-8 h-8 cd-accent-text mx-auto opacity-70" />
           <div className="space-y-1">
-            <p className="text-sm font-semibold text-white">{t.search.noResults}</p>
-            <p className="text-xs text-[#A1A1AA]">{t.search.tryAnother}</p>
+            <p className="text-sm font-semibold text-white">
+              {adapter?.label ?? provider} · {activeEndpoint.label}
+            </p>
+            <p className="text-xs text-[#A1A1AA]">{t.ui.unableToLoadCatalog}</p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
             <button

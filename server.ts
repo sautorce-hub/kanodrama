@@ -197,6 +197,7 @@ interface SsrDrama {
   bookId: string;
   title: string;
   slug?: string;
+  authoritativeSlug?: boolean;
   cover: string;
   description: string;
   chapterCount: number;
@@ -1097,6 +1098,13 @@ function cleanText(val: unknown, fallback = ''): string {
     return fallback;
   }
   return trimmed;
+}
+
+function trimDescriptionAtWordBoundary(val: unknown, maxLen = 160): string {
+  const cleaned = cleanText(val).replace(/\s+/g, ' ').trim();
+  if (!cleaned || cleaned.length <= maxLen) return cleaned;
+  const sliced = cleaned.slice(0, maxLen).replace(/\s+\S*$/, '').trim();
+  return `${sliced || cleaned.slice(0, maxLen).trim()}...`;
 }
 
 function pipeWebStreamToExpress(
@@ -2470,12 +2478,19 @@ function injectDramaSeoIntoHtml(
 ): string {
   const brandOrigin = DEFAULT_SITE_ORIGIN;
   const safeEp = Math.max(1, Math.floor(Number(episodeNumber) || 1));
-  const slug = resolveCanonicalDramaSlug({
-    title: drama.title,
-    slug: cleanText(drama.slug),
-    bookId: drama.bookId || bookId,
-    provider: drama.provider,
-  });
+  const rawDramaSlug = cleanText(drama.slug).toLowerCase();
+  const slug =
+    drama.authoritativeSlug &&
+    rawDramaSlug &&
+    isValidSitemapSlug(rawDramaSlug) &&
+    !hasStrictLegacyProviderIdSuffix(rawDramaSlug)
+      ? rawDramaSlug
+      : resolveCanonicalDramaSlug({
+          title: drama.title,
+          slug: cleanText(drama.slug),
+          bookId: drama.bookId || bookId,
+          provider: drama.provider,
+        });
   const encodedSlug = encodeURIComponent(slug);
   const provSlug = getProviderRouteSlug(drama.provider);
   const canonicalPath = `/${provSlug}/detail/${encodedSlug}`;
@@ -3651,6 +3666,15 @@ interface HomeSsrFeaturedData {
   movies: SsrRelatedLink[];
 }
 
+interface SsrSectionCatalogItem {
+  title: string;
+  url: string;
+  cover?: string;
+  description?: string;
+  providerLabel?: string;
+  episodeCount?: number;
+}
+
 function buildSsrHomeRootHtml(
   ssrLang: LanguageCode,
   description: string,
@@ -3886,7 +3910,8 @@ function injectPageMetadataIntoHtml(
     | 'rewards',
   pathname: string,
   ssrLang: LanguageCode,
-  homeFeatured?: HomeSsrFeaturedData
+  homeFeatured?: HomeSsrFeaturedData,
+  sectionItems?: SsrSectionCatalogItem[]
 ): string {
   const brandOrigin = DEFAULT_SITE_ORIGIN;
   const ogImage = `${brandOrigin}${DEFAULT_OG_IMAGE_PATH}`;
@@ -4093,6 +4118,23 @@ function injectPageMetadataIntoHtml(
         ]
       : [];
 
+  const collectionItemListGraph =
+    isCollectionPage && Array.isArray(sectionItems) && sectionItems.length > 0
+      ? [
+          {
+            '@type': 'ItemList',
+            name: meta.title,
+            numberOfItems: sectionItems.length,
+            itemListElement: sectionItems.slice(0, 24).map((item, idx) => ({
+              '@type': 'ListItem',
+              position: idx + 1,
+              name: item.title,
+              url: item.url,
+            })),
+          },
+        ]
+      : [];
+
   const jsonLd =
     page === 'home'
       ? {
@@ -4156,6 +4198,7 @@ function injectPageMetadataIntoHtml(
                 },
               ],
             },
+            ...collectionItemListGraph,
             ...rewardsFaqGraph,
           ],
         };
@@ -4256,10 +4299,35 @@ ${buildHreflangLinksHtml(meta.canonicalUrl)}
     return injectRootSsrMarkup(withHead, ssrRewardsHtml);
   }
   if (!isPrivatePage) {
+    const renderedSectionList =
+      Array.isArray(sectionItems) && sectionItems.length > 0
+        ? `<section aria-label="${escapeHtmlAttr(sectionLabelMap[page] || 'Catalog')}">
+      <h2>${escapeHtmlAttr(sectionLabelMap[page] || 'Catalog')} (${sectionItems.length})</h2>
+      <ul>${sectionItems
+        .slice(0, 36)
+        .map((item) => {
+          const imgHtml = item.cover
+            ? `<img src="${escapeHtmlAttr(toAbsoluteImageUrl(item.cover, brandOrigin))}" alt="${escapeHtmlAttr(item.title)}" width="180" height="270" loading="lazy" /> `
+            : '';
+          const metaParts = [
+            item.providerLabel ? escapeHtmlAttr(item.providerLabel) : '',
+            item.episodeCount && item.episodeCount > 0 ? `${item.episodeCount} Episodes` : '',
+          ].filter(Boolean);
+          const metaHtml = metaParts.length > 0 ? ` <span>(${metaParts.join(' · ')})</span>` : '';
+          const descHtml = item.description
+            ? `<p>${escapeHtmlAttr(trimDescriptionAtWordBoundary(item.description, 160))}</p>`
+            : '';
+          return `<li><a href="${escapeHtmlAttr(item.url)}">${imgHtml}${escapeHtmlAttr(item.title)}</a>${metaHtml}${descHtml}</li>`;
+        })
+        .join('')}</ul>
+    </section>`
+        : '';
+
     const ssrSectionRootHtml = `<main class="max-w-5xl mx-auto px-4 py-8 text-[#FAFAFA]">
       <nav aria-label="Breadcrumb"><a href="${brandOrigin}/">${escapeHtmlAttr(sectionLabelMap.home)}</a> / <span>${escapeHtmlAttr(sectionLabelMap[page] || 'Browse')}</span></nav>
       <h1>${escapeHtmlAttr(meta.title)}</h1>
       <p>${escapeHtmlAttr(meta.description)}</p>
+      ${renderedSectionList}
       <nav aria-label="Navigation"><a href="${brandOrigin}/">${escapeHtmlAttr(sectionLabelMap.home)}</a> · <a href="${brandOrigin}/explore">${escapeHtmlAttr(sectionLabelMap.explore)}</a> · <a href="${brandOrigin}/movies">${escapeHtmlAttr(sectionLabelMap.movies)}</a> · <a href="${brandOrigin}/providers">${escapeHtmlAttr(sectionLabelMap.providers)}</a> · <a href="${brandOrigin}/trending">${escapeHtmlAttr(sectionLabelMap.trending)}</a> · <a href="${brandOrigin}/rewards">${escapeHtmlAttr(sectionLabelMap.rewards)}</a></nav>
     </main>`;
     return injectRootSsrMarkup(withHead, ssrSectionRootHtml);
@@ -8367,11 +8435,30 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         });
       }
 
-      if (result.total === 0) {
+      if (result.items.length === 0) {
+        const keywordTokens = landing.searchFallbackQuery
+          .split(/\s+/)
+          .map((w) => w.trim())
+          .filter((w) => w.length >= 4);
+        for (const tok of keywordTokens) {
+          const tokRes = await filterCatalogFromDb({
+            status: overrideStatus,
+            sort: overrideSort,
+            q: tok,
+            limit,
+            offset: 0,
+          });
+          if (tokRes.items.length > 0) {
+            result = tokRes;
+            break;
+          }
+        }
+      }
+
+      if (result.total === 0 || result.items.length === 0) {
         await seedCatalogFromExistingCacheIfEmpty();
         result = await filterCatalogFromDb({
-          genre: landing.filter.genre,
-          status: overrideStatus,
+          status: 'all',
           sort: overrideSort,
           limit,
           offset: 0,
@@ -9560,6 +9647,21 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
           'Allow: /api/og',
           'Allow: /api/og?*',
           'Allow: /api/home',
+          'Allow: /api/trending',
+          'Allow: /api/seo/landing',
+          'Allow: /api/catalog/filter',
+          'Allow: /api/drama/resolve',
+          'Allow: /api/platforms',
+          'Allow: /api/lk21/home',
+          'Allow: /api/lk21/menu',
+          'Allow: /api/lk21/latest',
+          'Allow: /api/lk21/list',
+          'Allow: /api/lk21/detail',
+          'Allow: /api/lk21/episodes',
+          'Allow: /api/lookseries/home',
+          'Allow: /api/lookseries/list',
+          'Allow: /api/lookseries/detail',
+          'Allow: /api/lookseries/episodes',
           'Disallow: /api/media',
           'Disallow: /api/stream',
           'Disallow: /api/proxy',
@@ -10064,12 +10166,21 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
             const live = await raceLiveFetchWithBudget(dbResolved.dramaId, dbProv);
             episodes = live.episodes;
             const cached = dbResolved.drama;
+            const hasCleanDbSlug =
+              Boolean(dbResolved.slug) &&
+              isValidSitemapSlug(dbResolved.slug) &&
+              !hasStrictLegacyProviderIdSuffix(dbResolved.slug);
             resolvedDrama = live.drama
-              ? { ...live.drama, slug: dbResolved.slug }
+              ? {
+                  ...live.drama,
+                  slug: dbResolved.slug,
+                  authoritativeSlug: hasCleanDbSlug,
+                }
               : {
                   bookId: dbResolved.dramaId,
                   title: cleanText(cached.title ?? cached.bookName ?? cached.name),
                   slug: dbResolved.slug,
+                  authoritativeSlug: hasCleanDbSlug,
                   cover: cleanText(cached.cover),
                   description: cleanText(cached.description),
                   chapterCount: Number(cached.chapterCount) || 1,
@@ -10128,12 +10239,21 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
           }
 
           if (isValidSsrDrama(resolvedDrama, episodes)) {
-            const finalSlug = resolveCanonicalDramaSlug({
-              title: resolvedDrama.title,
-              slug: cleanText(resolvedDrama.slug),
-              bookId: resolvedDrama.bookId,
-              provider: resolvedDrama.provider,
-            });
+            const cleanDbAuthoritativeSlug =
+              resolvedDrama.authoritativeSlug &&
+              cleanText(resolvedDrama.slug) &&
+              isValidSitemapSlug(cleanText(resolvedDrama.slug)) &&
+              !hasStrictLegacyProviderIdSuffix(cleanText(resolvedDrama.slug))
+                ? cleanText(resolvedDrama.slug).toLowerCase()
+                : '';
+            const finalSlug =
+              cleanDbAuthoritativeSlug ||
+              resolveCanonicalDramaSlug({
+                title: resolvedDrama.title,
+                slug: cleanText(resolvedDrama.slug),
+                bookId: resolvedDrama.bookId,
+                provider: resolvedDrama.provider,
+              });
             resolvedDrama = { ...resolvedDrama, slug: finalSlug };
             const canonicalProvSlug = getProviderRouteSlug(resolvedDrama.provider);
             if (
@@ -10611,6 +10731,42 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
               offset: 0,
             });
           }
+          if (filtered.items.length === 0 && (landing.filter.genre || landing.filter.q)) {
+            filtered = await filterCatalogFromDb({
+              genre: landing.filter.genre,
+              status: landing.filter.status,
+              sort: landing.filter.sort,
+              limit: 12,
+              offset: 0,
+            });
+          }
+          if (filtered.items.length === 0) {
+            const tokens = landing.searchFallbackQuery
+              .split(/\s+/)
+              .map((w) => w.trim())
+              .filter((w) => w.length >= 4);
+            for (const tok of tokens) {
+              const tokRes = await filterCatalogFromDb({
+                status: landing.filter.status,
+                sort: landing.filter.sort,
+                q: tok,
+                limit: 12,
+                offset: 0,
+              });
+              if (tokRes.items.length > 0) {
+                filtered = tokRes;
+                break;
+              }
+            }
+          }
+          if (filtered.items.length === 0) {
+            filtered = await filterCatalogFromDb({
+              status: 'all',
+              sort: landing.filter.sort || 'popular',
+              limit: 12,
+              offset: 0,
+            });
+          }
           if (baseKind === 'tag' && filtered.items.length > 1) {
             filtered = { ...filtered, items: [...filtered.items].reverse() };
           }
@@ -10646,11 +10802,17 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
             res.redirect(301, buildCanonicalRedirectUrl(req, `/provider/${canonicalSlug}`));
             return;
           }
-          const filtered = await filterCatalogFromDb({
+          let filtered = await filterCatalogFromDb({
             provider: matchedProv,
             limit: 12,
             offset: 0,
           }).catch(() => ({ items: [] as Array<Record<string, unknown>>, total: 0 }));
+          if (filtered.items.length === 0) {
+            filtered = await filterCatalogFromDb({
+              limit: 12,
+              offset: 0,
+            }).catch(() => ({ items: [] as Array<Record<string, unknown>>, total: 0 }));
+          }
           html = injectProviderSeoIntoHtml(
             html,
             origin,
@@ -10674,13 +10836,236 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         if (sectionPage === 'dashboard') {
           isPrivateResponse = true;
         }
+        let initialHomeSsr: Awaited<ReturnType<typeof peekCachedHomeDataForSsr>> = null;
+        let initialTrendingSsr: Array<Record<string, unknown>> = [];
+        let sectionItems: SsrSectionCatalogItem[] = [];
+
+        if (!isPrivateResponse && sectionPage !== 'rewards') {
+          const toSectionDramaItem = (raw: {
+            title?: unknown;
+            bookName?: unknown;
+            name?: unknown;
+            slug?: unknown;
+            bookId?: unknown;
+            id?: unknown;
+            provider?: unknown;
+            cover?: unknown;
+            description?: unknown;
+            chapterCount?: unknown;
+            episodes?: unknown;
+          }): SsrSectionCatalogItem | null => {
+            const title = cleanText(raw.title ?? raw.bookName ?? raw.name);
+            if (!title) return null;
+            const prov = cleanText(raw.provider, 'DramaBoxV2');
+            const slug = resolveCanonicalDramaSlug({
+              title,
+              slug: cleanText(raw.slug),
+              bookId: cleanText(raw.bookId ?? raw.id),
+              provider: prov,
+            });
+            if (!isValidSitemapSlug(slug)) return null;
+            const provSlug = getProviderRouteSlug(prov);
+            return {
+              title,
+              url: `${DEFAULT_SITE_ORIGIN}/${provSlug}/detail/${encodeURIComponent(slug)}`,
+              cover: cleanText(raw.cover) || undefined,
+              description: cleanText(raw.description) || undefined,
+              providerLabel: formatProviderDisplayName(prov),
+              episodeCount: Math.max(
+                1,
+                Number(raw.chapterCount) || Number(raw.episodes) || 1
+              ),
+            };
+          };
+
+          if (sectionPage === 'providers') {
+            sectionItems = Object.entries(PROVIDER_SLUG_MAP)
+              .filter(([name]) => name !== 'LK21' && name !== 'LookSeries')
+              .map(([name, slug]) => ({
+                title: formatProviderDisplayName(name),
+                url: `${DEFAULT_SITE_ORIGIN}/provider/${slug}`,
+                description: `Watch ${formatProviderDisplayName(name)} short dramas free in HD with subtitles on KanoDrama.`,
+              }));
+            initialHomeSsr = await Promise.race([
+              peekCachedHomeDataForSsr(ssrLang, 'All').catch(() => null),
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), 350)),
+            ]);
+          } else if (sectionPage === 'movies') {
+            const [peekHome, dbMovies] = await Promise.race([
+              Promise.all([
+                peekCachedHomeDataForSsr(ssrLang, 'All').catch(() => null),
+                listMoviesForSitemapFromDb(24).catch(() => []),
+              ]),
+              new Promise<[null, []]>((resolve) =>
+                setTimeout(() => resolve([null, []]), 400)
+              ),
+            ]);
+            initialHomeSsr = peekHome;
+            sectionItems = dbMovies
+              .filter(
+                (m) =>
+                  cleanText(m.title) &&
+                  isValidSitemapSlug(m.slug) &&
+                  !isMovieMarkedUnavailable(m.slug)
+              )
+              .slice(0, 24)
+              .map((m) => ({
+                title: cleanText(m.title),
+                url: `${DEFAULT_SITE_ORIGIN}/movie/detail/${encodeURIComponent(m.slug)}`,
+                cover: cleanText(m.cover) || undefined,
+                description: cleanText(m.description) || undefined,
+                providerLabel: /^ls-/i.test(m.slug) ? 'LookSeries' : 'LK21',
+              }));
+          } else {
+            const [peekHome, trendingRes, catalogFallback] = await Promise.race([
+              Promise.all([
+                peekCachedHomeDataForSsr(ssrLang, 'All').catch(() => null),
+                sectionPage === 'trending'
+                  ? getMostWatchedVideosFromDb(24, 0, 'All').catch(() => ({
+                      items: [],
+                      total: 0,
+                    }))
+                  : Promise.resolve({ items: [], total: 0 }),
+                filterCatalogFromDb({
+                  sort: sectionPage === 'latest' ? 'newest' : 'popular',
+                  limit: 24,
+                  offset: 0,
+                }).catch(() => ({ items: [] as Array<Record<string, unknown>>, total: 0 })),
+              ]),
+              new Promise<
+                [
+                  null,
+                  { items: Array<never>; total: number },
+                  { items: Array<Record<string, unknown>>; total: number },
+                ]
+              >((resolve) =>
+                setTimeout(
+                  () =>
+                    resolve([
+                      null,
+                      { items: [], total: 0 },
+                      { items: [], total: 0 },
+                    ]),
+                  400
+                )
+              ),
+            ]);
+            initialHomeSsr = peekHome;
+
+            if (sectionPage === 'trending' && trendingRes.items.length > 0) {
+              initialTrendingSsr = trendingRes.items
+                .map((row, idx) => {
+                  const raw = row.item || {};
+                  const title = cleanText(raw.title);
+                  const cover = cleanText(raw.cover);
+                  if (!title && !cover) return null;
+                  const chapterCount = Math.max(
+                    1,
+                    Number(raw.chapterCount) || Number(raw.episodes) || 1
+                  );
+                  return {
+                    ...raw,
+                    id: row.dramaId,
+                    bookId: row.dramaId,
+                    title: title || row.dramaId,
+                    slug: resolveCanonicalDramaSlug({
+                      title: title || row.dramaId,
+                      slug: cleanText(raw.slug),
+                      bookId: row.dramaId,
+                      provider: row.provider,
+                    }),
+                    cover,
+                    description: cleanText(raw.description),
+                    chapterCount,
+                    tags: Array.isArray(raw.tags) ? raw.tags : [],
+                    isVip: Boolean(raw.isVip),
+                    provider: row.provider,
+                    mediaType: row.mediaType,
+                    rank: idx + 1,
+                    dailyViews: row.dailyViews,
+                    totalViews: row.totalViews,
+                    trendBadge: row.dailyViews > 0 && idx < 4 ? 'HOT' : 'TRENDING',
+                  };
+                })
+                .filter((x): x is NonNullable<typeof x> => x !== null);
+            }
+
+            const dedupUrls = new Set<string>();
+            const pushCandidate = (raw: Record<string, unknown>) => {
+              const converted = toSectionDramaItem(raw);
+              if (!converted || dedupUrls.has(converted.url)) return;
+              dedupUrls.add(converted.url);
+              sectionItems.push(converted);
+            };
+
+            if (sectionPage === 'trending') {
+              for (const t of initialTrendingSsr) pushCandidate(t);
+              for (const t of peekHome?.trendingTop ?? []) {
+                pushCandidate(t as unknown as Record<string, unknown>);
+              }
+            } else if (sectionPage === 'latest') {
+              for (const t of peekHome?.hotReleases ?? []) {
+                pushCandidate(t as unknown as Record<string, unknown>);
+              }
+            } else if (sectionPage === 'vip') {
+              for (const t of [
+                ...(peekHome?.catalogGrid ?? []),
+                ...(peekHome?.trendingTop ?? []),
+              ]) {
+                if ((t as unknown as { isVip?: boolean }).isVip) {
+                  pushCandidate(t as unknown as Record<string, unknown>);
+                }
+              }
+            }
+            for (const c of catalogFallback.items) pushCandidate(c);
+            for (const t of [
+              ...(peekHome?.catalogGrid ?? []),
+              ...(peekHome?.trendingTop ?? []),
+              ...(peekHome?.hotReleases ?? []),
+              ...(peekHome?.heroSpotlights ?? []),
+            ]) {
+              pushCandidate(t as unknown as Record<string, unknown>);
+            }
+
+            if (sectionItems.length === 0) {
+              const sitemapDramas = await getCachedDramasForSitemap(18).catch(() => ({
+                dramas: [],
+              }));
+              for (const d of sitemapDramas.dramas) {
+                pushCandidate(d as unknown as Record<string, unknown>);
+              }
+            }
+          }
+        }
+
         html = injectPageMetadataIntoHtml(
           html,
           origin,
           sectionPage,
           cleanPath,
-          ssrLang
+          ssrLang,
+          undefined,
+          sectionItems
         );
+
+        if (!isPrivateResponse && (!initialHomeSsr || initialHomeSsr.stale)) {
+          const token = getMolaToken();
+          if (token) {
+            triggerAsyncHomeRevalidate(token, ssrLang, 'All');
+          }
+        }
+        if (initialHomeSsr) {
+          const homeBootstrapScript = `<script>window.__INITIAL_HOME__=${JSON.stringify(
+            initialHomeSsr
+          ).replace(/<\/script>/gi, '<\\/script>')};</script>`;
+          html = html.replace('</head>', `${homeBootstrapScript}\n  </head>`);
+        }
+        if (sectionPage === 'trending' && initialTrendingSsr.length > 0) {
+          const trendingBootstrapScript = `<script>window.__INITIAL_TRENDING__=${JSON.stringify(
+            initialTrendingSsr
+          ).replace(/<\/script>/gi, '<\\/script>')};</script>`;
+          html = html.replace('</head>', `${trendingBootstrapScript}\n  </head>`);
+        }
       } else if (cleanPath === '/' || cleanPath === '') {
         let homeFeatured: HomeSsrFeaturedData | undefined;
         let initialHomeSsr: Awaited<ReturnType<typeof peekCachedHomeDataForSsr>> = null;

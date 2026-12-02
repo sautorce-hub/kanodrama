@@ -220,6 +220,7 @@ interface InitialNotFoundPayload {
 declare global {
   interface Window {
     __INITIAL_HOME__?: HomeCatalogResponse;
+    __INITIAL_TRENDING__?: DramaItem[];
     __INITIAL_DRAMA__?: InitialSsrPayload;
     __INITIAL_MOVIE__?: InitialMovieSsrPayload;
     __INITIAL_NOT_FOUND__?: InitialNotFoundPayload;
@@ -963,6 +964,25 @@ function readInitialHomeBootstrap(
   return null;
 }
 
+function readInitialTrendingBootstrap(
+  provider: ProviderId = 'All'
+): DramaItem[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const ssrTrending = window.__INITIAL_TRENDING__;
+    if (!Array.isArray(ssrTrending) || ssrTrending.length === 0) return [];
+    const normProv =
+      provider && provider !== 'All' ? provider.trim().toLowerCase() : null;
+    return ssrTrending.filter((item) => {
+      if (!item || !item.bookId || !item.title) return false;
+      if (!normProv) return true;
+      return (item.provider || 'DramaBoxV2').trim().toLowerCase() === normProv;
+    });
+  } catch {
+    return [];
+  }
+}
+
 function interleaveManyFeeds(...lists: DramaItem[][]): DramaItem[] {
   const merged: DramaItem[] = [];
   const seen = new Set<string>();
@@ -1164,7 +1184,9 @@ export default function App() {
     }
   });
   const [homeError, setHomeError] = useState<string | null>(null);
-  const [serverTrendingItems, setServerTrendingItems] = useState<DramaItem[]>([]);
+  const [serverTrendingItems, setServerTrendingItems] = useState<DramaItem[]>(
+    () => readInitialTrendingBootstrap(selectedProvider)
+  );
   const exploreHydratedKeyRef = useRef<string | null>(null);
 
   const loadServerTrending = useCallback(
@@ -1182,11 +1204,11 @@ export default function App() {
           ok?: boolean;
           items?: DramaItem[];
         };
-        if (data.ok && Array.isArray(data.items)) {
+        if (data.ok && Array.isArray(data.items) && data.items.length > 0) {
           setServerTrendingItems(data.items);
         }
       } catch {
-        // Keep existing trending items on transient error
+        // Keep existing trending/SSR items on transient error
       }
     },
     [selectedProvider]
@@ -2904,6 +2926,16 @@ export default function App() {
         pushCandidate(item);
       }
     }
+    // Fallback to cached real catalog entries when trending stats or upstream feeds are empty
+    if (mergedMap.size < 12) {
+      for (const item of homeCatalog?.hotReleases ?? []) pushCandidate(item);
+      for (const item of homeCatalog?.catalogGrid ?? []) pushCandidate(item);
+      for (const item of homeCatalog?.heroSpotlights ?? []) pushCandidate(item);
+      for (const item of dbForYouFeed.items) pushCandidate(item);
+      for (const item of nsForYouFeed.items) pushCandidate(item);
+      for (const item of arForYouFeed.items) pushCandidate(item);
+      for (const item of mlForYouFeed.items) pushCandidate(item);
+    }
 
     const enriched = Array.from(mergedMap.values()).map(({ item, order }) => {
       const live = getDramaLiveStats(item.bookId, item.provider);
@@ -2947,10 +2979,17 @@ export default function App() {
     selectedProvider,
     serverTrendingItems,
     homeCatalog?.trendingTop,
+    homeCatalog?.hotReleases,
+    homeCatalog?.catalogGrid,
+    homeCatalog?.heroSpotlights,
     dbRankingFeed.items,
     nsTrendingFeed.items,
     arAsianFeed.items,
     mlRankFeed.items,
+    dbForYouFeed.items,
+    nsForYouFeed.items,
+    arForYouFeed.items,
+    mlForYouFeed.items,
     extraFeeds,
     liveBadgeMap,
     getDramaLiveStats,
@@ -3304,19 +3343,41 @@ export default function App() {
 
     switch (activeTab) {
       case 'ranking': {
+        const ssrFallbackPool = readInitialTrendingBootstrap(selectedProvider);
+        const homeFallbackPool = homeCatalog
+          ? [
+              ...homeCatalog.trendingTop,
+              ...homeCatalog.hotReleases,
+              ...homeCatalog.catalogGrid,
+              ...homeCatalog.heroSpotlights,
+            ].filter(
+              (d) =>
+                selectedProvider === 'All' ||
+                (d.provider || 'DramaBoxV2').trim().toLowerCase() ===
+                  selectedProvider.trim().toLowerCase()
+            )
+          : [];
+
         if (selectedExtra) {
           const b = extraFeeds[selectedExtra];
           const feed = b.rank.items.length > 0 ? b.rank : b.main;
           const adapter = ALL_PROVIDER_ADAPTERS[selectedExtra];
+          const extraItems =
+            trendingOnKanoItems.length > 0
+              ? trendingOnKanoItems
+              : feed.items.length > 0
+                ? feed.items
+                : ssrFallbackPool.length > 0
+                  ? ssrFallbackPool
+                  : homeFallbackPool;
           return {
             title: `${adapter.label} · ${t.sections.trendingNow}`,
-            items:
-              trendingOnKanoItems.length > 0 ? trendingOnKanoItems : feed.items,
+            items: extraItems,
             loading:
-              trendingOnKanoItems.length === 0 &&
-              (b.rank.loading || b.main.loading),
+              extraItems.length === 0 &&
+              (homeLoading || b.rank.loading || b.main.loading),
             loadingMore: feed.loadingMore,
-            error: trendingOnKanoItems.length > 0 ? null : feed.error,
+            error: extraItems.length > 0 ? null : feed.error,
             hasMore: feed.hasMore,
             badgeStyle: 'none' as const,
             ranked: true,
@@ -3331,49 +3392,68 @@ export default function App() {
                 feed.page + 1,
                 true
               ),
-            onRetry: () => ensureExtraProviderFullLoaded(selectedExtra, true),
+            onRetry: () => {
+              void loadServerTrending(selectedExtra);
+              void loadHomeFromCache(language, selectedExtra, true);
+              void ensureExtraProviderFullLoaded(selectedExtra, true);
+            },
           };
         }
 
+        const primaryRankingItems =
+          trendingOnKanoItems.length > 0
+            ? trendingOnKanoItems
+            : selectedProvider === 'NetShort'
+              ? nsTrendingFeed.items
+              : selectedProvider === 'AnyReel'
+                ? arAsianFeed.items
+                : selectedProvider === 'MeloLoV2'
+                  ? mlRankFeed.items
+                  : selectedProvider === 'DramaBoxV2'
+                    ? dbRankingFeed.items
+                    : interleaveManyFeeds(
+                        dbRankingFeed.items,
+                        nsTrendingFeed.items,
+                        arAsianFeed.items,
+                        mlRankFeed.items,
+                        ...EXTRA_PROVIDER_NAMES.map((n) =>
+                          extraFeeds[n].rank.items.length > 0
+                            ? extraFeeds[n].rank.items
+                            : extraFeeds[n].main.items
+                        )
+                      );
+        const resolvedRankingItems =
+          primaryRankingItems.length > 0
+            ? primaryRankingItems
+            : ssrFallbackPool.length > 0
+              ? ssrFallbackPool
+              : homeFallbackPool;
+
+        const isRankingLoading =
+          resolvedRankingItems.length === 0 &&
+          (homeLoading ||
+            dbRankingFeed.loading ||
+            nsTrendingFeed.loading ||
+            arAsianFeed.loading ||
+            mlRankFeed.loading);
+
         return {
           title: t.sections.trendingNow,
-          items:
-            trendingOnKanoItems.length > 0
-              ? trendingOnKanoItems
-              : selectedProvider === 'NetShort'
-                ? nsTrendingFeed.items
-                : selectedProvider === 'AnyReel'
-                  ? arAsianFeed.items
-                  : selectedProvider === 'MeloLoV2'
-                    ? mlRankFeed.items
-                    : selectedProvider === 'DramaBoxV2'
-                      ? dbRankingFeed.items
-                      : interleaveManyFeeds(
-                          dbRankingFeed.items,
-                          nsTrendingFeed.items,
-                          arAsianFeed.items,
-                          mlRankFeed.items,
-                          ...EXTRA_PROVIDER_NAMES.map((n) =>
-                            extraFeeds[n].rank.items.length > 0
-                              ? extraFeeds[n].rank.items
-                              : extraFeeds[n].main.items
-                          )
-                        ),
-          loading:
-            dbRankingFeed.loading &&
-            nsTrendingFeed.loading &&
-            arAsianFeed.loading &&
-            mlRankFeed.loading,
+          items: resolvedRankingItems,
+          loading: isRankingLoading,
           loadingMore:
             dbRankingFeed.loadingMore ||
             nsTrendingFeed.loadingMore ||
             arAsianFeed.loadingMore ||
             mlRankFeed.loadingMore,
           error:
-            dbRankingFeed.error &&
-            nsTrendingFeed.error &&
-            arAsianFeed.error &&
-            mlRankFeed.error,
+            resolvedRankingItems.length > 0
+              ? null
+              : (dbRankingFeed.error &&
+                  nsTrendingFeed.error &&
+                  arAsianFeed.error &&
+                  mlRankFeed.error) ||
+                homeError,
           hasMore:
             (selectedProvider === 'All' || selectedProvider === 'DramaBoxV2'
               ? dbRankingFeed.hasMore
@@ -3423,20 +3503,41 @@ export default function App() {
               );
             }
           },
-          onRetry: () => fetchAllFeeds(),
+          onRetry: () => {
+            void loadServerTrending(selectedProvider);
+            void loadHomeFromCache(language, selectedProvider, true);
+            void fetchAllFeeds();
+          },
         };
       }
       case 'terbaru': {
+        const homeLatestFallback = homeCatalog
+          ? [
+              ...homeCatalog.hotReleases,
+              ...homeCatalog.catalogGrid,
+              ...homeCatalog.trendingTop,
+            ].filter(
+              (d) =>
+                selectedProvider === 'All' ||
+                (d.provider || 'DramaBoxV2').trim().toLowerCase() ===
+                  selectedProvider.trim().toLowerCase()
+            )
+          : [];
+
         if (selectedExtra) {
           const b = extraFeeds[selectedExtra];
           const feed = b.newest.items.length > 0 ? b.newest : b.main;
           const adapter = ALL_PROVIDER_ADAPTERS[selectedExtra];
+          const extraLatestItems =
+            feed.items.length > 0 ? feed.items : homeLatestFallback;
           return {
             title: `${adapter.label} · ${t.sections.newReleases}`,
-            items: feed.items,
-            loading: b.newest.loading || b.main.loading,
+            items: extraLatestItems,
+            loading:
+              extraLatestItems.length === 0 &&
+              (homeLoading || b.newest.loading || b.main.loading),
             loadingMore: feed.loadingMore,
-            error: feed.error,
+            error: extraLatestItems.length > 0 ? null : feed.error,
             hasMore: feed.hasMore,
             badgeStyle: 'NEW' as const,
             ranked: false,
@@ -3451,28 +3552,38 @@ export default function App() {
                 feed.page + 1,
                 true
               ),
-            onRetry: () => ensureExtraProviderFullLoaded(selectedExtra, true),
+            onRetry: () => {
+              void loadHomeFromCache(language, selectedExtra, true);
+              void ensureExtraProviderFullLoaded(selectedExtra, true);
+            },
           };
         }
 
+        const resolvedLatestItems =
+          newReleaseItems.length > 0 ? newReleaseItems : homeLatestFallback;
         return {
           title: t.sections.newReleases,
-          items: newReleaseItems,
+          items: resolvedLatestItems,
           loading:
-            dbNewFeed.loading &&
-            nsAllFeed.loading &&
-            arAsianFeed.loading &&
-            mlNewFeed.loading,
+            resolvedLatestItems.length === 0 &&
+            (homeLoading ||
+              dbNewFeed.loading ||
+              nsAllFeed.loading ||
+              arAsianFeed.loading ||
+              mlNewFeed.loading),
           loadingMore:
             dbNewFeed.loadingMore ||
             nsAllFeed.loadingMore ||
             arAsianFeed.loadingMore ||
             mlNewFeed.loadingMore,
           error:
-            dbNewFeed.error &&
-            nsAllFeed.error &&
-            arAsianFeed.error &&
-            mlNewFeed.error,
+            resolvedLatestItems.length > 0
+              ? null
+              : (dbNewFeed.error &&
+                  nsAllFeed.error &&
+                  arAsianFeed.error &&
+                  mlNewFeed.error) ||
+                homeError,
           hasMore:
             (selectedProvider === 'All' || selectedProvider === 'DramaBoxV2'
               ? dbNewFeed.hasMore
@@ -3522,20 +3633,47 @@ export default function App() {
               );
             }
           },
-          onRetry: () => fetchAllFeeds(),
+          onRetry: () => {
+            void loadHomeFromCache(language, selectedProvider, true);
+            void fetchAllFeeds();
+          },
         };
       }
       case 'vip': {
+        const homeVipFallback = homeCatalog
+          ? [
+              ...homeCatalog.catalogGrid,
+              ...homeCatalog.trendingTop,
+              ...homeCatalog.hotReleases,
+            ].filter((d) => {
+              if (
+                selectedProvider !== 'All' &&
+                (d.provider || 'DramaBoxV2').trim().toLowerCase() !==
+                  selectedProvider.trim().toLowerCase()
+              ) {
+                return false;
+              }
+              return true;
+            })
+          : [];
+        const vipMatchingPool = homeVipFallback.filter((d) => d.isVip);
+        const resolvedHomeVip =
+          vipMatchingPool.length > 0 ? vipMatchingPool : homeVipFallback;
+
         if (selectedExtra) {
           const b = extraFeeds[selectedExtra];
           const feed = b.vip.items.length > 0 ? b.vip : b.main;
           const adapter = ALL_PROVIDER_ADAPTERS[selectedExtra];
+          const extraVipItems =
+            feed.items.length > 0 ? feed.items : resolvedHomeVip;
           return {
             title: `${adapter.label} · ${t.sections.vipExclusives}`,
-            items: feed.items,
-            loading: b.vip.loading || b.main.loading,
+            items: extraVipItems,
+            loading:
+              extraVipItems.length === 0 &&
+              (homeLoading || b.vip.loading || b.main.loading),
             loadingMore: feed.loadingMore,
-            error: feed.error,
+            error: extraVipItems.length > 0 ? null : feed.error,
             hasMore: feed.hasMore,
             badgeStyle: 'VIP' as const,
             ranked: false,
@@ -3547,23 +3685,31 @@ export default function App() {
                 feed.page + 1,
                 true
               ),
-            onRetry: () => ensureExtraProviderFullLoaded(selectedExtra, true),
+            onRetry: () => {
+              void loadHomeFromCache(language, selectedExtra, true);
+              void ensureExtraProviderFullLoaded(selectedExtra, true);
+            },
           };
         }
 
-        return {
-          title: t.sections.vipExclusives,
-          items:
-            selectedProvider === 'NetShort'
-              ? nsTrendingFeed.items
-              : selectedProvider === 'AnyReel'
+        const primaryVipItems =
+          selectedProvider === 'NetShort'
+            ? nsTrendingFeed.items
+            : selectedProvider === 'AnyReel'
               ? arForYouFeed.items
               : selectedProvider === 'MeloLoV2'
-              ? mlRankFeed.items
-              : dbVipFeed.items,
-          loading: dbVipFeed.loading,
+                ? mlRankFeed.items
+                : dbVipFeed.items;
+        const resolvedVipItems =
+          primaryVipItems.length > 0 ? primaryVipItems : resolvedHomeVip;
+        return {
+          title: t.sections.vipExclusives,
+          items: resolvedVipItems,
+          loading:
+            resolvedVipItems.length === 0 && (homeLoading || dbVipFeed.loading),
           loadingMore: dbVipFeed.loadingMore,
-          error: dbVipFeed.error,
+          error:
+            resolvedVipItems.length > 0 ? null : dbVipFeed.error || homeError,
           hasMore: dbVipFeed.hasMore,
           badgeStyle: 'VIP' as const,
           ranked: false,
@@ -3574,8 +3720,15 @@ export default function App() {
               dbVipFeed.page + 1,
               true
             ),
-          onRetry: () =>
-            loadSingleFeed(dramaBoxV2Provider.fetchVip, setDbVipFeed, 1, false),
+          onRetry: () => {
+            void loadHomeFromCache(language, selectedProvider, true);
+            void loadSingleFeed(
+              dramaBoxV2Provider.fetchVip,
+              setDbVipFeed,
+              1,
+              false
+            );
+          },
         };
       }
       case 'anime': {
@@ -3858,7 +4011,12 @@ export default function App() {
     watchlistCategory,
     user,
     selectedProvider,
+    language,
     t,
+    trendingOnKanoItems,
+    homeCatalog,
+    homeLoading,
+    homeError,
     dbRankingFeed,
     nsTrendingFeed,
     arAsianFeed,
@@ -3878,6 +4036,8 @@ export default function App() {
     filteredWatchlistItems,
     loadSingleFeed,
     loadExtraFeedSlot,
+    loadHomeFromCache,
+    loadServerTrending,
     ensureExtraProviderFullLoaded,
     fetchAllFeeds,
   ]);
@@ -4796,16 +4956,16 @@ export default function App() {
                             ? t.moviesPage.watchlistTitle
                             : t.sections.dramaWatchlistTitle
                         } ${t.ui.emptyWatchlistSuffix}`
-                      : t.search.noResults}
+                      : activeGridInfo.title}
                   </h2>
                   <p className="text-sm text-[#A1A1AA] mt-2 leading-relaxed">
                     {activeTab === 'mylist'
                       ? watchlistCategory === 'movie'
                         ? t.moviesPage.watchlistEmpty
                         : t.sections.dramaWatchlistEmpty
-                      : t.search.tryAnother}
+                      : t.ui.unableToLoadCatalog}
                   </p>
-                  {activeTab === 'mylist' && (
+                  {activeTab === 'mylist' ? (
                     <button
                       type="button"
                       onClick={() =>
@@ -4827,6 +4987,29 @@ export default function App() {
                         </>
                       )}
                     </button>
+                  ) : (
+                    <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={activeGridInfo.onRetry}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-full cd-accent-bg text-xs font-semibold text-white"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>{t.player.retry}</span>
+                      </button>
+                      <a
+                        href={`${DEFAULT_SITE_ORIGIN}/explore`}
+                        onClick={(e) => {
+                          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                          e.preventDefault();
+                          handleNavigateTab('explore');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-full bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white transition-colors"
+                      >
+                        <Compass className="w-3.5 h-3.5" />
+                        <span>{t.nav.explore}</span>
+                      </a>
+                    </div>
                   )}
                 </div>
               ) : (

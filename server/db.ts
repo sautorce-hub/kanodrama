@@ -3264,11 +3264,12 @@ export async function resolveDramaBySlugFromDb(
     drama_id: string;
     provider: string;
     slug: string;
+    title?: string;
     drama_json: Record<string, unknown>;
   }) => {
     const json = r.drama_json || {};
     const title = String(
-      json.title ?? json.bookName ?? json.name ?? json.dramaName ?? ''
+      r.title ?? json.title ?? json.bookName ?? json.name ?? json.dramaName ?? ''
     ).trim();
     const canonicalSlug = resolveCanonicalDramaSlug({
       title,
@@ -3291,10 +3292,11 @@ export async function resolveDramaBySlugFromDb(
     drama_id: string;
     provider: string;
     slug: string;
+    title?: string;
     drama_json: Record<string, unknown>;
   }>(
     cleanProvider
-      ? `SELECT drama_id, provider, slug, drama_json
+      ? `SELECT drama_id, provider, slug, title, drama_json
          FROM drama_catalog
          WHERE (LOWER(slug) = ANY($1::text[]) OR drama_id = $2)
            AND UPPER(provider) NOT IN ('LK21', 'LOOKSERIES')
@@ -3304,7 +3306,7 @@ export async function resolveDramaBySlugFromDb(
            CASE WHEN LOWER(provider) = LOWER($4) THEN 0 ELSE 1 END,
            popularity_score DESC
          LIMIT 1`
-      : `SELECT drama_id, provider, slug, drama_json
+      : `SELECT drama_id, provider, slug, title, drama_json
          FROM drama_catalog
          WHERE (LOWER(slug) = ANY($1::text[]) OR drama_id = $2)
            AND UPPER(provider) NOT IN ('LK21', 'LOOKSERIES')
@@ -3960,6 +3962,7 @@ export async function markMovieAvailabilityInDb(
          WHERE cache_key = $1 OR cache_key = $2`,
         [`lk21:detail:${clean}`, `lookseries:detail:${clean}`]
       );
+      bumpSitemapCatalogVersion();
     }
   } catch {
     // Non-fatal DB update
@@ -4403,7 +4406,7 @@ export async function listMoviesForSitemapFromDb(limit = 2000): Promise<
        )
        AND (
          detail_verified = TRUE
-         OR popularity_score >= 2500
+         OR LOWER(slug) LIKE 'ls-%'
          OR COALESCE(TRIM(director), '') <> ''
          OR COALESCE(array_length(actors, 1), 0) > 0
          OR providers_json <> '[]'::jsonb
