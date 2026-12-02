@@ -3,7 +3,6 @@ import type { Express, Request, Response } from 'express';
 import {
   getSitemapCatalogVersion,
   isMovieMarkedUnavailable,
-  listMovieEpisodesAndSourcesForSitemapFromDb,
   listMoviesForSitemapFromDb,
 } from './db.ts';
 import {
@@ -26,16 +25,18 @@ import {
   resolveCanonicalDramaSlug,
 } from '../src/utils/seo.ts';
 
-export const SITEMAP_V2_STATIC_PATH = '/sitemaps/v2/static.xml';
-export const SITEMAP_V2_EPISODES_PREFIX = '/sitemaps/v2/episodes/';
-export const SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE = 10_000;
+export const SITEMAP_STATIC_PATH = '/sitemaps/static.xml';
+export const SITEMAP_DRAMAS_PREFIX = '/sitemaps/dramas-';
+export const SITEMAP_DRAMAS_MAX_URLS_PER_FILE = 10_000;
+export const SITEMAP_MAX_CHILD_SITEMAPS = 5;
+export const SITEMAP_MAX_DRAMA_FILES = SITEMAP_MAX_CHILD_SITEMAPS - 1; // 1 static.xml + up to 4 dramas-N.xml = 2..5 child sitemaps
+export const SITEMAP_GOOGLE_PROTOCOL_MAX_URLS = 50_000;
 export const SITEMAP_LEGACY_MAX_URLS_PER_FILE = 1200;
-export const SITEMAP_MAX_EPISODES_PER_TITLE = 500;
-const SITEMAP_CACHE_SCHEMA_VERSION = 2;
+
+const SITEMAP_CACHE_SCHEMA_VERSION = 3;
 const SITEMAP_MAX_XML_BYTES = 45 * 1024 * 1024; // Safety margin below Google's 50 MB uncompressed cap
-const SITEMAP_MAX_CACHED_PART_XMLS = 64;
+const SITEMAP_MAX_CACHED_PART_XMLS = 16;
 const SITEMAP_DB_FETCH_LIMIT = 500_000;
-const SITEMAP_MOVIE_SOURCES_LIMIT = 1_000_000;
 
 const SITEMAP_CACHE_TTL_MS = 10 * 60 * 1000;
 const SITEMAP_COLD_CACHE_TTL_MS = 30 * 1000;
@@ -79,31 +80,6 @@ export interface SitemapUrlEntry {
   video?: SitemapVideoMeta;
 }
 
-interface DynamicEpisodeOverride {
-  title?: string;
-  description?: string;
-  lastmod?: string;
-  playerLoc?: string;
-  contentLoc?: string;
-}
-
-interface DynamicTitleGroup {
-  kind: 'drama' | 'movie';
-  title: string;
-  description: string;
-  detailLoc: string;
-  watchBaseLoc: string;
-  episodeNumbers: number[];
-  contiguousMaxEpisode?: number;
-  episodeOverrides?: Map<number, DynamicEpisodeOverride>;
-  lastmod: string;
-  priorityDetail: string;
-  priorityEpisode: string;
-  image?: SitemapImageMeta;
-  hasRealVideoMeta: boolean;
-  totalUrls: number;
-}
-
 interface SitemapCacheRecord {
   expiresAt: number;
   staleUntil: number;
@@ -113,13 +89,12 @@ interface SitemapCacheRecord {
   builtAtIso: string;
   degraded?: boolean;
   staticEntries: SitemapUrlEntry[];
-  dynamicGroups: DynamicTitleGroup[];
-  totalEpisodeUrls: number;
-  totalEpisodeParts: number;
+  detailEntries: SitemapUrlEntry[];
+  totalDramaParts: number;
   legacyEntries: SitemapUrlEntry[];
   indexXml?: string;
   staticXml?: string;
-  episodePartXmls: Map<number, string>;
+  dramaPartXmls: Map<number, string>;
   legacyPartXmls: Map<number, string>;
 }
 
@@ -139,6 +114,39 @@ const sitemapBuildInFlight = new Map<string, Promise<SitemapCacheRecord>>();
 export function clearSitemapServiceCache(): void {
   sitemapCache.clear();
   sitemapBuildInFlight.clear();
+}
+
+export function computeDramaSitemapPagination(totalDetailUrls: number): {
+  batchSize: number;
+  totalParts: number;
+} {
+  if (totalDetailUrls <= 0) {
+    return {
+      batchSize: SITEMAP_DRAMAS_MAX_URLS_PER_FILE,
+      totalParts: 0,
+    };
+  }
+  if (totalDetailUrls <= SITEMAP_DRAMAS_MAX_URLS_PER_FILE) {
+    return {
+      batchSize: SITEMAP_DRAMAS_MAX_URLS_PER_FILE,
+      totalParts: 1,
+    };
+  }
+  const ceilingForMaxFiles = SITEMAP_DRAMAS_MAX_URLS_PER_FILE * SITEMAP_MAX_DRAMA_FILES;
+  if (totalDetailUrls <= ceilingForMaxFiles) {
+    return {
+      batchSize: SITEMAP_DRAMAS_MAX_URLS_PER_FILE,
+      totalParts: Math.ceil(totalDetailUrls / SITEMAP_DRAMAS_MAX_URLS_PER_FILE),
+    };
+  }
+  const scaledBatchSize = Math.min(
+    SITEMAP_GOOGLE_PROTOCOL_MAX_URLS,
+    Math.ceil(totalDetailUrls / SITEMAP_MAX_DRAMA_FILES)
+  );
+  return {
+    batchSize: scaledBatchSize,
+    totalParts: Math.ceil(totalDetailUrls / scaledBatchSize),
+  };
 }
 
 function isPrivateOrLocalHost(hostname: string): boolean {
@@ -223,31 +231,31 @@ export function sanitizeSitemapLoc(
   const trimmed = String(rawLoc || '').trim();
   if (!trimmed.startsWith(`${siteOrigin}/`)) return null;
   if (LEGACY_SITEMAP_BLOCK_RE.test(trimmed)) return null;
-  if (/[\s#\\<>]/.test(trimmed)) return null;
+  if (/[\s#?\\<>]/.test(trimmed)) return null;
   const afterOrigin = trimmed.slice(siteOrigin.length);
   if (afterOrigin.includes('//') || afterOrigin.includes('%25')) return null;
 
-  // Validate query string: only ?ep=<int >= 2> is permitted on watch routes
-  const qIndex = afterOrigin.indexOf('?');
-  const pathOnly = qIndex >= 0 ? afterOrigin.slice(0, qIndex) : afterOrigin;
-  const queryPart = qIndex >= 0 ? afterOrigin.slice(qIndex + 1) : '';
-  if (qIndex >= 0) {
-    if (!/^\/[^/]+\/watch\/[^/]+$/i.test(pathOnly)) return null;
-    const epMatch = queryPart.match(/^ep=(\d+)$/);
-    if (!epMatch || Number(epMatch[1]) < 2) return null;
+  // Never include watch/player, private account routes, or internal routes in sitemaps
+  if (
+    /^\/(?:watch(?:\/|$)|account(?:\/|$)|dashboard(?:\/|$)|watchlist(?:\/|$)|_serverFn(?:\/|$)|api(?:\/|$)|embed(?:\/|$)|featured(?:\/|$)|anime(?:\/|$))/i.test(
+      afterOrigin
+    ) ||
+    /^\/[^/]+\/watch(?:\/|$)/i.test(afterOrigin)
+  ) {
+    return null;
   }
 
   if (
-    /\/(?:detail|watch|provider|genre|tag|category)\/(?:null|undefined|unknown|none|404|error|series|watch-drama|hd-movie)(?:\/|$)/i.test(
-      pathOnly
+    /\/(?:detail|provider|genre|tag|category)\/(?:null|undefined|unknown|none|404|error|series|watch-drama|hd-movie)(?:\/|$)/i.test(
+      afterOrigin
     )
   ) {
     return null;
   }
 
-  const dramaDetailOrWatchMatch = pathOnly.match(/^\/([^/]+)\/(?:detail|watch)\/([^/]+)$/i);
-  if (dramaDetailOrWatchMatch && dramaDetailOrWatchMatch[1].toLowerCase() !== 'movie') {
-    const slugPart = dramaDetailOrWatchMatch[2];
+  const dramaDetailMatch = afterOrigin.match(/^\/([^/]+)\/detail\/([^/]+)$/i);
+  if (dramaDetailMatch && dramaDetailMatch[1].toLowerCase() !== 'movie') {
+    const slugPart = dramaDetailMatch[2];
     if (
       LEGACY_ID_SUFFIX_SLUG_RE.test(slugPart) ||
       hasStrictLegacyProviderIdSuffix(slugPart)
@@ -269,12 +277,10 @@ export function resolveGooglebotImageLoc(rawCover: string | undefined | null): s
     return null;
   }
 
-  // Never emit placeholder posters into <image:loc>
   if (candidate === '/og-image.jpg' || candidate.endsWith('/og-image.jpg')) {
     return null;
   }
 
-  // Reject bare /api/og without ?url=; unwrap /api/proxy?url=... or /api/og?url=... safely
   if (
     candidate.startsWith('/api/proxy') ||
     candidate.includes('/api/proxy?') ||
@@ -304,7 +310,6 @@ export function resolveGooglebotImageLoc(rawCover: string | undefined | null): s
     if (LEGACY_SITEMAP_BLOCK_RE.test(parsed.hostname)) return null;
     if (IMAGE_SECRET_OR_INTERNAL_URL_RE.test(parsed.toString())) return null;
     if (/[\s<>\\"]/.test(parsed.toString())) return null;
-    // Keep direct HTTPS poster URLs unproxied; only route insecure http:// posters via /api/og
     if (parsed.protocol === 'http:') {
       return `${DEFAULT_SITE_ORIGIN}/api/og?url=${encodeURIComponent(parsed.toString())}`;
     }
@@ -336,27 +341,6 @@ export function isRealVideoDescription(
     return false;
   }
   return true;
-}
-
-function buildEpisodeVideoTitleAndDescription(input: {
-  title: string;
-  episodeNumber: number;
-  synopsis: string;
-}): { videoTitle: string; videoDescription: string } {
-  const cleanTitle = String(input.title || '').replace(/\s+/g, ' ').trim();
-  const cleanSynopsis = String(input.synopsis || '').replace(/\s+/g, ' ').trim();
-  const epSuffix = `Episode ${input.episodeNumber}`;
-  const maxTitleBaseLen = Math.max(20, 100 - epSuffix.length - 1);
-  const trimmedTitleBase =
-    cleanTitle.length > maxTitleBaseLen
-      ? trimAtWordBoundary(cleanTitle, maxTitleBaseLen)
-      : cleanTitle;
-  const videoTitle = `${trimmedTitleBase} ${epSuffix}`.trim();
-  const videoDescription = trimAtWordBoundary(
-    `${epSuffix} - ${cleanTitle}. ${cleanSynopsis}`,
-    2048
-  );
-  return { videoTitle, videoDescription };
 }
 
 const DIRECT_VIDEO_PATH_RE = /\.(?:mp4|webm|m4v|mov|m3u8)$/i;
@@ -510,17 +494,17 @@ function buildCoreStaticSitemapEntries(
     entries.push({ loc: safeLoc, changefreq, priority, lastmod });
   };
 
-  // Real, canonical, indexable primary routes (excludes /account, /dashboard, /watchlist, non-existent /featured or /anime)
+  // Primary public navigation & homepage routes (all return HTTP 200)
   pushStatic(`${siteOrigin}/`, 'hourly', '1.0', todayIso);
-  pushStatic(`${siteOrigin}/movies`, 'hourly', '0.95', todayIso);
   pushStatic(`${siteOrigin}/explore`, 'hourly', '0.95', todayIso);
-  pushStatic(`${siteOrigin}/providers`, 'daily', '0.95', todayIso);
   pushStatic(`${siteOrigin}/trending`, 'hourly', '0.9', todayIso);
   pushStatic(`${siteOrigin}/latest`, 'hourly', '0.9', todayIso);
+  pushStatic(`${siteOrigin}/movies`, 'hourly', '0.95', todayIso);
+  pushStatic(`${siteOrigin}/providers`, 'daily', '0.95', todayIso);
   pushStatic(`${siteOrigin}/vip`, 'daily', '0.85', todayIso);
   pushStatic(`${siteOrigin}/rewards`, 'daily', '0.9', todayIso);
 
-  // Active canonical drama provider hubs (excluding LK21 & LookSeries which 301 to /movies)
+  // Active canonical drama provider hubs (excludes LK21 & LookSeries which redirect to /movies)
   for (const provName of Object.keys(PROVIDER_SLUG_MAP)) {
     if (provName === 'LK21' || provName === 'LookSeries') continue;
     const provSlug = getProviderRouteSlug(provName);
@@ -528,13 +512,13 @@ function buildCoreStaticSitemapEntries(
     pushStatic(`${siteOrigin}/provider/${provSlug}`, 'daily', '0.85', todayIso);
   }
 
-  // Curated genre landing pages
+  // Curated genre landing pages (HTTP 200)
   for (const preset of CURATED_PROGRAMMATIC_PAGES) {
     if (deps && !deps.isValidSitemapSlug(preset.slug)) continue;
     pushStatic(`${siteOrigin}/genre/${preset.slug}`, 'daily', '0.85', todayIso);
   }
 
-  // Curated topic/tag pages
+  // Active topic/tag landing pages (HTTP 200)
   const coreTagSlugs = [
     'ceo',
     'romance',
@@ -563,133 +547,11 @@ function buildCoreStaticSitemapEntries(
   return entries;
 }
 
-function getGroupLastmod(group: DynamicTitleGroup, fallbackIso: string): string {
-  return group.lastmod || fallbackIso;
-}
-
-function sliceDynamicEpisodeEntries(
-  groups: DynamicTitleGroup[],
-  page: number,
-  maxPerFile: number
-): SitemapUrlEntry[] {
-  const startIdx = (page - 1) * maxPerFile;
-  const endIdx = startIdx + maxPerFile;
-  const result: SitemapUrlEntry[] = [];
-  let cursor = 0;
-
-  for (const g of groups) {
-    const groupEnd = cursor + g.totalUrls;
-    if (groupEnd <= startIdx) {
-      cursor = groupEnd;
-      continue;
-    }
-    if (cursor >= endIdx) {
-      break;
-    }
-
-    const localStart = Math.max(0, startIdx - cursor);
-    const localEnd = Math.min(g.totalUrls, endIdx - cursor);
-    const totalEpCount = Math.max(1, g.totalUrls);
-
-    for (let i = localStart; i < localEnd; i++) {
-      if (i === 0) {
-        const ep1Meta = g.episodeOverrides?.get(1);
-        const ep1Lastmod = ep1Meta?.lastmod || g.lastmod;
-        const ep1Synopsis =
-          ep1Meta?.description && isRealVideoDescription(ep1Meta.description, g.title)
-            ? ep1Meta.description
-            : g.description;
-        let detailVideo: SitemapVideoMeta | undefined;
-        if (g.hasRealVideoMeta && g.image?.loc) {
-          const { videoTitle, videoDescription } =
-            buildEpisodeVideoTitleAndDescription({
-              title: g.title,
-              episodeNumber: 1,
-              synopsis: ep1Synopsis,
-            });
-          detailVideo =
-            resolveCompliantVideoMeta({
-              rawContentUrl: ep1Meta?.contentLoc,
-              rawEmbedOrVideoUrl: ep1Meta?.playerLoc,
-              pageLoc: g.detailLoc,
-              thumbnailLoc: g.image.loc,
-              title: videoTitle,
-              description: videoDescription,
-              publicationDate: ep1Lastmod,
-            }) ?? undefined;
-        }
-        const ep1Caption = trimAtWordBoundary(ep1Synopsis, 2048) || g.image?.caption;
-        result.push({
-          loc: g.detailLoc,
-          changefreq: 'weekly',
-          priority: '0.6',
-          lastmod: ep1Lastmod,
-          image: g.image
-            ? {
-                loc: g.image.loc,
-                title: g.image.title,
-                ...(ep1Caption ? { caption: ep1Caption } : {}),
-              }
-            : undefined,
-          video: detailVideo,
-        });
-      } else {
-        const epNum = g.contiguousMaxEpisode ? i + 1 : g.episodeNumbers[i - 1];
-        if (!epNum || epNum < 2) continue;
-        const epMeta = g.episodeOverrides?.get(epNum);
-        const epLastmod = epMeta?.lastmod || g.lastmod;
-        const epWatchLoc = `${g.watchBaseLoc}?ep=${epNum}`;
-        const epSynopsis =
-          epMeta?.description && isRealVideoDescription(epMeta.description, g.title)
-            ? epMeta.description
-            : g.description;
-
-        let epVideo: SitemapVideoMeta | undefined;
-        if (g.hasRealVideoMeta && g.image?.loc) {
-          const { videoTitle, videoDescription } =
-            buildEpisodeVideoTitleAndDescription({
-              title: g.title,
-              episodeNumber: epNum,
-              synopsis: epSynopsis,
-            });
-          epVideo =
-            resolveCompliantVideoMeta({
-              rawContentUrl: epMeta?.contentLoc,
-              rawEmbedOrVideoUrl: epMeta?.playerLoc,
-              pageLoc: epWatchLoc,
-              thumbnailLoc: g.image.loc,
-              title: videoTitle,
-              description: videoDescription,
-              publicationDate: epLastmod,
-            }) ?? undefined;
-        }
-
-        const epCaption = trimAtWordBoundary(epSynopsis, 2048) || g.image?.caption;
-        result.push({
-          loc: epWatchLoc,
-          changefreq: 'weekly',
-          priority: '0.6',
-          lastmod: epLastmod,
-          image: g.image
-            ? {
-                loc: g.image.loc,
-                title: g.image.title,
-                ...(epCaption ? { caption: epCaption } : {}),
-              }
-            : undefined,
-          video: epVideo,
-        });
-      }
-    }
-
-    cursor = groupEnd;
-  }
-
-  return result;
-}
-
-function buildV2IndexXmlString(
-  record: Pick<SitemapCacheRecord, 'staticEntries' | 'dynamicGroups' | 'totalEpisodeParts' | 'builtAtIso'>,
+function buildCompactIndexXmlString(
+  record: Pick<
+    SitemapCacheRecord,
+    'staticEntries' | 'detailEntries' | 'totalDramaParts' | 'batchSize' | 'builtAtIso'
+  >,
   siteOrigin: string,
   escapeXml: (val: string) => string
 ): string {
@@ -700,27 +562,20 @@ function buildV2IndexXmlString(
   }
 
   const sitemapItems: string[] = [
-    `  <sitemap>\n    <loc>${escapeXml(`${siteOrigin}${SITEMAP_V2_STATIC_PATH}`)}</loc>\n    <lastmod>${escapeXml(staticLastmod.slice(0, 10))}</lastmod>\n  </sitemap>`,
+    `  <sitemap>\n    <loc>${escapeXml(`${siteOrigin}${SITEMAP_STATIC_PATH}`)}</loc>\n    <lastmod>${escapeXml(staticLastmod.slice(0, 10))}</lastmod>\n  </sitemap>`,
   ];
 
-  // Calculate per-part lastmod cleanly by walking group spans
-  const partLastmods = new Array<string>(record.totalEpisodeParts).fill('');
-  let cursor = 0;
-  for (const g of record.dynamicGroups) {
-    const startPart = Math.floor(cursor / SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE);
-    const endPart = Math.floor(
-      Math.max(cursor, cursor + g.totalUrls - 1) / SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE
-    );
-    const lm = getGroupLastmod(g, todayIso).slice(0, 10);
-    for (let p = startPart; p <= endPart && p < partLastmods.length; p++) {
-      if (lm > partLastmods[p]) partLastmods[p] = lm;
+  for (let part = 1; part <= record.totalDramaParts; part++) {
+    const start = (part - 1) * record.batchSize;
+    const end = Math.min(record.detailEntries.length, start + record.batchSize);
+    let partLastmod = todayIso.slice(0, 10);
+    for (let i = start; i < end; i++) {
+      const lm = record.detailEntries[i]?.lastmod?.slice(0, 10);
+      if (lm && lm > partLastmod) {
+        partLastmod = lm;
+      }
     }
-    cursor += g.totalUrls;
-  }
-
-  for (let part = 1; part <= record.totalEpisodeParts; part++) {
-    const partLastmod = (partLastmods[part - 1] || todayIso).slice(0, 10);
-    const partLoc = `${siteOrigin}${SITEMAP_V2_EPISODES_PREFIX}${part}.xml`;
+    const partLoc = `${siteOrigin}${SITEMAP_DRAMAS_PREFIX}${part}.xml`;
     sitemapItems.push(
       `  <sitemap>\n    <loc>${escapeXml(partLoc)}</loc>\n    <lastmod>${escapeXml(partLastmod)}</lastmod>\n  </sitemap>`
     );
@@ -743,18 +598,14 @@ function buildStaticUrlsetXmlString(
     .join('\n')}\n</urlset>`;
 }
 
-function buildEpisodeRichUrlsetXmlString(
+function buildDetailRichUrlsetXmlString(
   entries: SitemapUrlEntry[],
   escapeXml: (val: string) => string
 ): string {
   const hasImage = entries.some((e) => Boolean(e.image?.loc));
-  const hasVideo = entries.some((e) =>
-    Boolean(e.video && (e.video.playerLoc || e.video.contentLoc))
-  );
   const namespaces = [
     'xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"',
     ...(hasImage ? ['xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"'] : []),
-    ...(hasVideo ? ['xmlns:video="http://www.google.com/schemas/sitemap-video/1.1"'] : []),
   ].join(' ');
 
   const body = entries
@@ -779,31 +630,6 @@ function buildEpisodeRichUrlsetXmlString(
         lines.push(`    </image:image>`);
       }
 
-      if (entry.video && (entry.video.playerLoc || entry.video.contentLoc)) {
-        lines.push(`    <video:video>`);
-        lines.push(
-          `      <video:thumbnail_loc>${escapeXml(entry.video.thumbnailLoc)}</video:thumbnail_loc>`
-        );
-        lines.push(`      <video:title>${escapeXml(entry.video.title)}</video:title>`);
-        lines.push(
-          `      <video:description>${escapeXml(entry.video.description)}</video:description>`
-        );
-        if (entry.video.contentLoc) {
-          lines.push(
-            `      <video:content_loc>${escapeXml(entry.video.contentLoc)}</video:content_loc>`
-          );
-        }
-        if (entry.video.playerLoc) {
-          lines.push(
-            `      <video:player_loc allow_embed="yes">${escapeXml(entry.video.playerLoc)}</video:player_loc>`
-          );
-        }
-        lines.push(
-          `      <video:publication_date>${escapeXml(entry.video.publicationDate)}</video:publication_date>`
-        );
-        lines.push(`    </video:video>`);
-      }
-
       lines.push(`  </url>`);
       return lines.join('\n');
     })
@@ -811,9 +637,8 @@ function buildEpisodeRichUrlsetXmlString(
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset ${namespaces}>\n${body}\n</urlset>`;
   if (Buffer.byteLength(xml, 'utf8') > SITEMAP_MAX_XML_BYTES && entries.length > 1) {
-    // Safety trim if single chunk ever approaches 45MB
     const half = entries.slice(0, Math.floor(entries.length / 2));
-    return buildEpisodeRichUrlsetXmlString(half, escapeXml);
+    return buildDetailRichUrlsetXmlString(half, escapeXml);
   }
   return xml;
 }
@@ -860,7 +685,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
   const anyreelBase = `${molatvApiBase}/anyreel`;
   const meloloV2Base = `${molatvApiBase}/melolo`;
 
-  const filterSafeLegacyEntries = (entries: SitemapUrlEntry[]): SitemapUrlEntry[] =>
+  const filterSafeEntries = (entries: SitemapUrlEntry[]): SitemapUrlEntry[] =>
     entries.filter((entry) => {
       if (LEGACY_SITEMAP_BLOCK_RE.test(entry.loc)) return false;
       const movieMatch = entry.loc.match(/\/movie\/detail\/([^/?#]+)$/i);
@@ -888,8 +713,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
       !opts.forceRefresh &&
       cached &&
       cached.version === currentCatalogVersion &&
-      cached.schemaVersion === SITEMAP_CACHE_SCHEMA_VERSION &&
-      cached.batchSize === SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE
+      cached.schemaVersion === SITEMAP_CACHE_SCHEMA_VERSION
     ) {
       if (now < cached.expiresAt) {
         return cached;
@@ -904,19 +728,18 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
 
     const makeFallbackRecord = (): SitemapCacheRecord => {
       if (cached) {
-        const totalEpisodeParts =
-          cached.totalEpisodeUrls > 0
-            ? Math.ceil(cached.totalEpisodeUrls / SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE)
-            : 0;
+        const safeDetails = filterSafeEntries(cached.detailEntries);
+        const { batchSize, totalParts } = computeDramaSitemapPagination(safeDetails.length);
         return {
           ...cached,
           schemaVersion: SITEMAP_CACHE_SCHEMA_VERSION,
-          batchSize: SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE,
-          totalEpisodeParts,
-          legacyEntries: filterSafeLegacyEntries(cached.legacyEntries),
+          batchSize,
+          detailEntries: safeDetails,
+          totalDramaParts: totalParts,
+          legacyEntries: filterSafeEntries(cached.legacyEntries),
           indexXml: undefined,
           staticXml: undefined,
-          episodePartXmls: new Map(),
+          dramaPartXmls: new Map(),
           legacyPartXmls: new Map(),
         };
       }
@@ -927,21 +750,20 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         staleUntil: now + SITEMAP_STALE_TTL_MS,
         version: currentCatalogVersion,
         schemaVersion: SITEMAP_CACHE_SCHEMA_VERSION,
-        batchSize: SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE,
+        batchSize: SITEMAP_DRAMAS_MAX_URLS_PER_FILE,
         builtAtIso: todayIso,
         degraded: true,
         staticEntries,
-        dynamicGroups: [],
-        totalEpisodeUrls: 0,
-        totalEpisodeParts: 0,
+        detailEntries: [],
+        totalDramaParts: 0,
         legacyEntries: staticEntries,
-        episodePartXmls: new Map(),
+        dramaPartXmls: new Map(),
         legacyPartXmls: new Map(),
       };
     };
 
     const waitTimeoutMs =
-      cached && cached.dynamicGroups.length > 0
+      cached && cached.detailEntries.length > 0
         ? SITEMAP_REFRESH_WAIT_MS
         : SITEMAP_COLD_BUILD_TIMEOUT_MS;
 
@@ -962,8 +784,8 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
       );
       const todayIso = builtAtWibIso.slice(0, 10);
 
-      // 1) Parallel bounded fetch from catalog DB & homeCache
-      const [cachedSitemap, cachedMovies, movieEpAndSrc, cachedDetailEnrichment] =
+      // Parallel bounded fetch from catalog DB & homeCache
+      const [cachedSitemap, cachedMovies, cachedDetailEnrichment] =
         await Promise.all([
           withSitemapTimeout(
             getCachedDramasForSitemap(SITEMAP_DB_FETCH_LIMIT),
@@ -974,17 +796,6 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
             listMoviesForSitemapFromDb(SITEMAP_DB_FETCH_LIMIT),
             SITEMAP_DB_TIMEOUT_MS,
             []
-          ),
-          withSitemapTimeout<
-            Awaited<ReturnType<typeof listMovieEpisodesAndSourcesForSitemapFromDb>>
-          >(
-            listMovieEpisodesAndSourcesForSitemapFromDb(SITEMAP_MOVIE_SOURCES_LIMIT),
-            SITEMAP_DB_TIMEOUT_MS,
-            {
-              episodesBySlug: new Map(),
-              publicEmbedByKey: new Map(),
-              publicContentByKey: new Map(),
-            }
           ),
           withSitemapTimeout<SitemapCachedDetailEnrichment>(
             getCachedSitemapDetailEnrichment(),
@@ -1003,9 +814,8 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         deps
       );
 
-      const seenDynamicUrls = new Set<string>();
-      const seenWatchBases = new Set<string>();
-      const dynamicGroups: DynamicTitleGroup[] = [];
+      const seenDetailUrls = new Set<string>();
+      const detailEntries: SitemapUrlEntry[] = [];
       const legacyEntries: SitemapUrlEntry[] = [];
       const seenLegacy = new Set<string>();
 
@@ -1021,7 +831,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         }
       }
 
-      const addDramaGroup = (input: {
+      const addDramaDetail = (input: {
         title: string;
         slug?: string;
         bookId: string;
@@ -1039,10 +849,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           bookId: input.bookId,
           provider: input.provider,
         });
-        const epCount = Math.min(
-          SITEMAP_MAX_EPISODES_PER_TITLE,
-          Math.max(0, Math.floor(Number(input.chapterCount) || 0))
-        );
+        const epCount = Math.max(0, Math.floor(Number(input.chapterCount) || 0));
         const enrichedDramaMeta =
           cachedDetailEnrichment.dramaMetaByDrama.get(`${input.provider}:${input.bookId}`) ||
           cachedDetailEnrichment.dramaMetaByDrama.get(`${input.provider}:slug:${cleanSlug}`);
@@ -1068,30 +875,18 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           `${siteOrigin}/${provSlug}/detail/${encodedSlug}`,
           siteOrigin
         );
-        const watchBaseLoc = sanitizeSitemapLoc(
-          `${siteOrigin}/${provSlug}/watch/${encodedSlug}`,
-          siteOrigin
-        );
-        if (
-          !detailLoc ||
-          !watchBaseLoc ||
-          seenDynamicUrls.has(detailLoc) ||
-          seenWatchBases.has(watchBaseLoc)
-        ) {
+        if (!detailLoc || seenDetailUrls.has(detailLoc)) {
           return;
         }
-        seenDynamicUrls.add(detailLoc);
-        seenWatchBases.add(watchBaseLoc);
+        seenDetailUrls.add(detailLoc);
 
-        const lastmod = formatSitemapWibIso(
-          enrichedDramaMeta?.updatedAt || input.updatedAt,
-          builtAtWibIso
-        );
-        const legacyDateLastmod = formatSitemapLastmod(
-          enrichedDramaMeta?.updatedAt || input.updatedAt,
-          todayIso
-        );
-        const priorityDetail = '0.6';
+        const ep1UpdatedAt = cachedDetailEnrichment.episodesByDrama
+          .get(`${input.provider}:${input.bookId}`)
+          ?.get(1)?.updatedAt;
+        const effectiveUpdatedAt =
+          ep1UpdatedAt || enrichedDramaMeta?.updatedAt || input.updatedAt;
+        const lastmod = formatSitemapWibIso(effectiveUpdatedAt, builtAtWibIso);
+        const legacyDateLastmod = formatSitemapLastmod(effectiveUpdatedAt, todayIso);
         const googleImageLoc = resolveGooglebotImageLoc(effectiveRawCover);
         const rawInputDesc = cleanSeoDescription(cleanText(input.description));
         const rawEnrichedDesc = cleanSeoDescription(cleanText(enrichedDramaMeta?.description));
@@ -1100,45 +895,14 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           : isRealVideoDescription(rawEnrichedDesc, cleanTitle)
           ? rawEnrichedDesc
           : '';
-        const hasRealVideoMeta = Boolean(
-          googleImageLoc && isRealVideoDescription(fullDesc, cleanTitle)
-        );
         const captionDesc = trimAtWordBoundary(fullDesc, 2048);
+        const priority = input.priorityIndex < 150 ? '0.9' : '0.8';
 
-        const cachedEpsForTitle = cachedDetailEnrichment.episodesByDrama.get(
-          `${input.provider}:${input.bookId}`
-        );
-        let episodeOverrides: Map<number, DynamicEpisodeOverride> | undefined;
-        if (cachedEpsForTitle && cachedEpsForTitle.size > 0) {
-          for (const [epNum, epMeta] of cachedEpsForTitle.entries()) {
-            if (epNum < 1 || epNum > epCount) continue;
-            if (!epMeta.title && !epMeta.description && !epMeta.contentLoc && !epMeta.updatedAt) {
-              continue;
-            }
-            if (!episodeOverrides) episodeOverrides = new Map();
-            episodeOverrides.set(epNum, {
-              title: epMeta.title,
-              description: epMeta.description,
-              contentLoc: epMeta.contentLoc,
-              lastmod: epMeta.updatedAt
-                ? formatSitemapWibIso(epMeta.updatedAt, lastmod)
-                : undefined,
-            });
-          }
-        }
-
-        dynamicGroups.push({
-          kind: 'drama',
-          title: cleanTitle,
-          description: fullDesc,
-          detailLoc,
-          watchBaseLoc,
-          episodeNumbers: [],
-          contiguousMaxEpisode: epCount,
-          episodeOverrides,
+        detailEntries.push({
+          loc: detailLoc,
+          changefreq: 'daily',
+          priority,
           lastmod,
-          priorityDetail,
-          priorityEpisode: '0.6',
           image: googleImageLoc
             ? {
                 loc: googleImageLoc,
@@ -1146,8 +910,6 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
                 ...(captionDesc ? { caption: captionDesc } : {}),
               }
             : undefined,
-          hasRealVideoMeta,
-          totalUrls: epCount,
         });
 
         if (!seenLegacy.has(detailLoc)) {
@@ -1155,7 +917,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           legacyEntries.push({
             loc: detailLoc,
             changefreq: 'daily',
-            priority: input.priorityIndex < 150 ? '0.9' : '0.8',
+            priority,
             lastmod: legacyDateLastmod,
           });
         }
@@ -1163,7 +925,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
 
       let validDramaIndex = 0;
       for (const item of cachedSitemap.dramas) {
-        addDramaGroup({
+        addDramaDetail({
           title: item.title,
           slug: item.slug,
           bookId: item.bookId,
@@ -1177,12 +939,11 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         validDramaIndex++;
       }
 
-      const addMovieGroup = (input: {
+      const addMovieDetail = (input: {
         slug: string;
         title: string;
         cover: string;
         description?: string;
-        movieType: 'movie' | 'series';
         updatedAt?: number | string;
         priorityIndex: number;
       }) => {
@@ -1202,114 +963,24 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           `${siteOrigin}/movie/detail/${encodedSlug}`,
           siteOrigin
         );
-        const watchBaseLoc = sanitizeSitemapLoc(
-          `${siteOrigin}/movie/watch/${encodedSlug}`,
-          siteOrigin
-        );
-        if (
-          !detailLoc ||
-          !watchBaseLoc ||
-          seenDynamicUrls.has(detailLoc) ||
-          seenWatchBases.has(watchBaseLoc)
-        ) {
+        if (!detailLoc || seenDetailUrls.has(detailLoc)) {
           return;
         }
-        seenDynamicUrls.add(detailLoc);
-        seenWatchBases.add(watchBaseLoc);
+        seenDetailUrls.add(detailLoc);
 
         const lastmod = formatSitemapWibIso(input.updatedAt, builtAtWibIso);
         const legacyDateLastmod = formatSitemapLastmod(input.updatedAt, todayIso);
-        const priorityDetail = '0.6';
         const googleImageLoc = resolveGooglebotImageLoc(input.cover);
-        const fullDesc = cleanSeoDescription(cleanText(input.description));
-        const hasRealVideoMeta = Boolean(
-          googleImageLoc && isRealVideoDescription(fullDesc, cleanTitle)
-        );
+        const rawDesc = cleanSeoDescription(cleanText(input.description));
+        const fullDesc = isRealVideoDescription(rawDesc, cleanTitle) ? rawDesc : '';
         const captionDesc = trimAtWordBoundary(fullDesc, 2048);
+        const priority = input.priorityIndex < 50 ? '0.9' : '0.85';
 
-        const dbEps = movieEpAndSrc.episodesBySlug.get(cleanSlug) || [];
-        const isMultiEpisodeSeries = input.movieType === 'series' && dbEps.length > 1;
-        const episodeOverrides = new Map<number, DynamicEpisodeOverride>();
-
-        const isSafeExternalPlayerUrl = (rawCandidate?: string | null): boolean => {
-          const raw = String(rawCandidate || '').trim();
-          if (!raw || SECRET_OR_INTERNAL_URL_RE.test(raw) || LEGACY_SITEMAP_BLOCK_RE.test(raw)) {
-            return false;
-          }
-          try {
-            const parsed = new URL(raw);
-            if (parsed.protocol !== 'https:' || isPrivateOrLocalHost(parsed.hostname)) {
-              return false;
-            }
-            const expectedHost = new URL(siteOrigin).hostname.toLowerCase();
-            if (isOwnOrRestrictedVideoHost(parsed.hostname, expectedHost)) {
-              return false;
-            }
-            if (NON_VIDEO_ASSET_OR_META_PATH_RE.test(parsed.pathname) || /\/api\//i.test(parsed.pathname)) {
-              return false;
-            }
-            if (DIRECT_VIDEO_PATH_RE.test(parsed.pathname)) {
-              return false;
-            }
-            return true;
-          } catch {
-            return false;
-          }
-        };
-
-        const ep1DbMeta = dbEps.find((ep) => ep.episodeNumber === 1);
-        const ep1EmbedRaw = movieEpAndSrc.publicEmbedByKey.get(`${cleanSlug}:1`);
-        const ep1ContentRaw = movieEpAndSrc.publicContentByKey?.get(`${cleanSlug}:1`);
-        const ep1Lastmod = ep1DbMeta
-          ? formatSitemapWibIso(ep1DbMeta.updatedAt, lastmod)
-          : lastmod;
-        episodeOverrides.set(1, {
-          title: ep1DbMeta?.title || undefined,
-          lastmod: ep1Lastmod,
-          playerLoc: isSafeExternalPlayerUrl(ep1EmbedRaw) ? ep1EmbedRaw : undefined,
-          contentLoc: ep1ContentRaw,
-        });
-
-        const episodeNumbers: number[] = [];
-        if (isMultiEpisodeSeries) {
-          for (const ep of dbEps) {
-            if (ep.episodeNumber < 2 || ep.episodeNumber > SITEMAP_MAX_EPISODES_PER_TITLE) {
-              continue;
-            }
-            const epLoc = sanitizeSitemapLoc(
-              `${watchBaseLoc}?ep=${ep.episodeNumber}`,
-              siteOrigin
-            );
-            if (!epLoc || seenDynamicUrls.has(epLoc)) continue;
-            seenDynamicUrls.add(epLoc);
-            const epLastmod = formatSitemapWibIso(ep.updatedAt, lastmod);
-            const epEmbedRaw = movieEpAndSrc.publicEmbedByKey.get(
-              `${cleanSlug}:${ep.episodeNumber}`
-            );
-            const epContentRaw = movieEpAndSrc.publicContentByKey?.get(
-              `${cleanSlug}:${ep.episodeNumber}`
-            );
-            episodeNumbers.push(ep.episodeNumber);
-            episodeOverrides.set(ep.episodeNumber, {
-              title: ep.title || undefined,
-              lastmod: epLastmod,
-              playerLoc: isSafeExternalPlayerUrl(epEmbedRaw) ? epEmbedRaw : undefined,
-              contentLoc: epContentRaw,
-            });
-          }
-        }
-
-        dynamicGroups.push({
-          kind: 'movie',
-          title: cleanTitle,
-          description: fullDesc,
-          detailLoc,
-          watchBaseLoc,
-          episodeNumbers,
-          episodeOverrides,
+        detailEntries.push({
+          loc: detailLoc,
+          changefreq: 'daily',
+          priority,
           lastmod,
-          priorityDetail,
-          priorityEpisode: '0.6',
           image: googleImageLoc
             ? {
                 loc: googleImageLoc,
@@ -1317,8 +988,6 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
                 ...(captionDesc ? { caption: captionDesc } : {}),
               }
             : undefined,
-          hasRealVideoMeta,
-          totalUrls: 1 + episodeNumbers.length,
         });
 
         if (!seenLegacy.has(detailLoc)) {
@@ -1326,7 +995,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           legacyEntries.push({
             loc: detailLoc,
             changefreq: 'daily',
-            priority: input.priorityIndex < 50 ? '0.9' : '0.85',
+            priority,
             lastmod: legacyDateLastmod,
           });
         }
@@ -1334,19 +1003,18 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
 
       let validMovieIndex = 0;
       for (const m of cachedMovies) {
-        addMovieGroup({
+        addMovieDetail({
           slug: m.slug,
           title: m.title,
           cover: m.cover,
           description: m.description,
-          movieType: m.movieType,
           updatedAt: m.updatedAt,
           priorityIndex: validMovieIndex,
         });
         validMovieIndex++;
       }
 
-      // 2) Cold-boot upstream fallbacks ONLY when DB/cache are empty (bounded timeout, never leaks token)
+      // Cold-boot upstream fallbacks ONLY when DB/cache are empty (bounded timeout, never leaks token)
       const coldTasks: Promise<void>[] = [];
       if (cachedMovies.length === 0) {
         coldTasks.push(
@@ -1365,12 +1033,11 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
                 ...(lsFeed?.items || []),
               ];
               for (const m of flatMovies) {
-                addMovieGroup({
+                addMovieDetail({
                   slug: m.slug,
                   title: m.title,
                   cover: m.cover || m.coverHz || m.coverVt,
                   description: m.description,
-                  movieType: m.type === 'series' ? 'series' : 'movie',
                   updatedAt: undefined,
                   priorityIndex: validMovieIndex++,
                 });
@@ -1446,7 +1113,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
                   ? (json.data as Record<string, unknown>[])
                   : [];
                 for (const item of list) {
-                  addDramaGroup({
+                  addDramaDetail({
                     title: cleanText(item.bookName ?? item.title ?? item.book_name ?? item.name),
                     bookId: cleanText(
                       item.bookId ?? item.book_id ?? item.playlet_id ?? item.drama_id ?? item.id
@@ -1508,40 +1175,33 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         await Promise.all(coldTasks);
       }
 
-      if (isDegraded && cached && cached.dynamicGroups.length > dynamicGroups.length) {
-        const sameBatchConfig =
-          cached.schemaVersion === SITEMAP_CACHE_SCHEMA_VERSION &&
-          cached.batchSize === SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE;
-        const preservedParts =
-          cached.totalEpisodeUrls > 0
-            ? Math.ceil(cached.totalEpisodeUrls / SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE)
-            : 0;
+      if (isDegraded && cached && cached.detailEntries.length > detailEntries.length) {
+        const sameSchema = cached.schemaVersion === SITEMAP_CACHE_SCHEMA_VERSION;
+        const { batchSize, totalParts } = computeDramaSitemapPagination(
+          cached.detailEntries.length
+        );
         const preserved: SitemapCacheRecord = {
           ...cached,
           schemaVersion: SITEMAP_CACHE_SCHEMA_VERSION,
-          batchSize: SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE,
-          totalEpisodeParts: preservedParts,
-          indexXml: sameBatchConfig ? cached.indexXml : undefined,
-          episodePartXmls: sameBatchConfig ? cached.episodePartXmls : new Map(),
+          batchSize,
+          totalDramaParts: totalParts,
+          indexXml: sameSchema && cached.batchSize === batchSize ? cached.indexXml : undefined,
+          dramaPartXmls:
+            sameSchema && cached.batchSize === batchSize ? cached.dramaPartXmls : new Map(),
           expiresAt: Date.now() + SITEMAP_COLD_CACHE_TTL_MS,
           staleUntil: Date.now() + SITEMAP_STALE_TTL_MS,
         };
         if (!preserved.indexXml) {
-          preserved.indexXml = buildV2IndexXmlString(preserved, siteOrigin, escapeXml);
+          preserved.indexXml = buildCompactIndexXmlString(preserved, siteOrigin, escapeXml);
         }
         sitemapCache.set(siteOrigin, preserved);
         return preserved;
       }
 
-      const totalEpisodeUrls = dynamicGroups.reduce((acc, g) => acc + g.totalUrls, 0);
-      const totalEpisodeParts =
-        totalEpisodeUrls > 0
-          ? Math.ceil(totalEpisodeUrls / SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE)
-          : 0;
-
+      const { batchSize, totalParts } = computeDramaSitemapPagination(detailEntries.length);
       const builtAt = Date.now();
       const ttl =
-        !isDegraded && dynamicGroups.length > 0
+        !isDegraded && detailEntries.length > 0
           ? SITEMAP_CACHE_TTL_MS
           : SITEMAP_COLD_CACHE_TTL_MS;
 
@@ -1550,18 +1210,17 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         staleUntil: builtAt + SITEMAP_STALE_TTL_MS,
         version: buildVersion,
         schemaVersion: SITEMAP_CACHE_SCHEMA_VERSION,
-        batchSize: SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE,
+        batchSize,
         builtAtIso: todayIso,
         degraded: isDegraded,
         staticEntries,
-        dynamicGroups,
-        totalEpisodeUrls,
-        totalEpisodeParts,
+        detailEntries,
+        totalDramaParts: totalParts,
         legacyEntries,
-        episodePartXmls: new Map(),
+        dramaPartXmls: new Map(),
         legacyPartXmls: new Map(),
       };
-      record.indexXml = buildV2IndexXmlString(record, siteOrigin, escapeXml);
+      record.indexXml = buildCompactIndexXmlString(record, siteOrigin, escapeXml);
       record.staticXml = buildStaticUrlsetXmlString(staticEntries, escapeXml);
       sitemapCache.set(siteOrigin, record);
 
@@ -1579,7 +1238,12 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
     );
   };
 
-  const sendXmlSuccess = (res: Response, xml: string, cacheControl: string) => {
+  const sendXmlSuccess = (
+    res: Response,
+    xml: string,
+    cacheControl: string,
+    batchSize = SITEMAP_DRAMAS_MAX_URLS_PER_FILE
+  ) => {
     const hash = crypto
       .createHash('sha1')
       .update(xml)
@@ -1592,7 +1256,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
       .setHeader('Cache-Control', cacheControl)
       .setHeader(
         'ETag',
-        `"sm-v${SITEMAP_CACHE_SCHEMA_VERSION}-${SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE}-${hash}"`
+        `"sm-v${SITEMAP_CACHE_SCHEMA_VERSION}-${batchSize}-${hash}"`
       )
       .setHeader('Vary', 'Accept-Encoding')
       .send(xml);
@@ -1632,22 +1296,22 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         return;
       }
       const xml =
-        record.indexXml || buildV2IndexXmlString(record, siteOrigin, escapeXml);
+        record.indexXml || buildCompactIndexXmlString(record, siteOrigin, escapeXml);
       record.indexXml = xml;
-      sendXmlSuccess(res, xml, CACHE_CONTROL_PUBLIC);
+      sendXmlSuccess(res, xml, CACHE_CONTROL_PUBLIC, record.batchSize);
     } catch {
       const stale = sitemapCache.get(siteOrigin);
-      if (stale && stale.totalEpisodeParts > 0) {
+      if (stale && stale.totalDramaParts > 0) {
         const xml =
-          stale.indexXml || buildV2IndexXmlString(stale, siteOrigin, escapeXml);
-        sendXmlSuccess(res, xml, CACHE_CONTROL_PUBLIC);
+          stale.indexXml || buildCompactIndexXmlString(stale, siteOrigin, escapeXml);
+        sendXmlSuccess(res, xml, CACHE_CONTROL_PUBLIC, stale.batchSize);
         return;
       }
       sendXml503(res, 'Sitemap temporarily unavailable');
     }
   };
 
-  const handleStaticSitemapV2Xml = async (req: Request, res: Response) => {
+  const handleStaticSitemapXml = async (req: Request, res: Response) => {
     const siteOrigin = DEFAULT_SITE_ORIGIN;
     try {
       const origin = resolveOrigin(req);
@@ -1656,7 +1320,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         record.staticXml ||
         buildStaticUrlsetXmlString(record.staticEntries, escapeXml);
       record.staticXml = xml;
-      sendXmlSuccess(res, xml, CACHE_CONTROL_PUBLIC);
+      sendXmlSuccess(res, xml, CACHE_CONTROL_PUBLIC, record.batchSize);
     } catch {
       const fallbackStatic = buildCoreStaticSitemapEntries(siteOrigin, [], deps);
       sendXmlSuccess(
@@ -1667,11 +1331,11 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
     }
   };
 
-  const handleEpisodesSitemapV2Xml = async (req: Request, res: Response) => {
+  const handleDramasSitemapXml = async (req: Request, res: Response) => {
     const siteOrigin = DEFAULT_SITE_ORIGIN;
     const pageRaw = req.params[0] ?? req.params.page ?? '';
     if (!/^[1-9]\d*$/.test(pageRaw)) {
-      sendXml404(res, 'Invalid episode sitemap page');
+      sendXml404(res, 'Invalid dramas sitemap page');
       return;
     }
 
@@ -1680,59 +1344,53 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
       const origin = resolveOrigin(req);
       const record = await getCacheRecord(origin);
       if (record.degraded) {
-        sendXml503(res, 'Episode sitemap temporarily unavailable while catalog loads');
+        sendXml503(res, 'Dramas sitemap temporarily unavailable while catalog loads');
         return;
       }
-      if (record.totalEpisodeParts < 1 || page < 1 || page > record.totalEpisodeParts) {
-        sendXml404(res, 'Episode sitemap page not found');
+      if (record.totalDramaParts < 1 || page < 1 || page > record.totalDramaParts) {
+        sendXml404(res, 'Dramas sitemap page not found');
         return;
       }
 
-      let xml = record.episodePartXmls.get(page);
+      let xml = record.dramaPartXmls.get(page);
       if (!xml) {
-        const partEntries = sliceDynamicEpisodeEntries(
-          record.dynamicGroups,
-          page,
-          SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE
-        );
+        const start = (page - 1) * record.batchSize;
+        const partEntries = record.detailEntries.slice(start, start + record.batchSize);
         if (partEntries.length === 0) {
-          sendXml404(res, 'Episode sitemap page empty');
+          sendXml404(res, 'Dramas sitemap page empty');
           return;
         }
-        xml = buildEpisodeRichUrlsetXmlString(partEntries, escapeXml);
-        if (record.episodePartXmls.size >= SITEMAP_MAX_CACHED_PART_XMLS) {
-          const oldestKey = record.episodePartXmls.keys().next().value;
+        xml = buildDetailRichUrlsetXmlString(partEntries, escapeXml);
+        if (record.dramaPartXmls.size >= SITEMAP_MAX_CACHED_PART_XMLS) {
+          const oldestKey = record.dramaPartXmls.keys().next().value;
           if (oldestKey !== undefined) {
-            record.episodePartXmls.delete(oldestKey);
+            record.dramaPartXmls.delete(oldestKey);
           }
         }
-        record.episodePartXmls.set(page, xml);
+        record.dramaPartXmls.set(page, xml);
       }
 
-      sendXmlSuccess(res, xml, CACHE_CONTROL_PUBLIC);
+      sendXmlSuccess(res, xml, CACHE_CONTROL_PUBLIC, record.batchSize);
     } catch {
       const stale = sitemapCache.get(siteOrigin);
-      if (stale && page >= 1 && page <= stale.totalEpisodeParts) {
+      if (stale && page >= 1 && page <= stale.totalDramaParts) {
+        const start = (page - 1) * stale.batchSize;
         const staleXml =
-          stale.episodePartXmls.get(page) ||
-          buildEpisodeRichUrlsetXmlString(
-            sliceDynamicEpisodeEntries(
-              stale.dynamicGroups,
-              page,
-              SITEMAP_V2_EPISODES_MAX_URLS_PER_FILE
-            ),
+          stale.dramaPartXmls.get(page) ||
+          buildDetailRichUrlsetXmlString(
+            stale.detailEntries.slice(start, start + stale.batchSize),
             escapeXml
           );
         if (staleXml) {
-          sendXmlSuccess(res, staleXml, CACHE_CONTROL_PUBLIC);
+          sendXmlSuccess(res, staleXml, CACHE_CONTROL_PUBLIC, stale.batchSize);
           return;
         }
       }
-      sendXml503(res, 'Episode sitemap temporarily unavailable');
+      sendXml503(res, 'Dramas sitemap temporarily unavailable');
     }
   };
 
-  // Legacy sitemap part compatibility (/sitemap-part-N.xml and /sitemaps/pages-N.xml)
+  // Legacy compatibility (/sitemap-part-N.xml and /sitemaps/pages-N.xml) - detail + static URLs only
   const handleLegacySitemapPartXml = async (req: Request, res: Response) => {
     const siteOrigin = DEFAULT_SITE_ORIGIN;
     const pageRaw = req.params[0] ?? req.params.page ?? '';
@@ -1766,11 +1424,11 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         record.legacyPartXmls.set(page, xml);
       }
 
-      sendXmlSuccess(res, xml, CACHE_CONTROL_PUBLIC);
+      sendXmlSuccess(res, xml, CACHE_CONTROL_PUBLIC, record.batchSize);
     } catch {
       const stale = sitemapCache.get(siteOrigin);
       const fallbackEntries = stale
-        ? filterSafeLegacyEntries(stale.legacyEntries)
+        ? filterSafeEntries(stale.legacyEntries)
         : buildCoreStaticSitemapEntries(siteOrigin, [], deps);
       const totalParts = Math.max(
         1,
@@ -1792,12 +1450,16 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
   app.get('/index.xml', handleSitemapIndexXml);
   app.get('/sitemap.xml', handleSitemapIndexXml);
   app.get('/sitemap_index.xml', handleSitemapIndexXml);
-  app.get(SITEMAP_V2_STATIC_PATH, handleStaticSitemapV2Xml);
+  app.get(SITEMAP_STATIC_PATH, handleStaticSitemapXml);
   app.get(
-    /^\/sitemaps\/v2\/episodes\/([a-zA-Z0-9_-]+)\.xml$/,
-    handleEpisodesSitemapV2Xml
+    /^\/sitemaps\/dramas-([a-zA-Z0-9_-]+)\.xml$/,
+    handleDramasSitemapXml
   );
-  // Keep legacy sitemap parts live & non-destructive alongside v2
+  // Legacy /sitemaps/v2/* routes cleanly return 404 XML + noindex so GSC drops fragmented episode sitemaps
+  app.use('/sitemaps/v2', (_req: Request, res: Response) => {
+    sendXml404(res, 'Deprecated sitemap endpoint removed');
+  });
+  // Legacy compatibility endpoints (detail + static URLs only, zero watch URLs)
   app.get(
     /^\/(?:sitemap-part-|sitemaps\/pages-)([a-zA-Z0-9_-]+)\.xml$/,
     handleLegacySitemapPartXml

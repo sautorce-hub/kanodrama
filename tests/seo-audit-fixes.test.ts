@@ -670,32 +670,28 @@ test('5. Clean canonical drama slugs omit ID suffixes across links, metadata, si
         `https://kano-drama.live/dramaboxv2/detail/${expectedCleanSlug}`
       );
 
-      // 5e. /sitemaps/v2/episodes/1.xml and legacy /sitemap-part-1.xml emit clean slug without ID suffix
-      const [sitemapRes, v2Ep1Res] = await Promise.all([
+      // 5e. /sitemaps/dramas-1.xml and legacy /sitemap-part-1.xml emit clean detail slug without ID suffix and zero watch URLs
+      const [sitemapRes, dramas1Res] = await Promise.all([
         fetch(`${base}/sitemap-part-1.xml`),
-        fetch(`${base}/sitemaps/v2/episodes/1.xml`),
+        fetch(`${base}/sitemaps/dramas-1.xml`),
       ]);
       assert.equal(sitemapRes.status, 200);
-      assert.equal(v2Ep1Res.status, 200);
+      assert.equal(dramas1Res.status, 200);
       const sitemapXml = await sitemapRes.text();
-      const v2Ep1Xml = await v2Ep1Res.text();
+      const dramas1Xml = await dramas1Res.text();
       assert.ok(
         sitemapXml.includes(
           `https://kano-drama.live/dramaboxv2/detail/${expectedCleanSlug}</loc>`
         )
       );
       assert.ok(
-        v2Ep1Xml.includes(
+        dramas1Xml.includes(
           `https://kano-drama.live/dramaboxv2/detail/${expectedCleanSlug}</loc>`
         )
       );
-      assert.ok(
-        v2Ep1Xml.includes(
-          `https://kano-drama.live/dramaboxv2/watch/${expectedCleanSlug}?ep=3</loc>`
-        )
-      );
+      assert.doesNotMatch(dramas1Xml, /\/watch\/|\?ep=/i);
       assert.doesNotMatch(sitemapXml, /-dram-4429/);
-      assert.doesNotMatch(v2Ep1Xml, /-dram-4429/);
+      assert.doesNotMatch(dramas1Xml, /-dram-4429/);
     }
   );
 });
@@ -1214,7 +1210,7 @@ test('8. Mixed ID+EN keywords & meta on Drama Detail, Home, /genre/* vs /tag/*, 
   assert.equal(fallbackId.image, 'https://kano-drama.live/og-image.jpg');
 });
 
-test('9. Sitemap /sitemap.xml, /sitemaps/v2/static.xml, and /sitemaps/v2/episodes/1.xml respond quickly with valid XML, image metadata, clean canonical URLs, robots rules, and XML 404s', async () => {
+test('9. Compact sitemap /sitemap.xml (2-5 children), /sitemaps/static.xml, and /sitemaps/dramas-1.xml emit valid detail-only XML, clean robots rules, and XML 404s for deprecated v2 routes', async () => {
   await withTestServer(
     (url) => {
       if (url.includes('/api/dramaboxv2/ranking')) {
@@ -1258,12 +1254,12 @@ test('9. Sitemap /sitemap.xml, /sitemaps/v2/static.xml, and /sitemaps/v2/episode
     },
     async (base) => {
       const startMs = Date.now();
-      const [indexRes, aliasRes, staticRes, ep1Res, part1Res, pages1Res, robotsRes] =
+      const [indexRes, aliasRes, staticRes, dramas1Res, part1Res, pages1Res, robotsRes] =
         await Promise.all([
           fetch(`${base}/sitemap.xml`),
           fetch(`${base}/sitemap_index.xml`),
-          fetch(`${base}/sitemaps/v2/static.xml`),
-          fetch(`${base}/sitemaps/v2/episodes/1.xml`),
+          fetch(`${base}/sitemaps/static.xml`),
+          fetch(`${base}/sitemaps/dramas-1.xml`),
           fetch(`${base}/sitemap-part-1.xml`),
           fetch(`${base}/sitemaps/pages-1.xml`),
           fetch(`${base}/robots.txt`),
@@ -1271,7 +1267,7 @@ test('9. Sitemap /sitemap.xml, /sitemaps/v2/static.xml, and /sitemaps/v2/episode
       const elapsedMs = Date.now() - startMs;
       assert.ok(elapsedMs < 5000, `Sitemap cold response took too long: ${elapsedMs}ms`);
 
-      for (const r of [indexRes, aliasRes, staticRes, ep1Res, part1Res, pages1Res]) {
+      for (const r of [indexRes, aliasRes, staticRes, dramas1Res, part1Res, pages1Res]) {
         assert.equal(r.status, 200);
         assert.match(r.headers.get('content-type') || '', /^application\/xml;\s*charset=utf-8$/i);
         assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
@@ -1279,15 +1275,30 @@ test('9. Sitemap /sitemap.xml, /sitemaps/v2/static.xml, and /sitemaps/v2/episode
       }
 
       const robotsTxt = await robotsRes.text();
+      assert.match(robotsTxt, /Allow:\s*\/\*\/detail\//);
+      assert.match(robotsTxt, /Allow:\s*\/sitemap\.xml/);
       assert.match(robotsTxt, /Allow:\s*\/sitemaps\//);
-      assert.match(robotsTxt, /Sitemap:\s*https:\/\/kano-drama\.live\/sitemap\.xml/);
+      assert.match(robotsTxt, /Allow:\s*\/api\/og/);
+      assert.match(robotsTxt, /Disallow:\s*\/\*\/watch\//);
+      assert.match(robotsTxt, /Disallow:\s*\/watch\//);
+      assert.match(robotsTxt, /Disallow:\s*\/account/);
+      assert.match(robotsTxt, /Disallow:\s*\/dashboard/);
+      assert.match(robotsTxt, /Disallow:\s*\/watchlist/);
+      assert.match(robotsTxt, /Disallow:\s*\/_serverFn\//);
+      assert.match(robotsTxt, /Disallow:\s*\/api\//);
+      assert.match(robotsTxt.trim(), /Sitemap:\s*https:\/\/kano-drama\.live\/sitemap\.xml$/);
 
       const indexXml = await indexRes.text();
       assert.ok(indexXml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
       assert.match(indexXml, /<sitemapindex\s+xmlns="http:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9">/);
-      assert.match(indexXml, /<loc>https:\/\/kano-drama\.live\/sitemaps\/v2\/static\.xml<\/loc>/);
-      assert.match(indexXml, /<loc>https:\/\/kano-drama\.live\/sitemaps\/v2\/episodes\/1\.xml<\/loc>/);
+      const indexLocs = Array.from(indexXml.matchAll(/<loc>([^<]+)<\/loc>/g)).map((m) => m[1]);
+      assert.equal(indexLocs.length, 2, `Small catalog index must have 2 children, got ${indexLocs.length}`);
+      assert.deepEqual(indexLocs, [
+        'https://kano-drama.live/sitemaps/static.xml',
+        'https://kano-drama.live/sitemaps/dramas-1.xml',
+      ]);
       assert.match(indexXml, /<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/);
+      assert.doesNotMatch(indexXml, /\/sitemaps\/v2\//);
       assert.doesNotMatch(indexXml, /<html|<!doctype/i);
 
       const staticXml = await staticRes.text();
@@ -1297,57 +1308,55 @@ test('9. Sitemap /sitemap.xml, /sitemaps/v2/static.xml, and /sitemaps/v2/episode
       assert.doesNotMatch(staticXml, /HouseDrama|house-drama|kano-drama\.xyz/i);
       assert.doesNotMatch(staticXml, /\/(?:featured|anime|account|dashboard|watchlist)<\/loc>/i);
       assert.doesNotMatch(staticXml, /\/tag\/series<\/loc>/i);
-      assert.ok(staticXml.includes('<loc>https://kano-drama.live/</loc>'));
-      assert.ok(staticXml.includes('<loc>https://kano-drama.live/explore</loc>'));
-      assert.ok(staticXml.includes('<loc>https://kano-drama.live/movies</loc>'));
-      assert.ok(staticXml.includes('<loc>https://kano-drama.live/rewards</loc>'));
+      for (const pubRoute of ['/', '/explore', '/trending', '/latest', '/movies', '/providers', '/vip', '/rewards']) {
+        assert.ok(staticXml.includes(`<loc>https://kano-drama.live${pubRoute}</loc>`), `static.xml missing ${pubRoute}`);
+      }
 
       const staticLocs = Array.from(staticXml.matchAll(/<loc>([^<]+)<\/loc>/g)).map((m) => m[1]);
       assert.ok(staticLocs.length >= 20, `Expected core static sitemap entries, got ${staticLocs.length}`);
       assert.equal(new Set(staticLocs).size, staticLocs.length, 'Static sitemap <loc> entries must be unique');
       for (const loc of staticLocs) {
         assert.ok(loc.startsWith('https://kano-drama.live/'), `Unexpected origin in static loc: ${loc}`);
-        assert.doesNotMatch(loc, /\s|\?|#/);
+        assert.doesNotMatch(loc, /\s|\?|#|\/watch\//);
       }
 
-      const ep1Xml = await ep1Res.text();
-      assert.ok(ep1Xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
-      assert.match(ep1Xml, /xmlns:image="http:\/\/www\.google\.com\/schemas\/sitemap-image\/1\.1"/);
-      assert.ok(ep1Xml.includes('<image:image>'));
-      assert.ok(ep1Xml.includes('<image:loc>https://img.kano-drama.live/7771.jpg</image:loc>'));
-      assert.doesNotMatch(ep1Xml, /\/api\/proxy|og-image\.jpg|test-mola-token-seo-audit/i);
-      assert.doesNotMatch(ep1Xml, /HouseDrama|house-drama|kano-drama\.xyz/i);
-      assert.doesNotMatch(ep1Xml, /-dram-\d+<\/loc>/i);
+      const dramas1Xml = await dramas1Res.text();
+      assert.ok(dramas1Xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
+      assert.match(dramas1Xml, /xmlns:image="http:\/\/www\.google\.com\/schemas\/sitemap-image\/1\.1"/);
+      assert.ok(dramas1Xml.includes('<image:image>'));
+      assert.ok(dramas1Xml.includes('<image:loc>https://img.kano-drama.live/7771.jpg</image:loc>'));
+      assert.doesNotMatch(dramas1Xml, /\/api\/proxy|og-image\.jpg|test-mola-token-seo-audit/i);
+      assert.doesNotMatch(dramas1Xml, /HouseDrama|house-drama|kano-drama\.xyz/i);
+      assert.doesNotMatch(dramas1Xml, /-dram-\d+<\/loc>/i);
+      assert.doesNotMatch(dramas1Xml, /\/watch\/|\?ep=/i);
 
-      const ep1Locs = Array.from(ep1Xml.matchAll(/<loc>([^<]+)<\/loc>/g)).map((m) => m[1]);
-      assert.equal(new Set(ep1Locs).size, ep1Locs.length, 'Episode sitemap <loc> entries must be unique');
+      const dramaLocs = Array.from(dramas1Xml.matchAll(/<loc>([^<]+)<\/loc>/g)).map((m) => m[1]);
+      assert.equal(new Set(dramaLocs).size, dramaLocs.length, 'Drama sitemap <loc> entries must be unique');
       assert.ok(
-        ep1Locs.includes('https://kano-drama.live/dramaboxv2/detail/cinta-espresso-tengah-malam')
+        dramaLocs.includes('https://kano-drama.live/dramaboxv2/detail/cinta-espresso-tengah-malam')
       );
-      assert.ok(
-        ep1Locs.includes('https://kano-drama.live/dramaboxv2/watch/cinta-espresso-tengah-malam?ep=2')
-      );
-      assert.equal(
-        ep1Locs.includes('https://kano-drama.live/dramaboxv2/watch/cinta-espresso-tengah-malam?ep=1'),
-        false,
-        'Ep 1 must stay canonicalized to /detail/ and not duplicated as ?ep=1'
-      );
+      for (const loc of dramaLocs) {
+        assert.match(loc, /^https:\/\/kano-drama\.live\/[^/]+\/detail\/[^/?#]+$/);
+      }
 
-      // Legacy compatibility endpoint still works non-destructively
+      // Legacy compatibility endpoint still works non-destructively (detail + static only)
       const part1Xml = await part1Res.text();
       assert.match(part1Xml, /<urlset\s+xmlns="http:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9">/);
+      assert.doesNotMatch(part1Xml, /\/watch\/|\?ep=/i);
 
       // Second hit should be served immediately from pre-rendered XML cache
       const warmStart = Date.now();
-      const warmEp1Res = await fetch(`${base}/sitemaps/v2/episodes/1.xml`);
-      assert.equal(warmEp1Res.status, 200);
+      const warmDramas1Res = await fetch(`${base}/sitemaps/dramas-1.xml`);
+      assert.equal(warmDramas1Res.status, 200);
       assert.ok(Date.now() - warmStart < 500, 'Cached sitemap response should be fast');
 
-      // Invalid sitemap pages must return 404 XML (not HTML) + noindex
+      // Deprecated /sitemaps/v2/* & invalid sitemap pages must return 404 XML + noindex
       for (const badPath of [
-        '/sitemaps/v2/episodes/0.xml',
-        '/sitemaps/v2/episodes/999.xml',
-        '/sitemaps/v2/episodes/abc.xml',
+        '/sitemaps/v2/static.xml',
+        '/sitemaps/v2/episodes/1.xml',
+        '/sitemaps/dramas-0.xml',
+        '/sitemaps/dramas-999.xml',
+        '/sitemaps/dramas-abc.xml',
         '/sitemap-part-0.xml',
         '/sitemap-part-999.xml',
         '/sitemap-part-abc.xml',
@@ -1364,16 +1373,16 @@ test('9. Sitemap /sitemap.xml, /sitemaps/v2/static.xml, and /sitemaps/v2/episode
   );
 });
 
-test('10. Multi-part V2 episode sitemaps paginate large DB catalogs (<= 10,000 URLs & < 45 MB each), emit verified video metadata without token leaks, and reflect live catalog updates', async (t) => {
-  const totalMockDramas = 2650;
+test('10. Multi-part drama sitemaps only split beyond dramas-1.xml when > 10,000 detail titles exist, exclude watch/?ep= URLs, and reflect live catalog add/remove updates', async (t) => {
+  const totalMockDramas = 12500;
   const mockCatalogRows = Array.from({ length: totalMockDramas }, (_, idx) => {
     const n = idx + 1;
     return {
-      slug: `secret-coffee-contract-${n}`,
+      slug: `secret-coffee-contract-${n}-hd`,
       drama_id: String(10000 + n),
       provider: 'DramaBoxV2',
-      title: `Secret Coffee Contract ${n}`,
-      description: `Episode summary for Secret Coffee Contract ${n}.`,
+      title: `Secret Coffee Contract ${n} HD`,
+      description: `Detail summary for Secret Coffee Contract ${n}.`,
       cover: `https://img.kano-drama.live/poster-${n}.jpg`,
       chapter_count: 50,
       genres: ['Romance'],
@@ -1398,38 +1407,11 @@ test('10. Multi-part V2 episode sitemaps paginate large DB catalogs (<= 10,000 U
       slug: 'midnight-agent-chronicles-2026',
       title: 'Midnight Agent Chronicles',
       cover: 'https://img.kano-drama.live/movie-agent.jpg',
-      synopsis: 'Public embed movie series for video sitemap validation.',
-      description: 'Public embed movie series for video sitemap validation.',
+      synopsis: 'Verified movie series detail entry.',
+      description: 'Verified movie series detail entry.',
       movie_type: 'series',
+      detail_verified: true,
       updated_at: new Date('2026-11-29T10:00:00Z'),
-    },
-  ];
-  const mockMovieEpisodeRows = [
-    {
-      slug: 'midnight-agent-chronicles-2026',
-      episode_number: 1,
-      title: 'Pilot Operation',
-      updated_at: new Date('2026-11-29T10:00:00Z'),
-    },
-    {
-      slug: 'midnight-agent-chronicles-2026',
-      episode_number: 2,
-      title: 'Harbor Extraction',
-      updated_at: new Date('2026-11-29T11:00:00Z'),
-    },
-  ];
-  const mockMovieSourceRows = [
-    // Valid public player URL -> allowed in <video:video>
-    {
-      slug: 'midnight-agent-chronicles-2026',
-      episode_number: 1,
-      embed_url: 'https://player.vimeo.com/video/123456789',
-    },
-    // Tokenized/secret URL -> MUST NEVER appear in sitemap XML
-    {
-      slug: 'midnight-agent-chronicles-2026',
-      episode_number: 2,
-      embed_url: 'https://kano-drama.live/api/stream?st=signed-secret-token&token=supersecret',
     },
   ];
 
@@ -1440,12 +1422,6 @@ test('10. Multi-part V2 episode sitemaps paginate large DB catalogs (<= 10,000 U
       }
       if (sql.includes('FROM drama_catalog')) {
         return { rows: mockCatalogRows, rowCount: mockCatalogRows.length };
-      }
-      if (sql.includes('FROM movie_episodes')) {
-        return { rows: mockMovieEpisodeRows, rowCount: mockMovieEpisodeRows.length };
-      }
-      if (sql.includes('FROM movie_sources')) {
-        return { rows: mockMovieSourceRows, rowCount: mockMovieSourceRows.length };
       }
       if (sql.includes('FROM movies')) {
         return { rows: mockMoviesRows, rowCount: mockMoviesRows.length };
@@ -1475,135 +1451,70 @@ test('10. Multi-part V2 episode sitemaps paginate large DB catalogs (<= 10,000 U
       const indexXml = await indexRes.text();
 
       const indexLocs = Array.from(indexXml.matchAll(/<loc>([^<]+)<\/loc>/g)).map((m) => m[1]);
-      assert.equal(
-        indexLocs[0],
-        'https://kano-drama.live/sitemaps/v2/static.xml',
-        'First entry in /sitemap.xml must be /sitemaps/v2/static.xml'
+      assert.ok(
+        indexLocs.length >= 2 && indexLocs.length <= 5,
+        `Index child count must be 2..5, got ${indexLocs.length}`
       );
-      const episodeLocs = indexLocs.slice(1);
-      // 2,650*50 + 42 + 2 = 132,544 URLs -> ceil(132544 / 10000) = 14 episode sitemap files
-      assert.equal(episodeLocs.length, 14, `Expected 14 episode sitemap parts, got ${episodeLocs.length}`);
-      assert.deepEqual(
-        episodeLocs,
-        episodeLocs.map((_, i) => `https://kano-drama.live/sitemaps/v2/episodes/${i + 1}.xml`)
-      );
+      // 12,500 + 1 (forbidden-bride) + 1 (movie) = 12,502 detail URLs -> static.xml + dramas-1.xml + dramas-2.xml = 3 children
+      assert.deepEqual(indexLocs, [
+        'https://kano-drama.live/sitemaps/static.xml',
+        'https://kano-drama.live/sitemaps/dramas-1.xml',
+        'https://kano-drama.live/sitemaps/dramas-2.xml',
+      ]);
 
-      const allEpisodeUrls = new Set<string>();
-      let foundMovieVimeoVideoXml = false;
-
-      // Sample first, middle, and last parts + check every part header/size/uniqueness
-      const partResults = await Promise.all(
-        episodeLocs.map(async (_, idx) => {
-          const part = idx + 1;
-          const partRes = await fetch(`${base}/sitemaps/v2/episodes/${part}.xml`);
-          assert.equal(partRes.status, 200, `episodes/${part}.xml should return 200 OK`);
-          assert.match(partRes.headers.get('content-type') || '', /^application\/xml;\s*charset=utf-8$/i);
-          const xml = await partRes.text();
-          return { part, xml };
-        })
-      );
-
-      for (const { part, xml } of partResults) {
+      const dramaLocs = indexLocs.slice(1);
+      const allDetailUrls = new Set<string>();
+      for (let i = 0; i < dramaLocs.length; i++) {
+        const part = i + 1;
+        const partRes = await fetch(`${base}/sitemaps/dramas-${part}.xml`);
+        assert.equal(partRes.status, 200, `dramas-${part}.xml should return 200 OK`);
+        const xml = await partRes.text();
         assert.ok(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
-        assert.ok(
-          Buffer.byteLength(xml, 'utf8') < 45 * 1024 * 1024,
-          `episodes/${part}.xml exceeds 45 MB`
-        );
+        assert.ok(Buffer.byteLength(xml, 'utf8') < 45 * 1024 * 1024);
         assert.doesNotMatch(xml, /-dram-4429<\/loc>/i);
         assert.doesNotMatch(xml, /HouseDrama|house-drama|kano-drama\.xyz/i);
-        assert.doesNotMatch(xml, /signed-secret-token|supersecret|test-mola-token-seo-audit/i);
-        assert.doesNotMatch(xml, /\/api\/stream/i);
-        // Critical GSC invariant: NEVER emit kano-drama.live HTML landing pages in video:player_loc or video:content_loc
-        assert.doesNotMatch(
-          xml,
-          /<video:(?:player_loc|content_loc)[^>]*>https:\/\/(?:www\.)?kano-drama\.live\//i,
-          `Part ${part} must never put kano-drama.live HTML URLs inside video:player_loc or video:content_loc`
-        );
-
+        assert.doesNotMatch(xml, /\/watch\/|\?ep=/i);
         const urls = Array.from(xml.matchAll(/<loc>([^<]+)<\/loc>/g)).map((m) => m[1]);
-        const expectedCount: number = part < episodeLocs.length ? 10000 : 2544;
-        assert.equal(urls.length, expectedCount, `Part ${part} URL count=${urls.length} expected=${expectedCount}`);
+        const expectedCount = part === 1 ? 10_000 : 2_502;
+        assert.equal(urls.length, expectedCount);
         for (const u of urls) {
-          assert.ok(u.startsWith('https://kano-drama.live/'), `Unexpected origin: ${u}`);
-          assert.equal(allEpisodeUrls.has(u), false, `Duplicate URL across episode parts: ${u}`);
-          allEpisodeUrls.add(u);
-        }
-        if (xml.includes('<video:video>')) {
-          assert.match(xml, /xmlns:video="http:\/\/www\.google\.com\/schemas\/sitemap-video\/1\.1"/);
-          const blocks = xml.match(/<url>[\s\S]*?<\/url>/g) || [];
-          for (const block of blocks) {
-            const locMatch = block.match(/<loc>([^<]+)<\/loc>/);
-            const playerMatch = block.match(/<video:player_loc[^>]*>([^<]+)<\/video:player_loc>/);
-            const contentMatch = block.match(/<video:content_loc>([^<]+)<\/video:content_loc>/);
-            if (locMatch && playerMatch) {
-              assert.notEqual(playerMatch[1], locMatch[1], 'video:player_loc must never equal <loc>');
-            }
-            if (locMatch && contentMatch) {
-              assert.notEqual(contentMatch[1], locMatch[1], 'video:content_loc must never equal <loc>');
-            }
-          }
-          if (xml.includes('midnight-agent-chronicles-2026')) {
-            assert.ok(
-              xml.includes(
-                '<video:player_loc allow_embed="yes">https://player.vimeo.com/video/123456789</video:player_loc>'
-              ),
-              'Verified public movie Ep 1 embed_url must emit Vimeo player_loc with allow_embed="yes"'
-            );
-            const ep2Block = blocks.find((b) =>
-              b.includes('<loc>https://kano-drama.live/movie/watch/midnight-agent-chronicles-2026?ep=2</loc>')
-            );
-            assert.ok(ep2Block, 'Movie Ep 2 <url> must remain in sitemap');
-            assert.equal(
-              ep2Block.includes('<video:video>'),
-              false,
-              'Tokenized movie Ep 2 without a real public video/player URL must omit <video:video> instead of falling back to <loc>'
-            );
-            assert.ok(
-              ep2Block.includes('<image:loc>https://img.kano-drama.live/movie-agent.jpg</image:loc>'),
-              'Movie Ep 2 must retain <image:image> even when <video:video> is omitted'
-            );
-            foundMovieVimeoVideoXml = true;
-          }
+          assert.match(u, /^https:\/\/kano-drama\.live\/[^/]+\/detail\/[^/?#]+$/);
+          assert.equal(allDetailUrls.has(u), false, `Duplicate URL ${u}`);
+          allDetailUrls.add(u);
         }
       }
 
-      assert.equal(foundMovieVimeoVideoXml, true, 'Verified public movie embed_url must emit <video:video>');
-      assert.ok(allEpisodeUrls.has('https://kano-drama.live/dramaboxv2/detail/forbidden-bride'));
-      assert.ok(allEpisodeUrls.has('https://kano-drama.live/dramaboxv2/watch/forbidden-bride?ep=42'));
-      assert.ok(allEpisodeUrls.has('https://kano-drama.live/movie/detail/midnight-agent-chronicles-2026'));
-      assert.ok(allEpisodeUrls.has('https://kano-drama.live/movie/watch/midnight-agent-chronicles-2026?ep=2'));
-      assert.ok(allEpisodeUrls.size >= 132000, `Expected >= 132,000 episode+detail URLs, got ${allEpisodeUrls.size}`);
+      assert.equal(allDetailUrls.size, 12_502);
+      assert.ok(allDetailUrls.has('https://kano-drama.live/dramaboxv2/detail/forbidden-bride'));
+      assert.ok(allDetailUrls.has('https://kano-drama.live/movie/detail/midnight-agent-chronicles-2026'));
 
       // Next out-of-range part must return 404 XML
-      const overflowRes = await fetch(`${base}/sitemaps/v2/episodes/${episodeLocs.length + 1}.xml`);
+      const overflowRes = await fetch(`${base}/sitemaps/dramas-3.xml`);
       assert.equal(overflowRes.status, 404);
       assert.match(overflowRes.headers.get('content-type') || '', /^application\/xml;\s*charset=utf-8$/i);
 
-      // Adding an episode and marking a movie unavailable must immediately reflect after cache clear
-      mockMovieEpisodeRows.push({
-        slug: 'midnight-agent-chronicles-2026',
-        episode_number: 3,
-        title: 'Final Extraction',
+      // Adding & removing a verified movie reflects cleanly after cache clear
+      mockMoviesRows.push({
+        slug: 'harbor-extraction-2026',
+        title: 'Harbor Extraction',
+        cover: 'https://img.kano-drama.live/harbor.jpg',
+        synopsis: 'Added verified movie.',
+        description: 'Added verified movie.',
+        movie_type: 'movie',
+        detail_verified: true,
         updated_at: new Date('2026-11-30T01:00:00Z'),
       });
       await clearHomeCatalogCache({ includeApiFeedCache: false });
-      const lastPartAfterAdd = await fetch(`${base}/sitemaps/v2/episodes/${episodeLocs.length}.xml`).then((r) =>
-        r.text()
-      );
+      const part2AfterAdd = await fetch(`${base}/sitemaps/dramas-2.xml`).then((r) => r.text());
       assert.ok(
-        lastPartAfterAdd.includes(
-          'https://kano-drama.live/movie/watch/midnight-agent-chronicles-2026?ep=3'
-        )
+        part2AfterAdd.includes('https://kano-drama.live/movie/detail/harbor-extraction-2026')
       );
 
-      // Remove movie (simulate deletion/disablement)
       mockMoviesRows.length = 0;
       await clearHomeCatalogCache({ includeApiFeedCache: false });
-      const lastPartAfterDelete = await fetch(
-        `${base}/sitemaps/v2/episodes/${episodeLocs.length}.xml`
-      ).then((r) => r.text());
+      const part2AfterDelete = await fetch(`${base}/sitemaps/dramas-2.xml`).then((r) => r.text());
       assert.equal(
-        lastPartAfterDelete.includes('midnight-agent-chronicles-2026'),
+        part2AfterDelete.includes('midnight-agent-chronicles-2026'),
         false,
         'Disabled/deleted movie must not remain in sitemap'
       );
@@ -1905,124 +1816,62 @@ test('11. Video Sitemap emits compliant tags only for real external player_loc o
       }),
     async (base) => {
       await clearHomeCatalogCache({ includeApiFeedCache: false });
-      const res = await fetch(`${base}/sitemaps/v2/episodes/1.xml`);
+      const res = await fetch(`${base}/sitemaps/dramas-1.xml`);
       assert.equal(res.status, 200);
       const xml = await res.text();
 
-      assert.match(xml, /xmlns:video="http:\/\/www\.google\.com\/schemas\/sitemap-video\/1\.1"/);
-      assert.doesNotMatch(xml, /secret-signed/i);
-      assert.doesNotMatch(xml, /\/api\/proxy/i);
-      assert.doesNotMatch(
-        xml,
-        /<video:(?:player_loc|content_loc)[^>]*>https:\/\/(?:www\.)?kano-drama\.live\//i,
-        'Must NEVER emit kano-drama.live HTML URLs inside video:player_loc or video:content_loc'
-      );
+      assert.doesNotMatch(xml, /<video:video>/i);
+      assert.doesNotMatch(xml, /secret-signed|\/api\/proxy/i);
+      assert.doesNotMatch(xml, /\/watch\/|\?ep=/i);
 
-      // Parse per-<url> blocks
+      // Parse per-<url> blocks: strictly 5 detail URLs (no episode bloat)
       const blocks = xml.match(/<url>[\s\S]*?<\/url>/g) || [];
-      assert.equal(blocks.length, 11, 'Should include all 3 + 2 + 2 + 2 + 2 canonical URLs');
+      assert.equal(blocks.length, 5, 'Should include only the 5 canonical drama detail URLs');
 
       const findBlock = (loc: string) =>
         blocks.find((b) => b.includes(`<loc>${loc}</loc>`)) || '';
 
-      const coffeeEp1 = findBlock('https://kano-drama.live/dramaboxv2/detail/coffee-vow');
-      assert.ok(coffeeEp1.includes('<video:video>'), 'Coffee Vow Ep 1 with verified public .mp4 must emit <video:video>');
-      assert.ok(coffeeEp1.includes('<lastmod>2026-11-29T16:00:00+07:00</lastmod>'));
-      assert.ok(coffeeEp1.includes('<changefreq>weekly</changefreq>'));
-      assert.ok(coffeeEp1.includes('<priority>0.6</priority>'));
-      assert.ok(coffeeEp1.includes('<image:title>Coffee Vow</image:title>'));
+      const coffeeDetail = findBlock('https://kano-drama.live/dramaboxv2/detail/coffee-vow');
+      assert.ok(coffeeDetail.includes('<lastmod>2026-11-29T16:00:00+07:00</lastmod>'));
+      assert.ok(coffeeDetail.includes('<changefreq>daily</changefreq>'));
+      assert.ok(coffeeDetail.includes('<image:title>Coffee Vow</image:title>'));
       assert.ok(
-        coffeeEp1.includes('finally revealed in court.</image:caption>'),
+        coffeeDetail.includes('finally revealed in court.</image:caption>'),
         'image:caption must preserve full >400-char synopsis without excessive truncation'
       );
-      assert.ok(coffeeEp1.includes('<video:thumbnail_loc>https://img.kano-drama.live/7701.jpg</video:thumbnail_loc>'));
-      assert.ok(coffeeEp1.includes('<video:title>Coffee Vow Episode 1</video:title>'));
-      assert.ok(coffeeEp1.includes('<video:description>Episode 1 - Coffee Vow. Seven years ago,'));
+
+      const reelDetail = findBlock('https://kano-drama.live/reelshortv2/detail/uncle-william-promise');
+      assert.ok(reelDetail.includes('After saving powerful businessman William'));
+
+      // MeloLoV2 drama with HEIC poster + mola:/melolo/detail synopsis emits direct unproxied CDN <image:loc>
+      const meloloDetail = findBlock('https://kano-drama.live/melolov2/detail/from-penny-to-heir');
+      assert.equal(meloloDetail.includes('/api/og?url='), false, 'Should NOT wrap direct HTTPS poster in /api/og?url=');
       assert.ok(
-        coffeeEp1.includes('<video:content_loc>https://cdn.public-drama.live/7701/ep1.mp4</video:content_loc>')
-      );
-      assert.equal(coffeeEp1.includes('<video:player_loc'), false);
-      assert.ok(coffeeEp1.includes('<video:publication_date>2026-11-29T16:00:00+07:00</video:publication_date>'));
-
-      const coffeeEp2 = findBlock('https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=2');
-      assert.ok(coffeeEp2.length > 0, 'Coffee Vow Ep 2 <url> must remain in sitemap');
-      assert.equal(
-        coffeeEp2.includes('<video:video>'),
-        false,
-        'Tokenized ep2.mp4?token=... without external player must omit <video:video> instead of falling back to <loc>'
-      );
-      assert.ok(coffeeEp2.includes('<changefreq>weekly</changefreq>'));
-      assert.ok(coffeeEp2.includes('<priority>0.6</priority>'));
-      assert.ok(coffeeEp2.includes('<image:title>Coffee Vow</image:title>'), 'image:title on Ep 2 must match drama title');
-      assert.equal(coffeeEp2.includes('<video:content_loc>'), false);
-      assert.equal(coffeeEp2.includes('<video:player_loc'), false);
-
-      const coffeeEp3 = findBlock('https://kano-drama.live/dramaboxv2/watch/coffee-vow?ep=3');
-      assert.ok(coffeeEp3.includes('<video:video>'), 'Coffee Vow Ep 3 with clean public .m3u8 must emit <video:video>');
-      assert.ok(coffeeEp3.includes('<video:title>Coffee Vow Episode 3</video:title>'));
-      assert.ok(coffeeEp3.includes('<video:description>Episode 3 - Coffee Vow. Seven years ago,'));
-      assert.ok(
-        coffeeEp3.includes('<video:content_loc>https://cdn.public-drama.live/7701/ep3.m3u8</video:content_loc>')
-      );
-      assert.equal(coffeeEp3.includes('<video:player_loc'), false);
-      assert.ok(coffeeEp3.includes('finally revealed in court.</video:description>'));
-      assert.ok(coffeeEp3.includes('<video:publication_date>2026-11-29T16:00:00+07:00</video:publication_date>'));
-
-      // ReelShortV2 drama without real video/player URLs still recovers SSR synopsis in <image:caption> and omits fake <video:video>
-      const reelEp2 = findBlock('https://kano-drama.live/reelshortv2/watch/uncle-william-promise?ep=2');
-      assert.ok(reelEp2.length > 0);
-      assert.equal(
-        reelEp2.includes('<video:video>'),
-        false,
-        'ReelShortV2 Ep 2 without real video/player URL must omit <video:video> (never emit <loc> as player_loc)'
-      );
-      assert.ok(reelEp2.includes('After saving powerful businessman William'));
-
-      // MeloLoV2 drama with HEIC poster + mola:/melolo/detail synopsis emits direct unproxied CDN <image:loc> without fake <video:video>
-      const meloloEp2 = findBlock('https://kano-drama.live/melolov2/watch/from-penny-to-heir?ep=2');
-      assert.ok(meloloEp2.length > 0);
-      assert.equal(meloloEp2.includes('/api/og?url='), false, 'Should NOT wrap direct HTTPS poster in /api/og?url=');
-      assert.ok(
-        meloloEp2.includes('<image:loc>https://p16-novel-sign.fizzopic.org/novel-images/poster7705.heic?'),
+        meloloDetail.includes('<image:loc>https://p16-novel-sign.fizzopic.org/novel-images/poster7705.heic?'),
         'MeloLoV2 cover should emit direct unproxied original CDN URL'
       );
-      assert.ok(meloloEp2.includes('mysterious chair of the city grand chamber.'));
-      assert.equal(
-        meloloEp2.includes('<video:video>'),
-        false,
-        'MeloLoV2 Ep 2 without real video/player URL must omit <video:video> (never emit <loc> as player_loc)'
-      );
+      assert.ok(meloloDetail.includes('mysterious chair of the city grand chamber.'));
 
-      // Missing synopsis or boilerplate-only synopsis MUST stay in <url> sitemap WITHOUT fake <video:video>
-      const silentEp1 = findBlock('https://kano-drama.live/netshort/detail/silent-no-synopsis');
-      const silentEp2 = findBlock('https://kano-drama.live/netshort/watch/silent-no-synopsis?ep=2');
-      assert.ok(silentEp1.length > 0 && silentEp2.length > 0);
-      assert.equal(silentEp1.includes('<video:video>'), false, 'Drama without synopsis must NOT get fake <video:video>');
-      assert.equal(silentEp2.includes('<video:video>'), false);
-
-      const boilerplateEp1 = findBlock('https://kano-drama.live/dramaboxv2/detail/boilerplate-only-drama');
-      const boilerplateEp2 = findBlock('https://kano-drama.live/dramaboxv2/watch/boilerplate-only-drama?ep=2');
-      assert.ok(boilerplateEp1.length > 0 && boilerplateEp2.length > 0);
-      assert.equal(boilerplateEp1.includes('<video:video>'), false, 'Drama with generic boilerplate description must NOT get fake <video:video>');
-      assert.equal(boilerplateEp2.includes('<video:video>'), false);
+      // Missing synopsis or boilerplate-only synopsis stays in <url> detail sitemap with clean image metadata
+      assert.ok(findBlock('https://kano-drama.live/netshort/detail/silent-no-synopsis').length > 0);
+      assert.ok(findBlock('https://kano-drama.live/dramaboxv2/detail/boilerplate-only-drama').length > 0);
     }
   );
 });
 
-test('12. Large 144-part catalog (1,437,500 URLs @ 10,000/file) serves /sitemap.xml and all 144 child sitemaps with HTTP 200 valid XML, remainder on last page, identical Googlebot/browser output, zero duplicates, and immunity to DB-timeout cache poisoning', async (t) => {
-  // 2,875 dramas * 500 episodes = 1,437,500 URLs -> Math.ceil(1,437,500 / 10,000) = 144 episode child sitemaps
-  // Parts 1..143 have 10,000 URLs each; part 144 has the remaining 7,500 URLs
-  const totalDramas = 2875;
+test('12. Large 46,000-drama catalog caps /sitemap.xml at 5 child sitemaps (static.xml + dramas-1..4.xml), serves identical Googlebot/browser output, zero duplicates, and survives DB-timeout cache poisoning', async (t) => {
+  // 46,000 drama detail URLs (> 40,000) scale dynamically across max 4 drama files = 11,500 URLs/file (total 5 child sitemaps)
+  const totalDramas = 46_000;
   const mockCatalogRows = Array.from({ length: totalDramas }, (_, idx) => {
     const n = idx + 1;
     return {
-      slug: `mega-catalog-series-${n}`,
+      slug: `mega-catalog-series-${n}-hd`,
       drama_id: String(200000 + n),
       provider: n % 2 === 0 ? 'NetShort' : 'DramaBoxV2',
-      title: `Mega Catalog Series ${n}`,
-      description: `Complete drama series ${n} synopsis for large sitemap verification.`,
+      title: `Mega Catalog Series ${n} HD`,
+      description: `Detail synopsis for series ${n}.`,
       cover: `https://img.kano-drama.live/mega-${n}.jpg`,
-      chapter_count: 500,
+      chapter_count: 50,
       genres: ['Romance'],
       updated_at: new Date('2026-12-01T08:00:00Z'),
     };
@@ -2071,7 +1920,6 @@ test('12. Large 144-part catalog (1,437,500 URLs @ 10,000/file) serves /sitemap.
       assert.equal(browserIndexRes.status, 200);
       assert.equal(googlebotIndexRes.status, 200);
       assert.match(googlebotIndexRes.headers.get('content-type') || '', /^application\/xml;\s*charset=utf-8$/i);
-      assert.match(googlebotIndexRes.headers.get('etag') || '', /10000/);
 
       const browserIndexXml = await browserIndexRes.text();
       const googlebotIndexXml = await googlebotIndexRes.text();
@@ -2082,95 +1930,51 @@ test('12. Large 144-part catalog (1,437,500 URLs @ 10,000/file) serves /sitemap.
       );
 
       const indexLocs = Array.from(googlebotIndexXml.matchAll(/<loc>([^<]+)<\/loc>/g)).map((m) => m[1]);
-      assert.equal(indexLocs[0], 'https://kano-drama.live/sitemaps/v2/static.xml');
-      const episodeLocs = indexLocs.slice(1);
-      assert.equal(episodeLocs.length, 144, 'Expected exactly 144 episode child sitemaps');
-      assert.equal(
-        episodeLocs[0],
-        'https://kano-drama.live/sitemaps/v2/episodes/1.xml'
-      );
-      assert.equal(
-        episodeLocs[71],
-        'https://kano-drama.live/sitemaps/v2/episodes/72.xml'
-      );
-      assert.equal(
-        episodeLocs[143],
-        'https://kano-drama.live/sitemaps/v2/episodes/144.xml'
-      );
-      assert.equal(
-        googlebotIndexXml.includes('/sitemaps/v2/episodes/145.xml'),
-        false,
-        'Index must not include old/out-of-range sitemap 145.xml'
-      );
-      assert.equal(
-        googlebotIndexXml.includes('/sitemaps/v2/episodes/575.xml'),
-        false,
-        'Index must not include old 575-part sitemap URLs'
-      );
+      assert.equal(indexLocs.length, 5, `Large catalog must stay capped at 5 child sitemaps, got ${indexLocs.length}`);
+      assert.deepEqual(indexLocs, [
+        'https://kano-drama.live/sitemaps/static.xml',
+        'https://kano-drama.live/sitemaps/dramas-1.xml',
+        'https://kano-drama.live/sitemaps/dramas-2.xml',
+        'https://kano-drama.live/sitemaps/dramas-3.xml',
+        'https://kano-drama.live/sitemaps/dramas-4.xml',
+      ]);
 
-      // Verify static.xml + ALL 144 episode sitemaps (including first, middle, last) return 200 valid XML with exact pagination & unique URLs
-      const staticRes = await fetch(`${base}/sitemaps/v2/static.xml`, {
+      const staticRes = await fetch(`${base}/sitemaps/static.xml`, {
         headers: { 'User-Agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)' },
       });
       assert.equal(staticRes.status, 200);
-      assert.match(staticRes.headers.get('content-type') || '', /^application\/xml/i);
       const staticXml = await staticRes.text();
       assert.ok(staticXml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
       assert.match(staticXml, /<urlset\b/);
-      assert.match(staticXml, /<\/urlset>\s*$/);
 
-      const allUniqueEpisodeUrls = new Set<string>();
-      for (let batchStart = 1; batchStart <= 144; batchStart += 24) {
-        const batchEnd = Math.min(144, batchStart + 23);
-        const batch = [];
-        for (let p = batchStart; p <= batchEnd; p++) {
-          batch.push(
-            fetch(`${base}/sitemaps/v2/episodes/${p}.xml`, {
-              headers: { 'User-Agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)' },
-            }).then(async (r) => ({
-              p,
-              status: r.status,
-              ct: r.headers.get('content-type') || '',
-              etag: r.headers.get('etag') || '',
-              xml: await r.text(),
-            }))
-          );
-        }
-        const results = await Promise.all(batch);
-        for (const item of results) {
-          assert.equal(item.status, 200, `Child sitemap ${item.p}.xml returned ${item.status}`);
-          assert.match(item.ct, /^application\/xml;\s*charset=utf-8$/i);
-          assert.match(item.etag, /10000/);
-          assert.ok(item.xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
-          assert.match(item.xml, /<urlset\b/);
-          assert.match(item.xml, /<\/urlset>\s*$/);
-          assert.ok(
-            Buffer.byteLength(item.xml, 'utf8') < 45 * 1024 * 1024,
-            `Part ${item.p}.xml exceeds 45 MB`
-          );
-          assert.doesNotMatch(item.xml, /<html|<!doctype/i);
-          const locs = Array.from(item.xml.matchAll(/<loc>([^<]+)<\/loc>/g)).map((m) => m[1]);
-          const expectedCount: number = item.p < 144 ? 10000 : 7500;
-          assert.equal(locs.length, expectedCount, `Part ${item.p}.xml should have ${expectedCount} URLs`);
-          for (const loc of locs) {
-            assert.equal(allUniqueEpisodeUrls.has(loc), false, `Duplicate URL ${loc} in part ${item.p}`);
-            allUniqueEpisodeUrls.add(loc);
-          }
+      const allUniqueDetailUrls = new Set<string>();
+      for (let p = 1; p <= 4; p++) {
+        const partRes = await fetch(`${base}/sitemaps/dramas-${p}.xml`, {
+          headers: { 'User-Agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)' },
+        });
+        assert.equal(partRes.status, 200, `dramas-${p}.xml returned ${partRes.status}`);
+        assert.match(partRes.headers.get('content-type') || '', /^application\/xml;\s*charset=utf-8$/i);
+        const xml = await partRes.text();
+        assert.ok(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
+        assert.ok(Buffer.byteLength(xml, 'utf8') < 45 * 1024 * 1024);
+        assert.doesNotMatch(xml, /\/watch\/|\?ep=/i);
+        const locs = Array.from(xml.matchAll(/<loc>([^<]+)<\/loc>/g)).map((m) => m[1]);
+        assert.equal(locs.length, 11_500, `dramas-${p}.xml should have 11,500 URLs`);
+        for (const loc of locs) {
+          assert.equal(allUniqueDetailUrls.has(loc), false, `Duplicate URL ${loc} in dramas-${p}.xml`);
+          allUniqueDetailUrls.add(loc);
         }
       }
-      assert.equal(allUniqueEpisodeUrls.size, 1_437_500);
+      assert.equal(allUniqueDetailUrls.size, 46_000);
 
-      // Part 145 and legacy part 575 must return XML 404
-      for (const oldPage of [145, 575]) {
-        const overflowRes = await fetch(`${base}/sitemaps/v2/episodes/${oldPage}.xml`);
-        assert.equal(overflowRes.status, 404, `episodes/${oldPage}.xml must return 404`);
+      // dramas-5.xml and deprecated v2 endpoints must return XML 404
+      for (const badPath of ['/sitemaps/dramas-5.xml', '/sitemaps/v2/episodes/1.xml']) {
+        const overflowRes = await fetch(`${base}${badPath}`);
+        assert.equal(overflowRes.status, 404, `${badPath} must return 404`);
         assert.match(overflowRes.headers.get('content-type') || '', /^application\/xml/i);
-        const overflowXml = await overflowRes.text();
-        assert.doesNotMatch(overflowXml, /<html|<!doctype/i);
       }
 
-      // Even if catalog version bumps while PostgreSQL subsequently fails/times out,
-      // the full 144-part sitemap cache must NOT be replaced by a degraded partial fallback!
+      // Healthy 5-child sitemap cache must survive transient PostgreSQL timeouts without downgrading
       simulateCatalogDbError = true;
       await clearHomeCatalogCache({ includeApiFeedCache: false });
       const indexAfterTransientDbErr = await fetch(`${base}/sitemap.xml`, {
@@ -2179,13 +1983,13 @@ test('12. Large 144-part catalog (1,437,500 URLs @ 10,000/file) serves /sitemap.
       assert.equal(indexAfterTransientDbErr.status, 200);
       const degradedCheckXml = await indexAfterTransientDbErr.text();
       assert.ok(
-        degradedCheckXml.includes('/sitemaps/v2/episodes/144.xml'),
-        'Healthy 144-part sitemap cache must survive transient catalog DB failures without downgrading'
+        degradedCheckXml.includes('/sitemaps/dramas-4.xml'),
+        'Healthy compact sitemap cache must survive transient catalog DB failures without downgrading'
       );
-      const ep144AfterErr = await fetch(`${base}/sitemaps/v2/episodes/144.xml`, {
+      const part4AfterErr = await fetch(`${base}/sitemaps/dramas-4.xml`, {
         headers: { 'User-Agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)' },
       });
-      assert.equal(ep144AfterErr.status, 200);
+      assert.equal(part4AfterErr.status, 200);
     }
   );
 });
@@ -2386,29 +2190,32 @@ test('13. Full SEO Audit Fixes: robots.txt allows catalog APIs, /trending & sect
     async (base) => {
       await clearHomeCatalogCache({ includeApiFeedCache: false });
 
-      // 13a. robots.txt allows public SEO/catalog APIs needed for Googlebot rendering while keeping private endpoints blocked
+      // 13a. robots.txt allows public pages, /*/detail/, /sitemap.xml, /sitemaps/, /api/og while disallowing watch/private/internal/api routes
       const robotsRes = await fetch(`${base}/robots.txt`);
       assert.equal(robotsRes.status, 200);
       const robotsTxt = await robotsRes.text();
-      for (const allowedApi of [
-        'Allow: /api/home',
-        'Allow: /api/trending',
-        'Allow: /api/seo/landing',
-        'Allow: /api/catalog/filter',
-        'Allow: /api/drama/resolve',
-        'Allow: /api/lk21/detail',
-        'Allow: /api/lookseries/detail',
+      for (const allowedRule of [
+        'Allow: /',
+        'Allow: /*/detail/',
+        'Allow: /sitemap.xml',
+        'Allow: /sitemaps/',
+        'Allow: /api/og',
       ]) {
-        assert.ok(robotsTxt.includes(allowedApi), `robots.txt missing ${allowedApi}`);
+        assert.ok(robotsTxt.includes(allowedRule), `robots.txt missing ${allowedRule}`);
       }
       for (const disallowedPath of [
-        'Disallow: /api/mola',
-        'Disallow: /api/stream',
-        'Disallow: /api/proxy',
+        'Disallow: /*/watch/',
+        'Disallow: /watch/',
+        'Disallow: /account',
+        'Disallow: /dashboard',
+        'Disallow: /watchlist',
+        'Disallow: /_serverFn/',
         'Disallow: /api/',
       ]) {
         assert.ok(robotsTxt.includes(disallowedPath), `robots.txt missing ${disallowedPath}`);
       }
+      assert.equal(robotsTxt.includes('Allow: /api/home'), false);
+      assert.match(robotsTxt.trim(), /Sitemap:\s*https:\/\/kano-drama\.live\/sitemap\.xml$/);
 
       // 13b. Collection routes (/trending, /latest, /vip, /explore, /movies, /providers) render real SSR links + ItemList JSON-LD for Googlebot Smartphone
       const googlebotMobileHeaders = {
@@ -2479,19 +2286,20 @@ test('13. Full SEO Audit Fixes: robots.txt allows catalog APIs, /trending & sect
         );
       }
 
-      // 13e. Unverified LK21 list feed movies must NOT enter /sitemaps/v2/episodes/1.xml
-      const ep1Res = await fetch(`${base}/sitemaps/v2/episodes/1.xml`, {
+      // 13e. Unverified LK21 list feed movies must NOT enter /sitemaps/dramas-1.xml
+      const dramas1Res = await fetch(`${base}/sitemaps/dramas-1.xml`, {
         headers: googlebotMobileHeaders,
       });
-      assert.equal(ep1Res.status, 200);
-      const ep1Xml = await ep1Res.text();
-      assert.ok(ep1Xml.includes('https://kano-drama.live/movie/detail/verified-cinema-hit-2025'));
-      assert.ok(ep1Xml.includes('https://kano-drama.live/movie/detail/ls-777123-lookseries-hit'));
+      assert.equal(dramas1Res.status, 200);
+      const dramas1Xml = await dramas1Res.text();
+      assert.ok(dramas1Xml.includes('https://kano-drama.live/movie/detail/verified-cinema-hit-2025'));
+      assert.ok(dramas1Xml.includes('https://kano-drama.live/movie/detail/ls-777123-lookseries-hit'));
       assert.equal(
-        ep1Xml.includes('unverified-broken-lk21-feed-2024'),
+        dramas1Xml.includes('unverified-broken-lk21-feed-2024'),
         false,
-        'Unverified LK21 list entry with detail_verified=FALSE must not appear in episode sitemap'
+        'Unverified LK21 list entry with detail_verified=FALSE must not appear in dramas sitemap'
       );
+      assert.doesNotMatch(dramas1Xml, /\/watch\/|\?ep=/i);
     }
   );
 });
