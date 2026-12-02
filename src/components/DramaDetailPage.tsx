@@ -30,9 +30,14 @@ import {
 } from '../services/movieService';
 import {
   saveDramaLookupCache,
+  slugifyDramaTitle,
   syncDramaDocumentSeo,
 } from '../utils/seo';
-import { formatProviderDisplayName } from '../i18n/helpers';
+import {
+  DEFAULT_SITE_ORIGIN,
+  formatProviderDisplayName,
+} from '../i18n/helpers';
+import { getProviderRouteSlug } from '../constants/providerLogos';
 import { ProviderBadge } from './ProviderBadge';
 import { DramaCard } from './DramaCard';
 import { DetailPageSkeleton } from './SkeletonCard';
@@ -103,6 +108,7 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
   const [imgFailed, setImgFailed] = useState<boolean>(false);
   const [shareOpen, setShareOpen] = useState<boolean>(false);
   const [hoverStar, setHoverStar] = useState<number>(0);
+  const [fetchedRelated, setFetchedRelated] = useState<DramaItem[]>([]);
 
   const effectiveProvider: MediaProviderName =
     drama?.provider ?? providerHint ?? 'DramaBoxV2';
@@ -253,6 +259,57 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
     void refreshDramaStats(drama.bookId, drama.provider);
   }, [drama, episodes, language, refreshDramaStats]);
 
+  useEffect(() => {
+    if (!drama || relatedDramas.length > 0) {
+      setFetchedRelated([]);
+      return;
+    }
+    let cancelled = false;
+    const loadFallbackRelated = async () => {
+      try {
+        const params = new URLSearchParams({
+          limit: '12',
+          sort: 'popular',
+          offset: '0',
+        });
+        if (drama.tags && drama.tags[0]) {
+          params.set('genre', drama.tags[0]);
+        }
+        const res = await fetch(`/api/catalog/filter?${params.toString()}`);
+        let items: DramaItem[] = [];
+        if (res.ok) {
+          const json = (await res.json()) as { items?: DramaItem[] };
+          if (Array.isArray(json.items)) items = json.items;
+        }
+        if (items.length < 4 && drama.tags && drama.tags[0]) {
+          const fallbackRes = await fetch('/api/catalog/filter?limit=12&sort=popular&offset=0');
+          if (fallbackRes.ok) {
+            const fallbackJson = (await fallbackRes.json()) as { items?: DramaItem[] };
+            if (Array.isArray(fallbackJson.items)) {
+              const seen = new Set(items.map((d) => `${d.provider}:${d.bookId}`));
+              for (const cand of fallbackJson.items) {
+                const key = `${cand.provider}:${cand.bookId}`;
+                if (!seen.has(key)) {
+                  seen.add(key);
+                  items.push(cand);
+                }
+              }
+            }
+          }
+        }
+        if (!cancelled && items.length > 0) {
+          setFetchedRelated(items);
+        }
+      } catch {
+        // Ignore network errors on fallback related load
+      }
+    };
+    void loadFallbackRelated();
+    return () => {
+      cancelled = true;
+    };
+  }, [drama, relatedDramas.length]);
+
   const effectiveEpisodes: EpisodeItem[] = useMemo(() => {
     if (episodes.length > 0) return episodes;
     const count = Math.max(1, drama?.chapterCount || 1);
@@ -265,11 +322,12 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
   }, [episodes, drama?.chapterCount, drama?.isVip, drama?.title, bookId, isMovie]);
 
   const relatedItems = useMemo(() => {
-    if (!drama || relatedDramas.length === 0) return [];
+    const sourceRelated = relatedDramas.length > 0 ? relatedDramas : fetchedRelated;
+    if (!drama || sourceRelated.length === 0) return [];
     const targetTags = new Set(
       (drama.tags || []).map((tg) => tg.toLowerCase())
     );
-    return relatedDramas
+    return sourceRelated
       .filter(
         (d) =>
           !(d.bookId === drama.bookId && d.provider === drama.provider) &&
@@ -296,7 +354,7 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
         return 0;
       })
       .slice(0, 10);
-  }, [drama, relatedDramas, isMovie]);
+  }, [drama, relatedDramas, fetchedRelated, isMovie]);
 
   if (loading && !drama) {
     return <DetailPageSkeleton />;
@@ -315,14 +373,18 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
           <p className="text-sm text-[#A1A1AA] leading-relaxed">
             {t.detail.notFoundDesc}
           </p>
-          <button
-            type="button"
-            onClick={onBackHome}
+          <a
+            href={`${DEFAULT_SITE_ORIGIN}/`}
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+              e.preventDefault();
+              onBackHome();
+            }}
             className="inline-flex items-center gap-2 px-6 py-3 rounded-full cd-accent-bg text-sm font-bold text-white shadow-lg"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>{t.sections.backToHome}</span>
-          </button>
+          </a>
         </div>
       </section>
     );
@@ -352,14 +414,18 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
     <section className="max-w-[1440px] mx-auto px-3 sm:px-8 pt-4 pb-20 space-y-5">
       {/* Top Action Bar */}
       <div className="flex items-center justify-between gap-2.5">
-        <button
-          type="button"
-          onClick={onBackHome}
+        <a
+          href={`${DEFAULT_SITE_ORIGIN}/explore`}
+          onClick={(e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+            e.preventDefault();
+            onBackHome();
+          }}
           className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-full bg-[#141418] hover:bg-[#1D1D24] border border-white/10 text-xs sm:text-sm font-semibold text-white transition-colors"
         >
           <ArrowLeft className="w-4 h-4" />
           <span>{t.sections.backToBrowse}</span>
-        </button>
+        </a>
 
         <div className="flex items-center gap-2">
           <button
@@ -465,17 +531,25 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
           {/* Tags */}
           {drama.tags && drama.tags.length > 0 && (
             <div className="flex flex-wrap justify-center gap-1.5 mb-4">
-              {drama.tags.slice(0, 8).map((tag) => (
-                <button
-                  key={tag}
-                  type="button"
-                  onClick={() => onSelectTag?.(tag)}
-                  className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white/5 hover:bg-white/15 border border-white/10 text-xs font-medium text-[#D4D4D8] hover:text-white transition-colors"
-                >
-                  <Tag className="w-3 h-3 text-[#D4AF37]" />
-                  <span>{tag}</span>
-                </button>
-              ))}
+              {drama.tags.slice(0, 8).map((tag) => {
+                const tagSlug = slugifyDramaTitle(tag);
+                return (
+                  <a
+                    key={tag}
+                    href={`${DEFAULT_SITE_ORIGIN}/tag/${encodeURIComponent(tagSlug)}`}
+                    onClick={(e) => {
+                      if (!onSelectTag) return;
+                      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                      e.preventDefault();
+                      onSelectTag(tag);
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white/5 hover:bg-white/15 border border-white/10 text-xs font-medium text-[#D4D4D8] hover:text-white transition-colors"
+                  >
+                    <Tag className="w-3 h-3 text-[#D4AF37]" />
+                    <span>{tag}</span>
+                  </a>
+                );
+              })}
             </div>
           )}
 
@@ -483,7 +557,13 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
           <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-xs text-[#A1A1AA] mb-6">
             <span className="inline-flex items-center gap-1">
               <Tv className="w-3.5 h-3.5 text-[#D4AF37]" />
-              {t.detail.providerLabel}: {formatProviderDisplayName(drama.provider)}
+              {t.detail.providerLabel}:{' '}
+              <a
+                href={`${DEFAULT_SITE_ORIGIN}/provider/${getProviderRouteSlug(drama.provider)}`}
+                className="text-white/90 hover:text-white underline-offset-4 hover:underline transition-colors"
+              >
+                {formatProviderDisplayName(drama.provider)}
+              </a>
             </span>
             <span className="inline-flex items-center gap-1">
               <Globe className="w-3.5 h-3.5 text-[#D4AF37]" />

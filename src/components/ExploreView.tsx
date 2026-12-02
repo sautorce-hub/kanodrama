@@ -18,6 +18,7 @@ import { CarouselSkeleton, SkeletonCard } from './SkeletonCard';
 import { ProviderEndpointSection } from './ProviderEndpointSection';
 import { useDramaContext } from '../context/DramaContext';
 import { DEFAULT_SITE_ORIGIN } from '../i18n/helpers';
+import { getProviderRouteSlug } from '../constants/providerLogos';
 import { slugifyDramaTitle } from '../utils/seo';
 import {
   ALL_PROVIDER_ADAPTERS,
@@ -249,21 +250,29 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onOpenProviderHub}
+            <a
+              href={`${DEFAULT_SITE_ORIGIN}/providers`}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                e.preventDefault();
+                onOpenProviderHub();
+              }}
               className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-full bg-[var(--cd-surface)] border border-[var(--cd-border)] hover:border-[var(--cd-accent)] text-xs font-semibold text-white transition-colors"
             >
               <Layers className="w-3.5 h-3.5 cd-accent-text" />
               <span>{t.providers.hubTitle}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onSelectTab('home')}
-              className="px-4 py-2 min-h-[40px] rounded-full bg-[var(--cd-surface)] border border-[var(--cd-border)] hover:border-white/30 text-xs font-medium text-white transition-colors"
+            </a>
+            <a
+              href={`${DEFAULT_SITE_ORIGIN}/`}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                e.preventDefault();
+                onSelectTab('home');
+              }}
+              className="inline-flex items-center px-4 py-2 min-h-[40px] rounded-full bg-[var(--cd-surface)] border border-[var(--cd-border)] hover:border-white/30 text-xs font-medium text-white transition-colors"
             >
               {t.sections.backToHome}
-            </button>
+            </a>
           </div>
         </div>
 
@@ -520,6 +529,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
             myListIds={myListIds}
             onRetry={() => onRetryFeed('DramaBoxV2', 'rank')}
             onSeeAll={() => onSelectTab('ranking')}
+            seeAllHref="/trending"
             onSelectDrama={onSelectDrama}
             onQuickPlay={onQuickPlay}
             onToggleMyList={onToggleMyList}
@@ -535,6 +545,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
             myListIds={myListIds}
             onRetry={() => onRetryFeed('NetShort', 'rank')}
             onSeeAll={() => onSelectTab('ranking')}
+            seeAllHref="/trending"
             onSelectDrama={onSelectDrama}
             onQuickPlay={onQuickPlay}
             onToggleMyList={onToggleMyList}
@@ -551,6 +562,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
               myListIds={myListIds}
               onRetry={() => onRetryFeed('AnyReel', 'rank')}
               onSeeAll={() => onSelectTab('ranking')}
+              seeAllHref="/trending"
               onSelectDrama={onSelectDrama}
               onQuickPlay={onQuickPlay}
               onToggleMyList={onToggleMyList}
@@ -566,6 +578,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
               myListIds={myListIds}
               onRetry={() => onRetryFeed('MeloLoV2', 'rank')}
               onSeeAll={() => onSelectTab('ranking')}
+              seeAllHref="/trending"
               onSelectDrama={onSelectDrama}
               onQuickPlay={onQuickPlay}
               onToggleMyList={onToggleMyList}
@@ -627,6 +640,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
               myListIds={myListIds}
               onRetry={onRetryCore}
               onSeeAll={() => onSelectTab('terbaru')}
+              seeAllHref="/latest"
               onSelectDrama={onSelectDrama}
               onQuickPlay={onQuickPlay}
               onToggleMyList={onToggleMyList}
@@ -644,6 +658,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
               myListIds={myListIds}
               onRetry={() => onRetryFeed('DramaBoxV2', 'vip')}
               onSeeAll={() => onSelectTab('vip')}
+              seeAllHref="/vip"
               onSelectDrama={onSelectDrama}
               onQuickPlay={onQuickPlay}
               onToggleMyList={onToggleMyList}
@@ -662,6 +677,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                 myListIds={myListIds}
                 onRetry={() => onRetryFeed('NetShort', 'anime')}
                 onSeeAll={() => onSelectTab('anime')}
+                seeAllHref="/explore"
                 onSelectDrama={onSelectDrama}
                 onQuickPlay={onQuickPlay}
                 onToggleMyList={onToggleMyList}
@@ -678,6 +694,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                 myListIds={myListIds}
                 onRetry={() => onRetryFeed('DramaBoxV2', 'dubbing')}
                 onSeeAll={() => onSelectTab('dubbing')}
+                seeAllHref="/explore"
                 onSelectDrama={onSelectDrama}
                 onQuickPlay={onQuickPlay}
                 onToggleMyList={onToggleMyList}
@@ -706,6 +723,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                         onSelectProvider(provName);
                         window.scrollTo({ top: 0, behavior: 'smooth' });
                       }}
+                      seeAllHref={`/provider/${getProviderRouteSlug(provName)}`}
                       onSelectDrama={onSelectDrama}
                       onQuickPlay={onQuickPlay}
                       onToggleMyList={onToggleMyList}

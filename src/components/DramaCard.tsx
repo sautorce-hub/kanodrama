@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Play, Plus, Check, Film, Crown, X, Heart, Flame, TrendingUp } from 'lucide-react';
 import { ProviderBadge } from './ProviderBadge';
 import { useDramaContext } from '../context/DramaContext';
+import { DEFAULT_SITE_ORIGIN } from '../i18n/helpers';
 import { getDramaPath, getWatchPath } from '../utils/seo';
 import type { BadgeStyle, DramaItem } from '../types/drama';
 
@@ -67,6 +68,7 @@ export const DramaCard: React.FC<DramaCardProps> = ({
     drama.provider,
     drama.slug
   );
+  const canonicalDetailHref = `${DEFAULT_SITE_ORIGIN}${detailHref}`;
   const watchHref = getWatchPath(
     drama.bookId,
     drama.title,
@@ -74,6 +76,7 @@ export const DramaCard: React.FC<DramaCardProps> = ({
     drama.slug,
     continueEpisode ?? 1
   );
+  const canonicalWatchHref = `${DEFAULT_SITE_ORIGIN}${watchHref}`;
 
   const liveStats = getDramaLiveStats(drama.bookId, drama.provider);
   const effectiveDailyViews = liveStats?.dailyViews ?? drama.dailyViews ?? 0;
@@ -109,7 +112,7 @@ export const DramaCard: React.FC<DramaCardProps> = ({
         }`}
       >
         <a
-          href={detailHref}
+          href={canonicalDetailHref}
           onClick={(e) => {
             if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
             e.preventDefault();
@@ -119,7 +122,9 @@ export const DramaCard: React.FC<DramaCardProps> = ({
           className={`absolute inset-y-0 right-0 ${
             showRank && !fluid ? 'left-4 sm:left-6' : 'left-0'
           } z-10 rounded-xl cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cd-accent)]`}
-        />
+        >
+          <span className="sr-only">{drama.title}</span>
+        </a>
 
         {/* Vertical Portrait Poster Container (Strict 2:3 Ratio, Crisp object-cover) */}
         <div className="relative w-full aspect-[2/3] rounded-xl overflow-hidden bg-[#121216] border border-[var(--cd-border)] transition-all duration-200 ease-out md:group-hover:scale-[1.02] group-hover:border-[var(--cd-accent)] group-hover:shadow-xl pointer-events-none">
@@ -269,7 +274,7 @@ export const DramaCard: React.FC<DramaCardProps> = ({
           {/* Hover Play Center Button */}
           <div className="absolute inset-0 z-20 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none">
             <a
-              href={watchHref}
+              href={canonicalWatchHref}
               onClick={(e) => {
                 if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
                   e.stopPropagation();

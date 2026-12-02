@@ -796,43 +796,43 @@ const SECTION_SEO_COPY: Record<
       path: '/',
       title: 'KanoDrama — Nonton Drama Pendek, Serial Asia & Film Sub Indo HD',
       description:
-        'Nonton online drama pendek, drama China & Korea, serta film sub Indo full episode HD gratis tanpa iklan di KanoDrama. Raih poin reward harian!',
+        'Nonton & streaming drama pendek, drama China & Korea, serta film sub Indo episode lengkap gratis tanpa iklan plus sinopsis & poin reward di KanoDrama.',
     },
     movies: {
       path: '/movies',
       title: 'Nonton Film Sub Indo HD Gratis Tanpa Iklan — Sinema Asia | KanoDrama',
       description:
-        'Nonton online ribuan film Full HD, film Korea, Asia & box office sub Indo gratis tanpa iklan di KanoDrama. Resolusi jernih & subtitle lengkap.',
+        'Nonton & streaming film HD, film Korea, Asia & serial sub Indo episode lengkap gratis tanpa iklan plus sinopsis di KanoDrama.',
     },
     explore: {
       path: '/explore',
       title: 'Jelajahi Drama Pendek & Short Drama Sub Indo per Genre HD | KanoDrama',
       description:
-        'Cari drama pendek China & Korea dari 82+ platform per genre CEO, Romansa, Balas Dendam, Fantasi, full episode tamat & rating tertinggi di KanoDrama.',
+        'Jelajahi & nonton drama pendek sub Indo per genre CEO, Romansa, Balas Dendam, baca sinopsis & episode lengkap streaming drama HD di KanoDrama.',
     },
     providers: {
       path: '/providers',
       title: 'Daftar 82+ Provider Drama Pendek & Short Drama Sub Indo HD | KanoDrama',
       description:
-        'Jelajahi 82+ platform drama pendek resmi termasuk DramaBox V2, MeloLo V2, NetShort & ReelShort V2. Nonton online full episode Sub Indo HD di KanoDrama.',
+        'Jelajahi 82+ platform resmi seperti DramaBox V2, MeloLo V2 & NetShort. Nonton drama sub Indo episode lengkap & streaming HD di KanoDrama.',
     },
     trending: {
       path: '/trending',
       title: 'Drama Pendek Trending Hari Ini — Top Viral Sub Indo HD | KanoDrama',
       description:
-        'Nonton online drama pendek viral #1 dan serial mini China serta Korea terpopuler hari ini full episode gratis tanpa iklan HD Sub Indo di KanoDrama.',
+        'Nonton drama pendek viral #1 hari ini. Streaming drama China & Korea sub Indo episode lengkap HD gratis tanpa iklan plus sinopsis di KanoDrama.',
     },
     latest: {
       path: '/latest',
       title: 'Rilis Drama Pendek Terbaru — Update Full Episode Sub Indo | KanoDrama',
       description:
-        'Nonton online episode terbaru drama pendek, drama China & Korea update harian dari 82+ platform gratis tanpa iklan kualitas HD di KanoDrama.',
+        'Streaming drama pendek & serial Asia rilis terbaru. Nonton drama sub Indo episode lengkap harian HD gratis plus sinopsis di KanoDrama.',
     },
     vip: {
       path: '/vip',
       title: 'Koleksi Drama Pendek VIP Sub Indo — Full Episode Gratis HD | KanoDrama',
       description:
-        'Streaming drama pendek eksklusif VIP bertema CEO, romansa & balas dendam sub Indo full episode gratis tanpa iklan HD dan raih poin di KanoDrama.',
+        'Streaming drama pendek eksklusif VIP tema CEO, romansa & balas dendam sub Indo episode lengkap HD gratis plus sinopsis di KanoDrama.',
     },
     anime: {
       path: '/explore',
@@ -2159,7 +2159,8 @@ export function generateMetadata(
           `${baseTitle} Sub Indo`,
           `Nonton ${baseTitle} Online`,
           `${baseTitle} Full Episode`,
-          `Nonton ${baseTitle} Sub Indo`,
+          `${baseTitle} Episode Lengkap`,
+          `Streaming Drama ${baseTitle}`,
           `Sinopsis ${baseTitle}`,
           ...(input.page === 'movie'
             ? [
@@ -2169,7 +2170,7 @@ export function generateMetadata(
               ]
             : [
                 'Nonton Drama Pendek Sub Indo',
-                'Drama Pendek Online',
+                'Streaming Drama Sub Indo',
                 'Short Drama Sub Indo',
                 'Watch Short Drama Online',
                 'Drama China Sub Indo',
@@ -2389,15 +2390,11 @@ export function generateMetadata(
             'KanoDrama',
             'kano-drama.live',
             lang === 'id' ? 'Nonton Drama Pendek' : 'Watch Short Dramas',
-            lang === 'id' ? 'Short Drama Sub Indo' : 'Drama Pendek Sub Indo',
-            lang === 'id' ? 'Nonton Online Full Episode' : 'Watch Short Drama Online',
-            lang === 'id' ? 'Serial Asia Sub Indo HD' : 'Asian Series Full Episodes HD',
-            lang === 'id'
-              ? 'Drama China & Korea'
-              : 'Chinese & Korean Short Dramas',
-            lang === 'id'
-              ? 'Streaming Gratis Tanpa Iklan'
-              : 'Ad-Free Streaming',
+            lang === 'id' ? 'Streaming Drama Sub Indo' : 'Drama Pendek Sub Indo',
+            lang === 'id' ? 'Short Drama Sub Indo' : 'Watch Short Drama Online',
+            lang === 'id' ? 'Nonton Online Full Episode' : 'Asian Series Full Episodes HD',
+            lang === 'id' ? 'Sinopsis & Episode Lengkap' : 'Chinese & Korean Short Dramas',
+            lang === 'id' ? 'Drama China & Korea' : 'Ad-Free Streaming',
             'DramaBox V2',
             'NetShort',
             'MeloLo V2',

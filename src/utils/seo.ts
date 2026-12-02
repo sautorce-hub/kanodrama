@@ -751,12 +751,13 @@ export function buildDramaJsonLd(
     : [];
 
   const provSlug = getProviderRouteSlug(drama.provider);
+  const isId = lang === 'id';
   const breadcrumbItems: Array<Record<string, unknown>> = [
-    { '@type': 'ListItem', position: 1, name: 'Home', item: `${brandOrigin}/` },
+    { '@type': 'ListItem', position: 1, name: isId ? 'Beranda' : 'Home', item: `${brandOrigin}/` },
     {
       '@type': 'ListItem',
       position: 2,
-      name: isMovie ? 'Movies' : drama.provider,
+      name: isMovie ? (isId ? 'Film HD' : 'Movies') : formatProviderDisplayName(drama.provider),
       item: `${brandOrigin}/${isMovie ? 'movies' : `provider/${provSlug}`}`,
     },
     { '@type': 'ListItem', position: 3, name: drama.title, item: dramaUrl },
@@ -787,8 +788,12 @@ export function buildDramaJsonLd(
           drama.tags.length > 0
             ? drama.tags
             : isMovie
-            ? ['Feature Film']
-            : ['Drama', 'Short Series'],
+            ? isId
+              ? ['Film Layar Lebar']
+              : ['Feature Film']
+            : isId
+              ? ['Drama Pendek', 'Serial Asia']
+              : ['Drama', 'Short Series'],
         ...(drama.director
           ? { director: { '@type': 'Person', name: drama.director } }
           : {}),
@@ -997,20 +1002,35 @@ export function syncSectionDocumentSeo(
     ms: 'Mata & Rujukan',
     tl: 'Puntos at Referral',
   };
-  const sectionLabelMap: Record<string, string> = {
-    movies: 'Movies',
-    explore: 'Explore',
-    providers: 'Providers',
-    trending: 'Trending',
-    latest: 'Latest Releases',
-    vip: 'VIP Originals',
-    anime: 'Anime & Donghua',
-    dubbing: 'Dubbed Series',
-    rewards: rewardsBreadcrumbMap[lang] || rewardsBreadcrumbMap.en,
-    watchlist: 'My Account',
-    dashboard: 'My Account',
-  };
-  const sectionLabel = sectionLabelMap[pageKey] || 'Browse';
+  const isId = lang === 'id';
+  const sectionLabelMap: Record<string, string> = isId
+    ? {
+        movies: 'Film HD',
+        explore: 'Jelajahi',
+        providers: 'Daftar Provider',
+        trending: 'Trending',
+        latest: 'Rilis Terbaru',
+        vip: 'Koleksi VIP',
+        anime: 'Anime & Donghua',
+        dubbing: 'Serial Dubbing Indonesia',
+        rewards: rewardsBreadcrumbMap.id,
+        watchlist: 'Akun Saya',
+        dashboard: 'Akun Saya',
+      }
+    : {
+        movies: 'Movies',
+        explore: 'Explore',
+        providers: 'Providers',
+        trending: 'Trending',
+        latest: 'Latest Releases',
+        vip: 'VIP Originals',
+        anime: 'Anime & Donghua',
+        dubbing: 'Dubbed Series',
+        rewards: rewardsBreadcrumbMap[lang] || rewardsBreadcrumbMap.en,
+        watchlist: 'My Account',
+        dashboard: 'My Account',
+      };
+  const sectionLabel = sectionLabelMap[pageKey] || (isId ? 'Jelajahi' : 'Browse');
   const graph: Array<Record<string, unknown>> = [
     {
       '@type': isCollection ? 'CollectionPage' : 'WebPage',
@@ -1027,7 +1047,7 @@ export function syncSectionDocumentSeo(
     {
       '@type': 'BreadcrumbList',
       itemListElement: [
-        { '@type': 'ListItem', position: 1, name: 'Home', item: `${origin}/` },
+        { '@type': 'ListItem', position: 1, name: isId ? 'Beranda' : 'Home', item: `${origin}/` },
         { '@type': 'ListItem', position: 2, name: sectionLabel, item: meta.canonicalUrl },
       ],
     },
@@ -1093,6 +1113,8 @@ export function syncProviderDocumentSeo(
 ) {
   const origin = getSeoOrigin();
   const provSlug = getProviderRouteSlug(provider);
+  const displayProvider = formatProviderDisplayName(provider);
+  const isId = lang === 'id';
   const meta = generateMetadata({
     page: 'provider',
     lang,
@@ -1100,11 +1122,11 @@ export function syncProviderDocumentSeo(
     pathname: `/provider/${provSlug}`,
     providerName: provider,
     keywords: [
-      provider,
-      `${provider} Short Drama`,
+      displayProvider,
+      isId ? `Nonton Drama ${displayProvider}` : `${displayProvider} Short Drama`,
+      isId ? `Streaming Drama ${displayProvider} Sub Indo` : 'Watch Vertical Drama Online',
       'KanoDrama',
-      'Kano Drama',
-      'Watch Vertical Drama Online',
+      'kano-drama.live',
     ],
   });
   applyMetadataToDocument(meta, false);
@@ -1126,9 +1148,9 @@ export function syncProviderDocumentSeo(
       {
         '@type': 'BreadcrumbList',
         itemListElement: [
-          { '@type': 'ListItem', position: 1, name: 'Home', item: `${origin}/` },
-          { '@type': 'ListItem', position: 2, name: 'Providers', item: `${origin}/providers` },
-          { '@type': 'ListItem', position: 3, name: provider, item: meta.canonicalUrl },
+          { '@type': 'ListItem', position: 1, name: isId ? 'Beranda' : 'Home', item: `${origin}/` },
+          { '@type': 'ListItem', position: 2, name: isId ? 'Daftar Provider' : 'Providers', item: `${origin}/providers` },
+          { '@type': 'ListItem', position: 3, name: displayProvider, item: meta.canonicalUrl },
         ],
       },
     ],
@@ -1138,6 +1160,7 @@ export function syncProviderDocumentSeo(
 export function syncTagDocumentSeo(tag: string, lang: LanguageCode = 'en') {
   const origin = getSeoOrigin();
   const slug = slugifyDramaTitle(tag);
+  const isId = lang === 'id';
   const meta = generateMetadata({
     page: 'tag',
     lang,
@@ -1164,8 +1187,8 @@ export function syncTagDocumentSeo(tag: string, lang: LanguageCode = 'en') {
       {
         '@type': 'BreadcrumbList',
         itemListElement: [
-          { '@type': 'ListItem', position: 1, name: 'Home', item: `${origin}/` },
-          { '@type': 'ListItem', position: 2, name: 'Explore', item: `${origin}/explore` },
+          { '@type': 'ListItem', position: 1, name: isId ? 'Beranda' : 'Home', item: `${origin}/` },
+          { '@type': 'ListItem', position: 2, name: isId ? 'Jelajahi' : 'Explore', item: `${origin}/explore` },
           { '@type': 'ListItem', position: 3, name: tag, item: meta.canonicalUrl },
         ],
       },
@@ -1234,11 +1257,18 @@ export function syncProgrammaticLandingSeo(
       {
         '@type': 'BreadcrumbList',
         itemListElement: [
-          { '@type': 'ListItem', position: 1, name: 'Home', item: `${origin}/` },
+          { '@type': 'ListItem', position: 1, name: lang === 'id' ? 'Beranda' : 'Home', item: `${origin}/` },
           {
             '@type': 'ListItem',
             position: 2,
-            name: landing.basePath === 'tag' ? 'Tags' : 'Genres',
+            name:
+              landing.basePath === 'tag'
+                ? lang === 'id'
+                  ? 'Topik & Tag'
+                  : 'Tags'
+                : lang === 'id'
+                  ? 'Genre'
+                  : 'Genres',
             item: `${origin}/explore`,
           },
           { '@type': 'ListItem', position: 3, name: landing.h1, item: canonicalUrl },

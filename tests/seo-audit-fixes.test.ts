@@ -23,7 +23,10 @@ import {
   isCacheableMolaDetailOrEpisodePath,
 } from '../server/homeCache';
 import { getLk21Detail } from '../server/lk21Service';
-import { resolveCompliantVideoMeta } from '../server/sitemapService';
+import {
+  clearSitemapServiceCache,
+  resolveCompliantVideoMeta,
+} from '../server/sitemapService';
 import {
   formatCanonicalDate,
   formatCanonicalTime,
@@ -2452,5 +2455,195 @@ test('14. Child sitemap routes (/sitemaps/static.xml and /sitemaps/dramas-1..4.x
     globalThis.fetch = originalFetch;
   }
 });
+
+test('15. Sitemaps never return 503 on DB/upstream outages, Home/Explore/Detail link canonical URLs across melolov2/dramaboxv2/animex, and Indonesian SEO + WIB/UTC rules stay compliant', async (t) => {
+  clearSitemapServiceCache();
+
+  // 15a. Simulate DB query failure on cold start -> /sitemap.xml and /sitemaps/dramas-1..4.xml MUST return 200 XML (never 503), while dramas-5.xml & v2 return 404
+  const failingPool: any = {
+    query: async () => {
+      throw new Error('Simulated PostgreSQL temporary outage');
+    },
+  };
+  _setDbPoolForTest(failingPool);
+  t.after(() => {
+    _setDbPoolForTest(null);
+    clearSitemapServiceCache();
+  });
+
+  await withTestServer(
+    () => new Response(JSON.stringify({ data: [] }), { status: 503 }),
+    async (base) => {
+      for (const path of [
+        '/sitemap.xml',
+        '/sitemaps/static.xml',
+        '/sitemaps/dramas-1.xml',
+        '/sitemaps/dramas-2.xml',
+        '/sitemaps/dramas-3.xml',
+        '/sitemaps/dramas-4.xml',
+      ]) {
+        const res = await fetch(`${base}${path}`, {
+          headers: { 'User-Agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)' },
+        });
+        assert.equal(res.status, 200, `${path} must return 200 even during cold DB/upstream outage`);
+        assert.match(res.headers.get('content-type') || '', /^application\/xml;\s*charset=utf-8$/i);
+        const xml = await res.text();
+        assert.ok(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
+        assert.doesNotMatch(xml, /HouseDrama|house-drama/i);
+      }
+
+      const overflowRes = await fetch(`${base}/sitemaps/dramas-5.xml`);
+      assert.equal(overflowRes.status, 404);
+    }
+  );
+
+  // 15b. Multi-provider catalog (melolov2, dramaboxv2, animex): verify Home, Explore, Trending, Latest, Detail internal links + Indonesian SEO + lastHealthySitemapCache survival
+  clearSitemapServiceCache();
+  let simulateDbOutage = false;
+  const mockCatalogRows = [
+    {
+      slug: 'rahasia-putri-kopi',
+      drama_id: 'ml-101',
+      provider: 'MeloLoV2',
+      title: 'Rahasia Putri Kopi',
+      description: 'Kisah pewaris kedai kopi yang menyembunyikan jati dirinya.',
+      cover: 'https://img.kano-drama.live/ml-101.jpg',
+      chapter_count: 55,
+      genres: ['Romance', 'CEO'],
+      updated_at: new Date('2026-12-02T03:00:00Z'),
+    },
+    {
+      slug: 'takdir-sang-presiden',
+      drama_id: 'db-202',
+      provider: 'DramaBoxV2',
+      title: 'Takdir Sang Presiden',
+      description: 'Konflik keluarga konglomerat dan cinta sejati yang tak terduga.',
+      cover: 'https://img.kano-drama.live/db-202.jpg',
+      chapter_count: 64,
+      genres: ['Romance', 'Revenge'],
+      updated_at: new Date('2026-12-02T03:00:00Z'),
+    },
+    {
+      slug: 'pendekar-pedang-langit',
+      drama_id: 'ax-303',
+      provider: 'AnimeX',
+      title: 'Pendekar Pedang Langit',
+      description: 'Petualangan pendekar muda menaklukkan dunia persilatan.',
+      cover: 'https://img.kano-drama.live/ax-303.jpg',
+      chapter_count: 40,
+      genres: ['Fantasy', 'Action'],
+      updated_at: new Date('2026-12-02T03:00:00Z'),
+    },
+  ];
+
+  const multiProviderPool: any = {
+    query: async (sql: string, params?: any[]) => {
+      if (simulateDbOutage) {
+        throw new Error('Transient PostgreSQL timeout');
+      }
+      if (/CREATE TABLE|CREATE INDEX|ALTER TABLE|SELECT 1/i.test(sql)) {
+        return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      }
+      if (sql.includes('FROM drama_catalog')) {
+        if (sql.includes('WHERE (LOWER(slug) = ANY($1::text[]) OR drama_id = $2)')) {
+          const candidates = (params?.[0] as string[] | undefined)?.map((s) => s.toLowerCase()) ?? [];
+          const hit = mockCatalogRows.find(
+            (r) => candidates.includes(r.slug.toLowerCase()) || r.drama_id === String(params?.[1] || '')
+          );
+          return { rows: hit ? [hit] : [], rowCount: hit ? 1 : 0 };
+        }
+        return { rows: mockCatalogRows, rowCount: mockCatalogRows.length };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+  _setDbPoolForTest(multiProviderPool);
+
+  await withTestServer(
+    (url) => {
+      if (url.includes('/melolov2/detail') || url.includes('/dramaboxv2/detail') || url.includes('/animex/detail')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              bookId: 'ml-101',
+              bookName: 'Rahasia Putri Kopi',
+              coverWap: 'https://img.kano-drama.live/ml-101.jpg',
+              introduction: 'Kisah pewaris kedai kopi yang menyembunyikan jati dirinya.',
+              chapterCount: 55,
+              tags: ['Romance', 'CEO'],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+    async (base) => {
+      // Populate healthy sitemap cache first, then simulate DB outage & confirm 200 healthy XML survives
+      const healthyDramas1 = await fetch(`${base}/sitemaps/dramas-1.xml`);
+      assert.equal(healthyDramas1.status, 200);
+      const healthyXml = await healthyDramas1.text();
+      assert.ok(healthyXml.includes('https://kano-drama.live/melolov2/detail/rahasia-putri-kopi'));
+      assert.ok(healthyXml.includes('https://kano-drama.live/dramaboxv2/detail/takdir-sang-presiden'));
+      assert.ok(healthyXml.includes('https://kano-drama.live/animex/detail/pendekar-pedang-langit'));
+
+      simulateDbOutage = true;
+      clearSitemapServiceCache(); // Even if TTL record is cleared, verify DB outage never yields 503
+      const outageIndex = await fetch(`${base}/sitemap.xml`);
+      assert.equal(outageIndex.status, 200);
+      simulateDbOutage = false;
+
+      // Verify Home, Explore, Trending, Latest, and MeloLoV2/DramaBoxV2/AnimeX Detail internal linking & Indonesian SEO
+      const googlebotHeaders = { 'User-Agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)' };
+      const [homeHtml, exploreHtml, trendingHtml, latestHtml, detailHtml] = await Promise.all([
+        fetch(`${base}/?lang=id`, { headers: googlebotHeaders }).then((r) => r.text()),
+        fetch(`${base}/explore?lang=id`, { headers: googlebotHeaders }).then((r) => r.text()),
+        fetch(`${base}/trending?lang=id`, { headers: googlebotHeaders }).then((r) => r.text()),
+        fetch(`${base}/latest?lang=id`, { headers: googlebotHeaders }).then((r) => r.text()),
+        fetch(`${base}/melolov2/detail/rahasia-putri-kopi?lang=id`, { headers: googlebotHeaders }).then((r) => r.text()),
+      ]);
+
+      for (const [label, html] of [
+        ['home', homeHtml],
+        ['explore', exploreHtml],
+        ['trending', trendingHtml],
+        ['latest', latestHtml],
+        ['detail', detailHtml],
+      ] as const) {
+        assert.match(html, /<html[^>]+lang="id"/i, `${label} must set <html lang="id">`);
+        assert.match(html, /property="og:locale"\s+content="id_ID"/i, `${label} must set og:locale=id_ID`);
+        assert.doesNotMatch(html, /HouseDrama|house-drama/i, `${label} must not leak legacy brand`);
+      }
+
+      // Home contains real canonical <a href> links to melolov2, dramaboxv2, and animex detail pages
+      assert.ok(homeHtml.includes('href="https://kano-drama.live/melolov2/detail/rahasia-putri-kopi"'));
+      assert.ok(homeHtml.includes('href="https://kano-drama.live/dramaboxv2/detail/takdir-sang-presiden"'));
+      assert.ok(homeHtml.includes('href="https://kano-drama.live/animex/detail/pendekar-pedang-langit"'));
+
+      // Explore, Trending, Latest, and Detail contain real canonical <a href> links to related dramas
+      assert.ok(exploreHtml.includes('href="https://kano-drama.live/melolov2/detail/rahasia-putri-kopi"'));
+      assert.ok(trendingHtml.includes('href="https://kano-drama.live/dramaboxv2/detail/takdir-sang-presiden"'));
+      assert.ok(latestHtml.includes('href="https://kano-drama.live/animex/detail/pendekar-pedang-langit"'));
+      assert.ok(detailHtml.includes('href="https://kano-drama.live/dramaboxv2/detail/takdir-sang-presiden"'));
+      assert.ok(detailHtml.includes('href="https://kano-drama.live/animex/detail/pendekar-pedang-langit"'));
+
+      // Detail Indonesian SEO keywords & headings
+      assert.match(detailHtml, /Sinopsis &amp; Episode Lengkap/i);
+      assert.match(detailHtml, /Streaming Drama Rahasia Putri Kopi/i);
+      assert.match(detailHtml, /Rahasia Putri Kopi Episode Lengkap/i);
+      assert.match(homeHtml, /streaming drama/i);
+      assert.match(homeHtml, /sinopsis/i);
+      assert.match(homeHtml, /episode lengkap/i);
+
+      // WIB for Indonesian vs UTC for English/other
+      assert.equal(getCanonicalTimeZone('id'), 'Asia/Jakarta');
+      assert.equal(getCanonicalTimeZone('en'), 'UTC');
+    }
+  );
+});
+
 
 

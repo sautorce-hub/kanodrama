@@ -9,6 +9,7 @@ import {
 import { DramaCard } from './DramaCard';
 import { SkeletonCard } from './SkeletonCard';
 import { useDramaContext } from '../context/DramaContext';
+import { DEFAULT_SITE_ORIGIN } from '../i18n/helpers';
 import type { BadgeStyle, DramaItem } from '../types/drama';
 
 interface CarouselRowProps {
@@ -30,6 +31,7 @@ interface CarouselRowProps {
   onRetry: () => void;
   onLoadMore?: () => void;
   onSeeAll?: () => void;
+  seeAllHref?: string;
   onSelectDrama: (drama: DramaItem) => void;
   onQuickPlay: (drama: DramaItem) => void;
   onToggleMyList: (drama: DramaItem) => void;
@@ -52,6 +54,7 @@ export const CarouselRow: React.FC<CarouselRowProps> = ({
   onRetry,
   onLoadMore,
   onSeeAll,
+  seeAllHref,
   onSelectDrama,
   onQuickPlay,
   onToggleMyList,
@@ -110,13 +113,31 @@ export const CarouselRow: React.FC<CarouselRowProps> = ({
             </button>
           )}
           {onSeeAll && (
-            <button
-              type="button"
-              onClick={onSeeAll}
-              className="text-xs font-semibold cd-accent-text hover:opacity-80 transition-opacity whitespace-nowrap"
-            >
-              {t.sections.viewAll}
-            </button>
+            seeAllHref ? (
+              <a
+                href={
+                  seeAllHref.startsWith('http')
+                    ? seeAllHref
+                    : `${DEFAULT_SITE_ORIGIN}${seeAllHref}`
+                }
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  onSeeAll();
+                }}
+                className="text-xs font-semibold cd-accent-text hover:opacity-80 transition-opacity whitespace-nowrap"
+              >
+                {t.sections.viewAll}
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={onSeeAll}
+                className="text-xs font-semibold cd-accent-text hover:opacity-80 transition-opacity whitespace-nowrap"
+              >
+                {t.sections.viewAll}
+              </button>
+            )
           )}
         </div>
       </div>

@@ -2524,7 +2524,10 @@ function injectDramaSeoIntoHtml(
   const keywordsList = [
     drama.title,
     isId ? `Nonton ${drama.title} Sub Indo` : `Watch ${drama.title} HD online`,
-    isId ? `Watch ${drama.title} Online` : `Nonton ${drama.title} Sub Indo`,
+    isId ? `Streaming Drama ${drama.title}` : `Nonton ${drama.title} Sub Indo`,
+    isId ? `Sinopsis ${drama.title}` : `${drama.title} Synopsis`,
+    isId ? `${drama.title} Episode Lengkap` : `${drama.title} Full Episodes`,
+    isId ? `Watch ${drama.title} Online` : `Watch ${drama.title} Full Series`,
     'KanoDrama',
     'kano-drama.live',
     providerDisplay,
@@ -2580,6 +2583,7 @@ function injectDramaSeoIntoHtml(
       subs: string;
       cast: string;
       genres: string;
+      synopsisHeading: string;
       watchEp: string;
       episodesTitle: string;
       explore: string;
@@ -2592,11 +2596,12 @@ function injectDramaSeoIntoHtml(
       related: 'Rekomendasi Drama & Film Terkait',
       episodesUnit: 'Episode',
       epDuration: '~1-2 mnt/ep',
-      subs: 'Subtitle Indonesia & Multi-Bahasa',
+      subs: 'Subtitle Indonesia (Sub Indo) & Multi-Bahasa',
       cast: 'Pemeran',
       genres: 'Genre',
+      synopsisHeading: 'Sinopsis & Episode Lengkap',
       watchEp: `Nonton Gratis Episode ${safeEp}`,
-      episodesTitle: 'Daftar Episode',
+      episodesTitle: 'Daftar Episode Lengkap',
       explore: 'Jelajahi Drama',
       providers: 'Direktori Provider',
       movies: 'Film HD',
@@ -2609,6 +2614,7 @@ function injectDramaSeoIntoHtml(
       subs: 'Indonesian & Multi-Language Subtitles',
       cast: 'Cast',
       genres: 'Genres',
+      synopsisHeading: 'Synopsis',
       watchEp: `Watch Free Episode ${safeEp}`,
       episodesTitle: 'Episodes',
       explore: 'Explore Dramas',
@@ -2623,6 +2629,7 @@ function injectDramaSeoIntoHtml(
       subs: '支持多语言字幕',
       cast: '主演',
       genres: '类型',
+      synopsisHeading: '剧情简介',
       watchEp: `免费观看第 ${safeEp} 集`,
       episodesTitle: '剧集列表',
       explore: '探索短剧',
@@ -2637,6 +2644,7 @@ function injectDramaSeoIntoHtml(
       subs: 'Phụ đề Đa ngôn ngữ',
       cast: 'Diễn viên',
       genres: 'Thể loại',
+      synopsisHeading: 'Tóm tắt nội dung',
       watchEp: `Xem Miễn Phí Tập ${safeEp}`,
       episodesTitle: 'Danh sách Tập',
       explore: 'Khám phá Phim',
@@ -2651,6 +2659,7 @@ function injectDramaSeoIntoHtml(
       subs: 'Subtítulos Multi-idioma',
       cast: 'Reparto',
       genres: 'Géneros',
+      synopsisHeading: 'Sinopsis',
       watchEp: `Ver Gratis Episodio ${safeEp}`,
       episodesTitle: 'Episodios',
       explore: 'Explorar Dramas',
@@ -2665,6 +2674,7 @@ function injectDramaSeoIntoHtml(
       subs: '한국어 및 다국어 자막',
       cast: '출연',
       genres: '장르',
+      synopsisHeading: '줄거리',
       watchEp: `${safeEp}화 무료 시청`,
       episodesTitle: '에피소드 목록',
       explore: '드라마 탐색',
@@ -2679,6 +2689,7 @@ function injectDramaSeoIntoHtml(
       subs: '日本語・多言語字幕',
       cast: '出演',
       genres: 'ジャンル',
+      synopsisHeading: 'あらすじ',
       watchEp: `第${safeEp}話を無料視聴`,
       episodesTitle: 'エピソード一覧',
       explore: 'ドラマを探す',
@@ -2693,6 +2704,7 @@ function injectDramaSeoIntoHtml(
       subs: 'ซับไตเติ้ลหลายภาษา',
       cast: 'นักแสดง',
       genres: 'แนวเรื่อง',
+      synopsisHeading: 'เรื่องย่อ',
       watchEp: `ดูฟรี ตอนที่ ${safeEp}`,
       episodesTitle: 'รายการตอน',
       explore: 'สำรวจซีรีส์',
@@ -2707,6 +2719,7 @@ function injectDramaSeoIntoHtml(
       subs: 'Sari Kata Berbilang Bahasa',
       cast: 'Pelakon',
       genres: 'Genre',
+      synopsisHeading: 'Sinopsis',
       watchEp: `Tonton Percuma Episod ${safeEp}`,
       episodesTitle: 'Senarai Episod',
       explore: 'Teroka Drama',
@@ -2721,6 +2734,7 @@ function injectDramaSeoIntoHtml(
       subs: 'Multi-Language Subtitles',
       cast: 'Mga Artista',
       genres: 'Mga Genre',
+      synopsisHeading: 'Buod',
       watchEp: `Panoorin Nang Libre Episode ${safeEp}`,
       episodesTitle: 'Mga Episode',
       explore: 'Mag-explore ng Drama',
@@ -2761,7 +2775,7 @@ function injectDramaSeoIntoHtml(
         url: canonicalUrl,
         inLanguage: meta.inLanguage,
         numberOfEpisodes: epCount,
-        genre: drama.tags.length > 0 ? drama.tags : ['Drama', 'Short Series'],
+        genre: drama.tags.length > 0 ? drama.tags : isId ? ['Drama Pendek', 'Serial Asia'] : ['Drama', 'Short Series'],
         ...(dramaActors.length > 0 ? { actor: dramaActors } : {}),
         containsSeason: {
           '@type': 'TVSeason',
@@ -2864,6 +2878,7 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
       <p><a href="${brandOrigin}/provider/${provSlug}">${escapeHtmlAttr(drama.provider)}</a> · ${epCount} ${escapeHtmlAttr(dLabels.episodesUnit)} · ${escapeHtmlAttr(dLabels.epDuration)} · ${escapeHtmlAttr(dLabels.subs)}</p>
       ${drama.protagonist ? `<p>${escapeHtmlAttr(dLabels.cast)}: ${escapeHtmlAttr(drama.protagonist)}</p>` : ''}
       ${ssrTagLinks ? `<p>${escapeHtmlAttr(dLabels.genres)}: ${ssrTagLinks}</p>` : ''}
+      <h2>${escapeHtmlAttr(dLabels.synopsisHeading)}</h2>
       <p itemprop="description">${escapeHtmlAttr(seriesDescription)}</p>
       <p><a href="${brandOrigin}${escapeHtmlAttr(watchPath)}">${escapeHtmlAttr(dLabels.watchEp)}</a></p>
       <section aria-label="Episodes">
@@ -2871,7 +2886,7 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
         <ul>${ssrEpisodeLinks}</ul>
       </section>
       ${ssrRelatedLinksHtml}
-      <nav aria-label="Catalog Navigation"><a href="${brandOrigin}/explore">${escapeHtmlAttr(dLabels.explore)}</a> · <a href="${brandOrigin}/providers">${escapeHtmlAttr(dLabels.providers)}</a> · <a href="${brandOrigin}/provider/${provSlug}">${escapeHtmlAttr(drama.provider)}</a> · <a href="${brandOrigin}/movies">${escapeHtmlAttr(dLabels.movies)}</a></nav>
+      <nav aria-label="Catalog Navigation"><a href="${brandOrigin}/explore">${escapeHtmlAttr(dLabels.explore)}</a> · <a href="${brandOrigin}/trending">Trending</a> · <a href="${brandOrigin}/providers">${escapeHtmlAttr(dLabels.providers)}</a> · <a href="${brandOrigin}/provider/${provSlug}">${escapeHtmlAttr(drama.provider)}</a> · <a href="${brandOrigin}/movies">${escapeHtmlAttr(dLabels.movies)}</a></nav>
     </article>
   </main>`;
 
@@ -3119,7 +3134,8 @@ function injectMovieSeoIntoHtml(
     isId
       ? `Nonton ${cleanMovieBaseTitle} Sub Indo`
       : `Watch ${cleanMovieBaseTitle} HD online`,
-    `${cleanMovieBaseTitle} full movie HD`,
+    isId ? `Streaming ${cleanMovieBaseTitle} Sub Indo` : `${cleanMovieBaseTitle} full movie HD`,
+    isId ? `Sinopsis ${cleanMovieBaseTitle}` : `${cleanMovieBaseTitle} Synopsis`,
     'KanoDrama',
     'kano-drama.live',
     movieProviderLabel,
@@ -3173,7 +3189,7 @@ function injectMovieSeoIntoHtml(
           inLanguage: meta.inLanguage,
           numberOfEpisodes: episodes.length,
           datePublished: movie.year ? `${movie.year}-01-01` : undefined,
-          genre: movie.genres.length > 0 ? movie.genres : ['Drama', 'Series'],
+          genre: movie.genres.length > 0 ? movie.genres : isId ? ['Drama', 'Serial Asia'] : ['Drama', 'Series'],
           director: movie.director
             ? { '@type': 'Person', name: movie.director }
             : undefined,
@@ -3197,7 +3213,7 @@ function injectMovieSeoIntoHtml(
           countryOfOrigin: movie.area
             ? { '@type': 'Country', name: movie.area }
             : undefined,
-          genre: movie.genres.length > 0 ? movie.genres : ['Feature Film'],
+          genre: movie.genres.length > 0 ? movie.genres : isId ? ['Film Layar Lebar'] : ['Feature Film'],
           director: movie.director
             ? { '@type': 'Person', name: movie.director }
             : undefined,
@@ -3838,17 +3854,21 @@ function buildSsrHomeRootHtml(
     { name: 'GoodShort', slug: 'goodshort' },
     { name: 'DramaWave', slug: 'dramawave' },
     { name: 'FreeReels', slug: 'freereels' },
+    { name: 'AnimeX', slug: 'animex' },
+    { name: 'FlickReels', slug: 'flickreels' },
+    { name: 'ShortMax', slug: 'shortmax' },
+    { name: 'FlexTV', slug: 'flextv' },
   ];
   const featuredItemsHtml =
     featured && (featured.dramas.length > 0 || featured.movies.length > 0)
       ? `<section aria-label="${hCopy.popularTitle}"><h2>${hCopy.popularTitle}</h2><ul>${featured.dramas
-          .slice(0, 12)
+          .slice(0, 36)
           .map(
             (d) =>
               `<li><a href="${brandOrigin}/${getProviderRouteSlug(d.provider)}/detail/${encodeURIComponent(d.slug)}">${escapeHtmlAttr(d.title)}</a></li>`
           )
           .join('')}${featured.movies
-          .slice(0, 6)
+          .slice(0, 8)
           .map(
             (m) =>
               `<li><a href="${brandOrigin}/movie/detail/${encodeURIComponent(m.slug)}">${escapeHtmlAttr(m.title)}</a></li>`
@@ -4328,7 +4348,7 @@ ${buildHreflangLinksHtml(meta.canonicalUrl)}
       <h1>${escapeHtmlAttr(meta.title)}</h1>
       <p>${escapeHtmlAttr(meta.description)}</p>
       ${renderedSectionList}
-      <nav aria-label="Navigation"><a href="${brandOrigin}/">${escapeHtmlAttr(sectionLabelMap.home)}</a> · <a href="${brandOrigin}/explore">${escapeHtmlAttr(sectionLabelMap.explore)}</a> · <a href="${brandOrigin}/movies">${escapeHtmlAttr(sectionLabelMap.movies)}</a> · <a href="${brandOrigin}/providers">${escapeHtmlAttr(sectionLabelMap.providers)}</a> · <a href="${brandOrigin}/trending">${escapeHtmlAttr(sectionLabelMap.trending)}</a> · <a href="${brandOrigin}/rewards">${escapeHtmlAttr(sectionLabelMap.rewards)}</a></nav>
+      <nav aria-label="Navigation"><a href="${brandOrigin}/">${escapeHtmlAttr(sectionLabelMap.home)}</a> · <a href="${brandOrigin}/explore">${escapeHtmlAttr(sectionLabelMap.explore)}</a> · <a href="${brandOrigin}/trending">${escapeHtmlAttr(sectionLabelMap.trending)}</a> · <a href="${brandOrigin}/latest">${escapeHtmlAttr(sectionLabelMap.latest)}</a> · <a href="${brandOrigin}/vip">${escapeHtmlAttr(sectionLabelMap.vip)}</a> · <a href="${brandOrigin}/movies">${escapeHtmlAttr(sectionLabelMap.movies)}</a> · <a href="${brandOrigin}/providers">${escapeHtmlAttr(sectionLabelMap.providers)}</a> · <a href="${brandOrigin}/provider/dramaboxv2">DramaBox V2</a> · <a href="${brandOrigin}/provider/melolov2">MeloLo V2</a> · <a href="${brandOrigin}/provider/netshort">NetShort</a> · <a href="${brandOrigin}/provider/animex">AnimeX</a> · <a href="${brandOrigin}/rewards">${escapeHtmlAttr(sectionLabelMap.rewards)}</a></nav>
     </main>`;
     return injectRootSsrMarkup(withHead, ssrSectionRootHtml);
   }
@@ -9779,29 +9799,45 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
             bookId: cleanText(item.bookId ?? item.id),
             provider,
           });
-          if (!title || !slug || seen.has(slug)) {
+          if (!title || !slug || seen.has(slug.toLowerCase())) {
             continue;
           }
-          seen.add(slug);
+          seen.add(slug.toLowerCase());
           out.push({ title, slug, provider });
-          if (out.length >= 6) break;
+          if (out.length >= 12) break;
         }
       };
 
       if (tags[0]) {
         const filtered = await filterCatalogFromDb({
           genre: tags[0],
-          limit: 10,
+          limit: 14,
           offset: 0,
-        });
+        }).catch(() => ({ items: [] as Array<Record<string, unknown>>, total: 0 }));
         pushItems(filtered.items);
       }
-      if (out.length < 6) {
+      if (out.length < 12) {
         const general = await filterCatalogFromDb({
-          limit: 12,
+          limit: 24,
           offset: 0,
-        });
+        }).catch(() => ({ items: [] as Array<Record<string, unknown>>, total: 0 }));
         pushItems(general.items);
+      }
+      if (out.length < 12) {
+        const peekHome = await peekCachedHomeDataForSsr('id', 'All').catch(() => null);
+        if (peekHome) {
+          pushItems([
+            ...(peekHome.trendingTop ?? []),
+            ...(peekHome.hotReleases ?? []),
+            ...(peekHome.catalogGrid ?? []),
+          ] as unknown as Array<Record<string, unknown>>);
+        }
+      }
+      if (out.length < 12) {
+        const sitemapDramas = await getCachedDramasForSitemap(24).catch(() => ({
+          dramas: [],
+        }));
+        pushItems(sitemapDramas.dramas as unknown as Array<Record<string, unknown>>);
       }
       return out;
     } catch {
@@ -10901,14 +10937,14 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
               Promise.all([
                 peekCachedHomeDataForSsr(ssrLang, 'All').catch(() => null),
                 sectionPage === 'trending'
-                  ? getMostWatchedVideosFromDb(24, 0, 'All').catch(() => ({
+                  ? getMostWatchedVideosFromDb(36, 0, 'All').catch(() => ({
                       items: [],
                       total: 0,
                     }))
                   : Promise.resolve({ items: [], total: 0 }),
                 filterCatalogFromDb({
                   sort: sectionPage === 'latest' ? 'newest' : 'popular',
-                  limit: 24,
+                  limit: 36,
                   offset: 0,
                 }).catch(() => ({ items: [] as Array<Record<string, unknown>>, total: 0 })),
               ]),
@@ -10926,7 +10962,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                       { items: [], total: 0 },
                       { items: [], total: 0 },
                     ]),
-                  400
+                  550
                 )
               ),
             ]);
@@ -11050,25 +11086,84 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         let homeFeatured: HomeSsrFeaturedData | undefined;
         let initialHomeSsr: Awaited<ReturnType<typeof peekCachedHomeDataForSsr>> = null;
         try {
-          const [cachedDramasRes, cachedMoviesRes, peekHome] = await Promise.race([
+          const [cachedDramasRes, catalogFallback, cachedMoviesRes, peekHome] = await Promise.race([
             Promise.all([
-              getCachedDramasForSitemap(12).catch(() => ({ dramas: [], tags: [] })),
-              listMoviesForSitemapFromDb(6).catch(() => []),
+              getCachedDramasForSitemap(36).catch(() => ({ dramas: [], tags: [] })),
+              filterCatalogFromDb({ sort: 'popular', limit: 36, offset: 0 }).catch(() => ({
+                items: [] as Array<Record<string, unknown>>,
+                total: 0,
+              })),
+              listMoviesForSitemapFromDb(8).catch(() => []),
               peekCachedHomeDataForSsr(ssrLang, 'All').catch(() => null),
             ]),
-            new Promise<[{ dramas: Array<{ title: string; slug: string; provider: string }>; tags: string[] }, Array<{ title: string; slug: string }>, null]>(
-              (resolve) => setTimeout(() => resolve([{ dramas: [], tags: [] }, [], null]), 350)
+            new Promise<
+              [
+                { dramas: Array<{ title: string; slug: string; provider: string }>; tags: string[] },
+                { items: Array<Record<string, unknown>>; total: number },
+                Array<{ title: string; slug: string }>,
+                null,
+              ]
+            >((resolve) =>
+              setTimeout(
+                () => resolve([{ dramas: [], tags: [] }, { items: [], total: 0 }, [], null]),
+                650
+              )
             ),
           ]);
           initialHomeSsr = peekHome;
-          const dramaLinks: SsrRelatedLink[] = cachedDramasRes.dramas
-            .filter((d) => cleanText(d.title) && isValidSitemapSlug(d.slug))
-            .slice(0, 12)
-            .map((d) => ({
-              title: cleanText(d.title),
-              slug: d.slug,
-              provider: d.provider,
-            }));
+
+          const byProvider = new Map<string, SsrRelatedLink[]>();
+          const seenDramaUrl = new Set<string>();
+          const pushHomeCandidate = (raw: Record<string, unknown>) => {
+            const title = cleanText(raw.title ?? raw.bookName);
+            const provider = cleanText(raw.provider, 'DramaBoxV2');
+            const slug = resolveCanonicalDramaSlug({
+              title,
+              slug: cleanText(raw.slug),
+              bookId: cleanText(raw.bookId ?? raw.id),
+              provider,
+            });
+            if (!title || !isValidSitemapSlug(slug)) return;
+            const provSlug = getProviderRouteSlug(provider);
+            const key = `${provSlug}/${slug.toLowerCase()}`;
+            if (seenDramaUrl.has(key)) return;
+            seenDramaUrl.add(key);
+            const list = byProvider.get(provSlug) || [];
+            list.push({ title, slug, provider });
+            byProvider.set(provSlug, list);
+          };
+
+          for (const d of cachedDramasRes.dramas) {
+            pushHomeCandidate(d as unknown as Record<string, unknown>);
+          }
+          for (const c of catalogFallback.items) {
+            pushHomeCandidate(c);
+          }
+          for (const h of [
+            ...(peekHome?.trendingTop ?? []),
+            ...(peekHome?.hotReleases ?? []),
+            ...(peekHome?.catalogGrid ?? []),
+            ...(peekHome?.heroSpotlights ?? []),
+          ]) {
+            pushHomeCandidate(h as unknown as Record<string, unknown>);
+          }
+
+          // Round-robin across providers so major providers (melolov2, dramaboxv2, animex, etc.) are represented
+          const dramaLinks: SsrRelatedLink[] = [];
+          const queues = Array.from(byProvider.values());
+          while (dramaLinks.length < 36) {
+            let addedInRound = false;
+            for (const q of queues) {
+              const next = q.shift();
+              if (next) {
+                dramaLinks.push(next);
+                addedInRound = true;
+                if (dramaLinks.length >= 36) break;
+              }
+            }
+            if (!addedInRound) break;
+          }
+
           const movieLinks: SsrRelatedLink[] = cachedMoviesRes
             .filter(
               (m) =>
@@ -11076,7 +11171,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                 isValidSitemapSlug(m.slug) &&
                 !isMovieMarkedUnavailable(m.slug)
             )
-            .slice(0, 6)
+            .slice(0, 8)
             .map((m) => ({
               title: cleanText(m.title),
               slug: m.slug,

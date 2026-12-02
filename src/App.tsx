@@ -4493,6 +4493,7 @@ export default function App() {
                   void loadHomeFromCache(language, selectedProvider, true);
                 }}
                 onSeeAll={() => handleNavigateTab('ranking')}
+                seeAllHref="/trending"
                 onSelectDrama={openDramaRoute}
                 onQuickPlay={(d) => handlePlayEpisode(d, 1)}
                 onToggleMyList={toggleMyList}
@@ -4515,6 +4516,7 @@ export default function App() {
                     void loadHomeFromCache(language, selectedProvider, true)
                   }
                   onSeeAll={() => handleNavigateTab('explore')}
+                  seeAllHref="/explore"
                   onSelectDrama={openDramaRoute}
                   onQuickPlay={(d) => handlePlayEpisode(d, 1)}
                   onToggleMyList={toggleMyList}
@@ -4535,6 +4537,7 @@ export default function App() {
                     void loadHomeFromCache(language, selectedProvider, true)
                   }
                   onSeeAll={() => handleNavigateTab('explore')}
+                  seeAllHref="/explore"
                   onSelectDrama={openDramaRoute}
                   onQuickPlay={(d) => handlePlayEpisode(d, 1)}
                   onToggleMyList={toggleMyList}
@@ -4664,13 +4667,17 @@ export default function App() {
                     </button>
                   )}
 
-                  <button
-                    type="button"
-                    onClick={() => handleNavigateTab('home')}
-                    className="px-4 py-2 rounded-full bg-[var(--cd-surface)] border border-[var(--cd-border)] hover:border-[var(--cd-accent)] text-xs font-medium text-white"
+                  <a
+                    href={`${DEFAULT_SITE_ORIGIN}/`}
+                    onClick={(e) => {
+                      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                      e.preventDefault();
+                      handleNavigateTab('home');
+                    }}
+                    className="inline-flex items-center px-4 py-2 rounded-full bg-[var(--cd-surface)] border border-[var(--cd-border)] hover:border-[var(--cd-accent)] text-xs font-medium text-white"
                   >
                     {t.sections.backToHome}
-                  </button>
+                  </a>
                 </div>
               </div>
 

@@ -47,10 +47,10 @@ const SITEMAP_DB_FETCH_LIMIT = 500_000;
 const SITEMAP_CACHE_TTL_MS = 10 * 60 * 1000;
 const SITEMAP_COLD_CACHE_TTL_MS = 30 * 1000;
 const SITEMAP_STALE_TTL_MS = 60 * 60 * 1000;
-const SITEMAP_DB_TIMEOUT_MS = 12_000;
-const SITEMAP_UPSTREAM_TIMEOUT_MS = 2500;
-const SITEMAP_COLD_BUILD_TIMEOUT_MS = 20_000;
-const SITEMAP_REFRESH_WAIT_MS = 4_000;
+const SITEMAP_DB_TIMEOUT_MS = 5_000;
+const SITEMAP_UPSTREAM_TIMEOUT_MS = 2_500;
+const SITEMAP_COLD_BUILD_TIMEOUT_MS = 6_500;
+const SITEMAP_REFRESH_WAIT_MS = 1_500;
 
 const LEGACY_SITEMAP_BLOCK_RE = /(?:housedrama|house-drama|kano-drama\.xyz)/i;
 const LEGACY_ID_SUFFIX_SLUG_RE =
@@ -115,10 +115,12 @@ export interface SitemapServiceDeps {
 }
 
 const sitemapCache = new Map<string, SitemapCacheRecord>();
+const lastHealthySitemapCache = new Map<string, SitemapCacheRecord>();
 const sitemapBuildInFlight = new Map<string, Promise<SitemapCacheRecord>>();
 
 export function clearSitemapServiceCache(): void {
   sitemapCache.clear();
+  lastHealthySitemapCache.clear();
   sitemapBuildInFlight.clear();
 }
 
@@ -732,17 +734,21 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
       }
     }
 
+    const healthySnapshot = cached?.detailEntries.length
+      ? cached
+      : lastHealthySitemapCache.get(siteOrigin);
+
     const makeFallbackRecord = (): SitemapCacheRecord => {
-      if (cached) {
-        const safeDetails = filterSafeEntries(cached.detailEntries);
+      if (healthySnapshot && healthySnapshot.detailEntries.length > 0) {
+        const safeDetails = filterSafeEntries(healthySnapshot.detailEntries);
         const { batchSize, totalParts } = computeDramaSitemapPagination(safeDetails.length);
         return {
-          ...cached,
+          ...healthySnapshot,
           schemaVersion: SITEMAP_CACHE_SCHEMA_VERSION,
           batchSize,
           detailEntries: safeDetails,
           totalDramaParts: totalParts,
-          legacyEntries: filterSafeEntries(cached.legacyEntries),
+          legacyEntries: filterSafeEntries(healthySnapshot.legacyEntries),
           indexXml: undefined,
           staticXml: undefined,
           dramaPartXmls: new Map(),
@@ -769,7 +775,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
     };
 
     const waitTimeoutMs =
-      cached && cached.detailEntries.length > 0
+      healthySnapshot && healthySnapshot.detailEntries.length > 0
         ? SITEMAP_REFRESH_WAIT_MS
         : SITEMAP_COLD_BUILD_TIMEOUT_MS;
 
@@ -1181,19 +1187,34 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         await Promise.all(coldTasks);
       }
 
-      if (isDegraded && cached && cached.detailEntries.length > detailEntries.length) {
-        const sameSchema = cached.schemaVersion === SITEMAP_CACHE_SCHEMA_VERSION;
+      const snapshotToPreserve =
+        cached?.detailEntries.length
+          ? cached
+          : lastHealthySitemapCache.get(siteOrigin);
+      if (
+        isDegraded &&
+        snapshotToPreserve &&
+        snapshotToPreserve.detailEntries.length > detailEntries.length
+      ) {
+        const sameSchema =
+          snapshotToPreserve.schemaVersion === SITEMAP_CACHE_SCHEMA_VERSION;
         const { batchSize, totalParts } = computeDramaSitemapPagination(
-          cached.detailEntries.length
+          snapshotToPreserve.detailEntries.length
         );
         const preserved: SitemapCacheRecord = {
-          ...cached,
+          ...snapshotToPreserve,
           schemaVersion: SITEMAP_CACHE_SCHEMA_VERSION,
           batchSize,
           totalDramaParts: totalParts,
-          indexXml: sameSchema && cached.batchSize === batchSize ? cached.indexXml : undefined,
+          degraded: false,
+          indexXml:
+            sameSchema && snapshotToPreserve.batchSize === batchSize
+              ? snapshotToPreserve.indexXml
+              : undefined,
           dramaPartXmls:
-            sameSchema && cached.batchSize === batchSize ? cached.dramaPartXmls : new Map(),
+            sameSchema && snapshotToPreserve.batchSize === batchSize
+              ? snapshotToPreserve.dramaPartXmls
+              : new Map(),
           expiresAt: Date.now() + SITEMAP_COLD_CACHE_TTL_MS,
           staleUntil: Date.now() + SITEMAP_STALE_TTL_MS,
         };
@@ -1201,6 +1222,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           preserved.indexXml = buildCompactIndexXmlString(preserved, siteOrigin, escapeXml);
         }
         sitemapCache.set(siteOrigin, preserved);
+        lastHealthySitemapCache.set(siteOrigin, preserved);
         return preserved;
       }
 
@@ -1229,6 +1251,9 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
       record.indexXml = buildCompactIndexXmlString(record, siteOrigin, escapeXml);
       record.staticXml = buildStaticUrlsetXmlString(staticEntries, escapeXml);
       sitemapCache.set(siteOrigin, record);
+      if (!isDegraded && detailEntries.length > 0) {
+        lastHealthySitemapCache.set(siteOrigin, record);
+      }
 
       return record;
     })().finally(() => {
@@ -1291,29 +1316,53 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
 
   const CACHE_CONTROL_PUBLIC =
     'public, max-age=60, s-maxage=60, must-revalidate';
+  const CACHE_CONTROL_DEGRADED =
+    'public, max-age=15, s-maxage=15, must-revalidate';
+  const EMPTY_URLSET_XML =
+    '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n</urlset>';
 
   const handleSitemapIndexXml = async (req: Request, res: Response) => {
     const siteOrigin = DEFAULT_SITE_ORIGIN;
     try {
       const origin = resolveOrigin(req);
       const record = await getCacheRecord(origin);
-      if (record.degraded) {
-        sendXml503(res, 'Sitemap temporarily unavailable while catalog loads');
-        return;
-      }
+      const healthy =
+        record.totalDramaParts > 0
+          ? record
+          : lastHealthySitemapCache.get(siteOrigin) ||
+            sitemapCache.get(siteOrigin) ||
+            record;
       const xml =
-        record.indexXml || buildCompactIndexXmlString(record, siteOrigin, escapeXml);
-      record.indexXml = xml;
-      sendXmlSuccess(res, xml, CACHE_CONTROL_PUBLIC, record.batchSize);
+        healthy.indexXml || buildCompactIndexXmlString(healthy, siteOrigin, escapeXml);
+      healthy.indexXml = xml;
+      sendXmlSuccess(
+        res,
+        xml,
+        healthy.degraded ? CACHE_CONTROL_DEGRADED : CACHE_CONTROL_PUBLIC,
+        healthy.batchSize
+      );
     } catch {
-      const stale = sitemapCache.get(siteOrigin);
-      if (stale && stale.totalDramaParts > 0) {
+      const stale =
+        lastHealthySitemapCache.get(siteOrigin) || sitemapCache.get(siteOrigin);
+      if (stale) {
         const xml =
           stale.indexXml || buildCompactIndexXmlString(stale, siteOrigin, escapeXml);
         sendXmlSuccess(res, xml, CACHE_CONTROL_PUBLIC, stale.batchSize);
         return;
       }
-      sendXml503(res, 'Sitemap temporarily unavailable');
+      const fallbackStatic = buildCoreStaticSitemapEntries(siteOrigin, [], deps);
+      const fallbackXml = buildCompactIndexXmlString(
+        {
+          staticEntries: fallbackStatic,
+          detailEntries: [],
+          totalDramaParts: 0,
+          batchSize: SITEMAP_DRAMAS_MAX_URLS_PER_FILE,
+          builtAtIso: new Date().toISOString().split('T')[0],
+        },
+        siteOrigin,
+        escapeXml
+      );
+      sendXmlSuccess(res, fallbackXml, CACHE_CONTROL_DEGRADED);
     }
   };
 
@@ -1332,7 +1381,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
       sendXmlSuccess(
         res,
         buildStaticUrlsetXmlString(fallbackStatic, escapeXml),
-        'public, max-age=60'
+        CACHE_CONTROL_PUBLIC
       );
     }
   };
@@ -1349,37 +1398,57 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
     try {
       const origin = resolveOrigin(req);
       const record = await getCacheRecord(origin);
-      if (record.degraded) {
-        sendXml503(res, 'Dramas sitemap temporarily unavailable while catalog loads');
-        return;
-      }
-      if (record.totalDramaParts < 1 || page < 1 || page > record.totalDramaParts) {
+      const effectiveRecord =
+        record.totalDramaParts >= 1
+          ? record
+          : lastHealthySitemapCache.get(siteOrigin) ||
+            sitemapCache.get(siteOrigin) ||
+            record;
+
+      if (effectiveRecord.totalDramaParts < 1) {
+        if (page >= 1 && page <= SITEMAP_MAX_DRAMA_FILES) {
+          sendXmlSuccess(res, EMPTY_URLSET_XML, CACHE_CONTROL_DEGRADED);
+          return;
+        }
         sendXml404(res, 'Dramas sitemap page not found');
         return;
       }
 
-      let xml = record.dramaPartXmls.get(page);
+      if (page < 1 || page > effectiveRecord.totalDramaParts) {
+        sendXml404(res, 'Dramas sitemap page not found');
+        return;
+      }
+
+      let xml = effectiveRecord.dramaPartXmls.get(page);
       if (!xml) {
-        const start = (page - 1) * record.batchSize;
-        const partEntries = record.detailEntries.slice(start, start + record.batchSize);
+        const start = (page - 1) * effectiveRecord.batchSize;
+        const partEntries = effectiveRecord.detailEntries.slice(
+          start,
+          start + effectiveRecord.batchSize
+        );
         if (partEntries.length === 0) {
           sendXml404(res, 'Dramas sitemap page empty');
           return;
         }
         xml = buildDetailRichUrlsetXmlString(partEntries, escapeXml);
-        if (record.dramaPartXmls.size >= SITEMAP_MAX_CACHED_PART_XMLS) {
-          const oldestKey = record.dramaPartXmls.keys().next().value;
+        if (effectiveRecord.dramaPartXmls.size >= SITEMAP_MAX_CACHED_PART_XMLS) {
+          const oldestKey = effectiveRecord.dramaPartXmls.keys().next().value;
           if (oldestKey !== undefined) {
-            record.dramaPartXmls.delete(oldestKey);
+            effectiveRecord.dramaPartXmls.delete(oldestKey);
           }
         }
-        record.dramaPartXmls.set(page, xml);
+        effectiveRecord.dramaPartXmls.set(page, xml);
       }
 
-      sendXmlSuccess(res, xml, CACHE_CONTROL_PUBLIC, record.batchSize);
+      sendXmlSuccess(res, xml, CACHE_CONTROL_PUBLIC, effectiveRecord.batchSize);
     } catch {
-      const stale = sitemapCache.get(siteOrigin);
-      if (stale && page >= 1 && page <= stale.totalDramaParts) {
+      const stale =
+        lastHealthySitemapCache.get(siteOrigin) || sitemapCache.get(siteOrigin);
+      if (stale && stale.totalDramaParts >= 1) {
+        if (page < 1 || page > stale.totalDramaParts) {
+          sendXml404(res, 'Dramas sitemap page not found');
+          return;
+        }
         const start = (page - 1) * stale.batchSize;
         const staleXml =
           stale.dramaPartXmls.get(page) ||
@@ -1392,7 +1461,11 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           return;
         }
       }
-      sendXml503(res, 'Dramas sitemap temporarily unavailable');
+      if (page >= 1 && page <= SITEMAP_MAX_DRAMA_FILES) {
+        sendXmlSuccess(res, EMPTY_URLSET_XML, CACHE_CONTROL_DEGRADED);
+        return;
+      }
+      sendXml404(res, 'Dramas sitemap page not found');
     }
   };
 
