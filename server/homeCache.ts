@@ -2328,8 +2328,8 @@ export function startHomeCacheWorker(getToken: () => string): () => void {
     const token = getToken();
     if (!token) return;
     const defaultKeys: Array<[HomeLangCode, string]> = [
-      ['en', 'All'],
       ['id', 'All'],
+      ['en', 'All'],
     ];
     for (const [lang, prov] of defaultKeys) {
       try {

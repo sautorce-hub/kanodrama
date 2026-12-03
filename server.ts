@@ -2150,7 +2150,7 @@ function detectIpGeoSync(req: Request): {
     }
   }
   return {
-    lang: 'en',
+    lang: 'id',
     countryCode: null,
     source: localIp ? 'local-fallback' : 'default-fallback',
     isLocalIp: localIp,
@@ -2209,10 +2209,26 @@ function resolveRequestLanguage(req: Request): {
     };
   }
 
-  const geo = detectIpGeoSync(req);
+  if (isBotOrAutomatedRequest(req)) {
+    return {
+      lang: 'id',
+      pref: 'id',
+      queryLang: null,
+    };
+  }
+
+  if (cookieData.pref === 'auto') {
+    const geo = detectIpGeoSync(req);
+    return {
+      lang: geo.lang,
+      pref: 'auto',
+      queryLang: null,
+    };
+  }
+
   return {
-    lang: geo.lang,
-    pref: cookieData.pref ?? 'auto',
+    lang: 'id',
+    pref: 'id',
     queryLang: null,
   };
 }
@@ -2248,13 +2264,33 @@ async function resolveRequestLanguageWithGeo(req: Request): Promise<{
     };
   }
 
-  const geo = await detectIpGeoForRequest(req);
+  if (isBotOrAutomatedRequest(req)) {
+    return {
+      lang: 'id',
+      pref: 'id',
+      queryLang: null,
+      countryCode: null,
+      geoSource: 'bot-default-id',
+    };
+  }
+
+  if (cookieData.pref === 'auto') {
+    const geo = await detectIpGeoForRequest(req);
+    return {
+      lang: geo.lang,
+      pref: 'auto',
+      queryLang: null,
+      countryCode: geo.countryCode,
+      geoSource: geo.source,
+    };
+  }
+
   return {
-    lang: geo.lang,
-    pref: cookieData.pref ?? 'auto',
+    lang: 'id',
+    pref: 'id',
     queryLang: null,
-    countryCode: geo.countryCode,
-    geoSource: geo.source,
+    countryCode: null,
+    geoSource: 'default-id',
   };
 }
 
@@ -2554,7 +2590,7 @@ function injectDramaSeoIntoHtml(
   bookId: string,
   drama: SsrDrama,
   episodes: SsrEpisode[],
-  _ssrLang: LanguageCode = 'en',
+  _ssrLang: LanguageCode = 'id',
   _pref: LanguagePreference = 'auto',
   episodeNumber = 1,
   explicitQueryLang: LanguageCode | null = null,
@@ -2988,7 +3024,7 @@ function injectNotFoundSeoIntoHtml(
   _origin: string,
   pathname: string,
   kind: 'drama' | 'movie' | 'provider' = 'drama',
-  ssrLang: LanguageCode = 'en'
+  ssrLang: LanguageCode = 'id'
 ): string {
   const notFoundCopy: Record<
     LanguageCode,
@@ -3115,7 +3151,7 @@ function injectNotFoundSeoIntoHtml(
       movies: 'Mga Pelikula',
     },
   };
-  const nf = notFoundCopy[ssrLang] || notFoundCopy.en;
+  const nf = notFoundCopy[ssrLang] || notFoundCopy.id;
   const heading =
     kind === 'movie'
       ? nf.movieHeading
@@ -3159,7 +3195,7 @@ function injectMovieSeoIntoHtml(
   origin: string,
   movie: Lk21DetailPayload | LookSeriesDetailPayload,
   episodes: Lk21EpisodePayloadItem[],
-  _ssrLang: LanguageCode = 'en',
+  _ssrLang: LanguageCode = 'id',
   _pref: LanguagePreference = 'auto',
   episodeNumber = 1,
   explicitQueryLang: LanguageCode | null = null,
@@ -3594,7 +3630,7 @@ function injectProgrammaticSeoIntoHtml(
   origin: string,
   landing: ProgrammaticLandingConfig,
   items: Array<Record<string, unknown>>,
-  ssrLang: LanguageCode = 'en',
+  ssrLang: LanguageCode = 'id',
   page = 1,
   totalCount = items.length
 ): string {
@@ -4677,7 +4713,7 @@ function injectProviderSeoIntoHtml(
       catalogHeading: 'Katalogo ng Drama',
     },
   };
-  const pLabels = providerSsrLabels[ssrLang] || providerSsrLabels.en;
+  const pLabels = providerSsrLabels[ssrLang] || providerSsrLabels.id;
 
   const jsonLd = {
     '@context': 'https://schema.org',
@@ -5268,7 +5304,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       res.json({
         ok: true,
         countryCode: null,
-        language: 'en',
+        language: 'id',
         source: 'error-fallback',
         isLocalIp: false,
       });
@@ -5277,7 +5313,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
 
   // Database-cached Home endpoint (reads cache first, stale-while-revalidate async refresh)
   app.get('/api/home', async (req: Request, res: Response) => {
-    const lang = typeof req.query.lang === 'string' ? req.query.lang : 'en';
+    const lang = typeof req.query.lang === 'string' ? req.query.lang : 'id';
     const provider =
       typeof req.query.provider === 'string' ? req.query.provider : 'All';
     const forceRefresh =
@@ -5648,7 +5684,26 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       }
     }
 
+    const isDecryptRoute = upstreamUrl.pathname.toLowerCase().endsWith('/decrypt');
+    const upstreamAbort = new AbortController();
+    let clientClosed = false;
+    const markClientClosed = () => {
+      if (res.writableFinished) return;
+      clientClosed = true;
+      upstreamAbort.abort();
+    };
+    res.once('close', markClientClosed);
+    req.once('aborted', markClientClosed);
+    const upstreamTimer = setTimeout(
+      () => upstreamAbort.abort(),
+      isDecryptRoute ? 15000 : 8000
+    );
+
     try {
+      if (clientClosed || res.destroyed || res.writableEnded) {
+        return;
+      }
+
       const upstreamHeaders: Record<string, string> = {
         Accept: req.get('accept') || '*/*',
       };
@@ -5657,12 +5712,15 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         upstreamHeaders.Range = rangeHeader;
       }
 
-      const isDecryptRoute = upstreamUrl.pathname.toLowerCase().endsWith('/decrypt');
       const upstream = await fetch(upstreamUrl.toString(), {
         method: req.method === 'HEAD' ? 'HEAD' : 'GET',
         headers: upstreamHeaders,
-        signal: AbortSignal.timeout(isDecryptRoute ? 15000 : 8000),
+        signal: upstreamAbort.signal,
       });
+
+      if (clientClosed || res.destroyed || res.writableEnded) {
+        return;
+      }
 
       const contentType =
         upstream.headers.get('content-type') || 'application/octet-stream';
@@ -5670,6 +5728,9 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
 
       if (lowerCt.includes('application/json') || lowerCt.includes('text/json')) {
         const text = await upstream.text();
+        if (clientClosed || res.destroyed || res.writableEnded) {
+          return;
+        }
         try {
           const parsed = JSON.parse(text);
           const acceptHeader = (req.get('accept') || '').toLowerCase();
@@ -5705,8 +5766,11 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
               const mediaRes = await fetch(resolvedMediaUrl, {
                 method: req.method === 'HEAD' ? 'HEAD' : 'GET',
                 headers: targetHeaders,
-                signal: AbortSignal.timeout(15000),
+                signal: upstreamAbort.signal,
               });
+              if (clientClosed || res.destroyed || res.writableEnded) {
+                return;
+              }
               const mediaCt =
                 mediaRes.headers.get('content-type') || 'video/mp4';
               res.status(mediaRes.status);
@@ -5734,6 +5798,9 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
             }
           }
 
+          if (clientClosed || res.destroyed || res.writableEnded) {
+            return;
+          }
           res.status(upstream.status);
           res.setHeader('Content-Type', 'application/json; charset=utf-8');
           const sanitized = JSON.stringify(sanitizeMolaPayload(parsed));
@@ -5806,6 +5873,9 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
           }
           res.send(sanitized);
         } catch {
+          if (clientClosed || res.destroyed || res.writableEnded) {
+            return;
+          }
           res.status(upstream.status);
           res.setHeader('Content-Type', 'application/json; charset=utf-8');
           res.send(text);
@@ -5818,6 +5888,9 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         upstreamUrl.pathname.toLowerCase().endsWith('.m3u8')
       ) {
         const playlist = await upstream.text();
+        if (clientClosed || res.destroyed || res.writableEnded) {
+          return;
+        }
         const wrapPlaylistTarget = (target: string) => {
           try {
             const abs = new URL(target, upstreamUrl.toString()).toString();
@@ -5849,6 +5922,9 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         return;
       }
 
+      if (clientClosed || res.destroyed || res.writableEnded) {
+        return;
+      }
       res.status(upstream.status);
       res.setHeader('Content-Type', contentType);
       res.setHeader('Access-Control-Allow-Origin', '*');
@@ -5868,14 +5944,19 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         );
       } else {
         const buf = Buffer.from(await upstream.arrayBuffer());
-        res.send(buf);
+        if (!clientClosed && !res.destroyed && !res.writableEnded) {
+          res.send(buf);
+        }
       }
     } catch (err) {
+      if (clientClosed || res.destroyed || res.writableEnded) {
+        return;
+      }
       if (cacheableListGet) {
         const staleFallback = await getCachedMolaApiResponse(molaCacheKey).catch(
           () => null
         );
-        if (staleFallback && !res.headersSent) {
+        if (staleFallback && !res.headersSent && !clientClosed) {
           res.status(staleFallback.statusCode);
           res.setHeader('Content-Type', 'application/json; charset=utf-8');
           res.setHeader('X-Mola-Cache', 'STALE-FALLBACK');
@@ -5883,11 +5964,15 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
           return;
         }
       }
-      if (!res.headersSent) {
+      if (!res.headersSent && !clientClosed) {
         const message =
           err instanceof Error ? err.message : 'Upstream API gateway error';
         res.status(502).json({ success: false, error: message });
       }
+    } finally {
+      clearTimeout(upstreamTimer);
+      res.off('close', markClientClosed);
+      req.off('aborted', markClientClosed);
     }
   });
 
@@ -11092,6 +11177,49 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
             pageParam,
             filtered.total || filtered.items.length
           );
+          const initialProviderItems = filtered.items
+            .filter((item) => {
+              const p = cleanText(item.provider);
+              return !p || p.toLowerCase() === matchedProv.toLowerCase();
+            })
+            .slice(0, 40)
+            .map((item) => {
+              const title = cleanText(item.title, 'Short Drama');
+              const bookId = cleanText(item.bookId ?? item.drama_id ?? item.id);
+              const itemProv = cleanText(item.provider, matchedProv);
+              const slug = resolveCanonicalDramaSlug({
+                title,
+                slug: cleanText(item.slug),
+                bookId,
+                provider: itemProv,
+              });
+              const tags = Array.isArray(item.tags)
+                ? item.tags.map((t) => cleanText(t)).filter(Boolean)
+                : Array.isArray(item.genres)
+                ? item.genres.map((t) => cleanText(t)).filter(Boolean)
+                : [];
+              return {
+                bookId: bookId || slug,
+                title,
+                slug,
+                cover: cleanText(item.cover),
+                description: cleanText(item.description ?? item.introduction),
+                chapterCount: Number(item.chapterCount ?? item.chapter_count) || 0,
+                tags,
+                playCount: cleanText(item.playCount),
+                isVip: Boolean(item.isVip),
+                provider: itemProv,
+                mediaType: 'drama' as const,
+              };
+            })
+            .filter((d) => Boolean(d.bookId && d.title));
+          if (initialProviderItems.length > 0) {
+            const providerBootstrapScript = `<script>window.__INITIAL_PROVIDER__=${JSON.stringify({
+              provider: matchedProv,
+              items: initialProviderItems,
+            }).replace(/<\/script>/gi, '<\\/script>')};</script>`;
+            html = html.replace('</head>', `${providerBootstrapScript}\n  </head>`);
+          }
         } else {
           ssrHttpStatus = 404;
           isNotFoundResponse = true;

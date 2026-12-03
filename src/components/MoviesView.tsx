@@ -24,6 +24,10 @@ import {
   searchLookSeriesMovies,
   type LookSeriesFeedSection,
 } from '../services/movieService';
+import {
+  isAbortedOrTransientProviderError,
+  sanitizeProviderErrorMessage,
+} from '../services/dramaProviders';
 import { useDramaContext } from '../context/DramaContext';
 import { HeroSpotlight } from './HeroSpotlight';
 import { CarouselRow } from './CarouselRow';
@@ -120,9 +124,12 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
         setHomeData(homeRes.value);
       } else {
         setHomeError(
-          homeRes.reason instanceof Error
-            ? homeRes.reason.message
-            : t.ui.unableToLoadCatalog
+          sanitizeProviderErrorMessage(
+            homeRes.reason,
+            isAbortedOrTransientProviderError(homeRes.reason)
+              ? t.ui.catalogInterrupted
+              : t.ui.unableToLoadCatalog
+          )
         );
       }
       if (menuRes.status === 'fulfilled') {
@@ -131,7 +138,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
     } finally {
       setHomeLoading(false);
     }
-  }, [t.ui.unableToLoadCatalog]);
+  }, [t.ui.catalogInterrupted, t.ui.unableToLoadCatalog]);
 
   const loadLookSeriesInitial = useCallback(async () => {
     setLsLoading(true);
@@ -228,13 +235,18 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
       });
     } catch (err) {
       setLatestError(
-        err instanceof Error ? err.message : t.ui.failedToLoadSection
+        sanitizeProviderErrorMessage(
+          err,
+          isAbortedOrTransientProviderError(err)
+            ? t.ui.catalogInterrupted
+            : t.ui.failedToLoadSection
+        )
       );
     } finally {
       setLatestLoading(false);
       setLatestLoadingMore(false);
     }
-  }, [t.ui.failedToLoadSection]);
+  }, [t.ui.catalogInterrupted, t.ui.failedToLoadSection]);
 
   useEffect(() => {
     void loadHomeAndMenu();
@@ -286,14 +298,19 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
         });
       } catch (err) {
         setCategoryError(
-          err instanceof Error ? err.message : t.ui.failedToLoadSection
+          sanitizeProviderErrorMessage(
+            err,
+            isAbortedOrTransientProviderError(err)
+              ? t.ui.catalogInterrupted
+              : t.ui.failedToLoadSection
+          )
         );
       } finally {
         setCategoryLoading(false);
         setCategoryLoadingMore(false);
       }
     },
-    [t.ui.failedToLoadSection]
+    [t.ui.catalogInterrupted, t.ui.failedToLoadSection]
   );
 
   // Debounced live search when user types into the dedicated Movies search box
@@ -354,7 +371,12 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
       } catch (err) {
         if (cancelled) return;
         setSearchError(
-          err instanceof Error ? err.message : t.ui.failedToLoadSection
+          sanitizeProviderErrorMessage(
+            err,
+            isAbortedOrTransientProviderError(err)
+              ? t.ui.catalogInterrupted
+              : t.ui.failedToLoadSection
+          )
         );
       } finally {
         if (!cancelled) setSearchLoading(false);
@@ -365,7 +387,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [searchInput, providerMode, t.ui.failedToLoadSection]);
+  }, [searchInput, providerMode, t.ui.catalogInterrupted, t.ui.failedToLoadSection]);
 
   const handleLoadMoreSearch = async () => {
     if (!submittedSearch || searchLoadingMore) return;
@@ -418,7 +440,12 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
       }
     } catch (err) {
       setSearchError(
-        err instanceof Error ? err.message : t.ui.failedToLoadSection
+        sanitizeProviderErrorMessage(
+          err,
+          isAbortedOrTransientProviderError(err)
+            ? t.ui.catalogInterrupted
+            : t.ui.failedToLoadSection
+        )
       );
     } finally {
       setSearchLoadingMore(false);
@@ -912,8 +939,8 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
               ))}
             </div>
           ) : searchError && searchConverted.length === 0 ? (
-            <div className="p-8 rounded-2xl bg-[var(--cd-surface)] border border-red-500/30 text-center max-w-lg mx-auto my-8 space-y-3">
-              <AlertCircle className="w-8 h-8 text-red-400 mx-auto" />
+            <div className="p-8 rounded-2xl bg-[var(--cd-surface)] border border-white/10 text-center max-w-lg mx-auto my-8 space-y-3">
+              <AlertCircle className="w-8 h-8 text-amber-400 mx-auto" />
               <p className="text-sm text-white font-semibold">{searchError}</p>
               <button
                 type="button"
@@ -998,8 +1025,8 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
               ))}
             </div>
           ) : categoryError && categoryConverted.length === 0 ? (
-            <div className="p-8 rounded-2xl bg-[var(--cd-surface)] border border-red-500/30 text-center max-w-lg mx-auto my-8 space-y-3">
-              <AlertCircle className="w-8 h-8 text-red-400 mx-auto" />
+            <div className="p-8 rounded-2xl bg-[var(--cd-surface)] border border-white/10 text-center max-w-lg mx-auto my-8 space-y-3">
+              <AlertCircle className="w-8 h-8 text-amber-400 mx-auto" />
               <p className="text-sm text-white font-semibold">{categoryError}</p>
               <button
                 type="button"
@@ -1014,7 +1041,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full cd-accent-bg text-xs font-semibold text-white"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                <span>{t.player.retry}</span>
+                <span>{t.ui.reloadCatalog}</span>
               </button>
             </div>
           ) : categoryConverted.length === 0 ? (
@@ -1097,8 +1124,8 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
             </div>
           ) : homeError && visibleHomeRows.length === 0 ? (
             <section className="max-w-[1440px] mx-auto px-4 md:px-8 py-8">
-              <div className="p-8 rounded-2xl bg-[var(--cd-surface)] border border-red-500/30 text-center max-w-lg mx-auto space-y-3">
-                <AlertCircle className="w-8 h-8 text-red-400 mx-auto" />
+              <div className="p-8 rounded-2xl bg-[var(--cd-surface)] border border-white/10 text-center max-w-lg mx-auto space-y-3">
+                <AlertCircle className="w-8 h-8 text-amber-400 mx-auto" />
                 <p className="text-sm text-white font-semibold">{homeError}</p>
                 <button
                   type="button"
@@ -1109,7 +1136,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full cd-accent-bg text-xs font-semibold text-white"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span>{t.player.retry}</span>
+                  <span>{t.ui.reloadCatalog}</span>
                 </button>
               </div>
             </section>
@@ -1238,7 +1265,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
                   ))}
                 </div>
               ) : latestError && latestConverted.length === 0 ? (
-                <div className="p-6 rounded-2xl bg-[var(--cd-surface)] border border-red-500/30 text-center max-w-md mx-auto space-y-3">
+                <div className="p-6 rounded-2xl bg-[var(--cd-surface)] border border-white/10 text-center max-w-md mx-auto space-y-3">
                   <p className="text-xs text-[#E4E4E7]">{latestError}</p>
                   <button
                     type="button"
@@ -1246,7 +1273,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full cd-accent-bg text-xs font-semibold text-white"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
-                    <span>{t.player.retry}</span>
+                    <span>{t.ui.reloadCatalog}</span>
                   </button>
                 </div>
               ) : (

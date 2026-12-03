@@ -221,7 +221,7 @@ export function getOgLocaleTag(lang: LanguageCode): string {
   return getLanguageMeta(lang).ogLocale;
 }
 
-export function getLanguageIntlLocale(lang: LanguageCode = 'en'): string {
+export function getLanguageIntlLocale(lang: LanguageCode = 'id'): string {
   switch (lang) {
     case 'id':
       return 'id-ID';
@@ -246,13 +246,13 @@ export function getLanguageIntlLocale(lang: LanguageCode = 'en'): string {
   }
 }
 
-export function getCanonicalTimeZone(lang: LanguageCode = 'en'): 'Asia/Jakarta' | 'UTC' {
+export function getCanonicalTimeZone(lang: LanguageCode = 'id'): 'Asia/Jakarta' | 'UTC' {
   return lang === 'id' ? 'Asia/Jakarta' : 'UTC';
 }
 
 export function formatCanonicalTime(
   input: string | number | Date,
-  lang: LanguageCode = 'en',
+  lang: LanguageCode = 'id',
   includeZoneSuffix = true
 ): string {
   const date = input instanceof Date ? input : new Date(input);
@@ -271,7 +271,7 @@ export function formatCanonicalTime(
 
 export function formatCanonicalDate(
   input: string | number | Date,
-  lang: LanguageCode = 'en'
+  lang: LanguageCode = 'id'
 ): string {
   const date = input instanceof Date ? input : new Date(input);
   if (Number.isNaN(date.getTime())) return '';
@@ -323,8 +323,8 @@ const resolvedDictionaryCache = new Map<LanguageCode, Translations>();
  * Helper to fetch the active translation dictionary for any supported language,
  * safely falling back to English for any missing or empty leaf keys.
  */
-export function getDictionary(lang: LanguageCode = 'en'): Translations {
-  const safeLang: LanguageCode = lang in TRANSLATIONS ? lang : 'en';
+export function getDictionary(lang: LanguageCode = 'id'): Translations {
+  const safeLang: LanguageCode = lang in TRANSLATIONS ? lang : 'id';
   if (safeLang === 'en') return TRANSLATIONS.en;
   const cached = resolvedDictionaryCache.get(safeLang);
   if (cached) return cached;
@@ -440,7 +440,7 @@ function detectLanguageFromText(text: string): LanguageCode | null {
  */
 export function detectLanguageFromContent(
   input: Partial<DramaItem> | ContentLanguageSignal | string | null | undefined,
-  fallback: LanguageCode = 'en'
+  fallback: LanguageCode = 'id'
 ): LanguageCode {
   if (!input) return fallback;
 
@@ -1794,7 +1794,7 @@ function composeRichMetaDescription(
 export function generateMetadata(
   input: LocalizedMetadataInput
 ): GeneratedSeoMetadata {
-  const lang: LanguageCode = input.lang ?? 'en';
+  const lang: LanguageCode = input.lang ?? 'id';
   const meta = getLanguageMeta(lang);
   const origin = (input.origin || DEFAULT_SITE_ORIGIN).replace(/\/+$/, '');
   const defaultOgImage = `${origin}/og-image.jpg`;

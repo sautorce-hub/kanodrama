@@ -44,9 +44,11 @@ import {
   flickReelsProvider,
   freeReelsProvider,
   freeShortProvider,
+  getActiveAppLanguage,
   goodShortProvider,
   happyShortProvider,
   iqiyiProvider,
+  isAbortedOrTransientProviderError,
   joyReelsProvider,
   loveShotsProvider,
   meloShortProvider,
@@ -55,6 +57,7 @@ import {
   netShortProvider,
   petaDramaProvider,
   PROVIDER_FILTERS,
+  sanitizeProviderErrorMessage,
   shotShortProvider,
   syncAllProvidersLanguage,
   toonShortProvider,
@@ -1339,13 +1342,16 @@ export default function App() {
           };
         });
       } catch (err) {
-        const msg =
-          err instanceof Error ? err.message : 'Failed to connect to API.';
+        const uiDict = getDictionary(getActiveAppLanguage()).ui;
+        const fallbackMsg = isAbortedOrTransientProviderError(err)
+          ? uiDict.catalogInterrupted
+          : uiDict.unableToLoadCatalog;
+        const msg = sanitizeProviderErrorMessage(err, fallbackMsg);
         setter((prev) => ({
           ...prev,
           loading: false,
           loadingMore: false,
-          error: msg,
+          error: prev.items.length > 0 ? null : msg,
         }));
       }
     },
@@ -1420,20 +1426,26 @@ export default function App() {
           };
         });
       } catch (err) {
-        const msg =
-          err instanceof Error ? err.message : 'Failed to connect to API.';
-        setExtraFeeds((prev) => ({
-          ...prev,
-          [provider]: {
-            ...prev[provider],
-            [slot]: {
-              ...(prev[provider][slot] ?? IDLE_FEED),
-              loading: false,
-              loadingMore: false,
-              error: msg,
+        const uiDict = getDictionary(getActiveAppLanguage()).ui;
+        const fallbackMsg = isAbortedOrTransientProviderError(err)
+          ? uiDict.catalogInterrupted
+          : uiDict.unableToLoadCatalog;
+        const msg = sanitizeProviderErrorMessage(err, fallbackMsg);
+        setExtraFeeds((prev) => {
+          const cur = prev[provider][slot] ?? IDLE_FEED;
+          return {
+            ...prev,
+            [provider]: {
+              ...prev[provider],
+              [slot]: {
+                ...cur,
+                loading: false,
+                loadingMore: false,
+                error: cur.items.length > 0 ? null : msg,
+              },
             },
-          },
-        }));
+          };
+        });
       }
     },
     []
@@ -1770,11 +1782,11 @@ export default function App() {
           homeRequestSeqRef.current === requestId &&
           !hasHomeItems(homeCatalogRef.current)
         ) {
-          setHomeError(
-            err instanceof Error
-              ? err.message
-              : getDictionary(langToLoad).ui.unableToLoadCatalog
-          );
+          const uiDict = getDictionary(langToLoad).ui;
+          const fallbackMsg = isAbortedOrTransientProviderError(err)
+            ? uiDict.catalogInterrupted
+            : uiDict.unableToLoadCatalog;
+          setHomeError(sanitizeProviderErrorMessage(err, fallbackMsg));
         }
       } finally {
         if (countedInFlight) {
@@ -4531,7 +4543,7 @@ export default function App() {
                   icon={<Sparkles className="w-4 h-4 text-[#D4AF37] shrink-0" />}
                   items={homeCatalog?.hotReleases ?? []}
                   loading={homeLoading && !(homeCatalog?.hotReleases?.length)}
-                  error={homeError}
+                  error={(homeCatalog?.hotReleases?.length ?? 0) > 0 ? null : homeError}
                   badgeStyle="NEW"
                   myListIds={myListIds}
                   onRetry={() =>
@@ -4927,8 +4939,8 @@ export default function App() {
                   ))}
                 </div>
               ) : activeGridInfo.error && activeGridInfo.items.length === 0 ? (
-                <div className="p-8 rounded-2xl bg-[var(--cd-surface)] border border-red-500/30 max-w-lg mx-auto text-center">
-                  <AlertCircle className="w-8 h-8 text-red-400 mx-auto mb-3" />
+                <div className="p-8 rounded-2xl bg-[var(--cd-surface)] border border-white/10 max-w-lg mx-auto text-center">
+                  <AlertCircle className="w-8 h-8 text-amber-400 mx-auto mb-3" />
                   <h2 className="text-lg font-bold text-white">
                     {t.ui.unableToLoadCatalog}
                   </h2>
@@ -4942,7 +4954,7 @@ export default function App() {
                       className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full cd-accent-bg text-white text-xs font-semibold"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
-                      {t.player.retry}
+                      {t.ui.reloadCatalog}
                     </button>
                   </div>
                 </div>
@@ -5003,7 +5015,7 @@ export default function App() {
                         className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-full cd-accent-bg text-xs font-semibold text-white"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
-                        <span>{t.player.retry}</span>
+                        <span>{t.ui.reloadCatalog}</span>
                       </button>
                       <a
                         href={`${DEFAULT_SITE_ORIGIN}/explore`}

@@ -522,7 +522,7 @@ export const DramaProvider: React.FC<{ children: React.ReactNode }> = ({
       } catch {
         // Ignore storage read errors
       }
-      return 'auto';
+      return 'id';
     });
 
   const [language, setLanguageRaw] = useState<LanguageCode>(() => {
@@ -539,7 +539,7 @@ export const DramaProvider: React.FC<{ children: React.ReactNode }> = ({
           localStorage.getItem(LANG_PREF_STORAGE_KEY)
         );
         const cookieData = readLanguageFromClientCookies();
-        const effectivePref = savedPref || cookieData.pref || 'auto';
+        const effectivePref = savedPref || cookieData.pref || 'id';
 
         if (effectivePref !== 'auto') {
           const explicitLang = normalizeLanguageCode(effectivePref);
@@ -576,11 +576,11 @@ export const DramaProvider: React.FC<{ children: React.ReactNode }> = ({
       // Ignore storage/navigator access errors in Incognito or restricted contexts
     }
     try {
-      setActiveAppLanguage('en');
+      setActiveAppLanguage('id');
     } catch {
       // Ignore
     }
-    return 'en';
+    return 'id';
   });
 
   const [user, setUser] = useState<GoogleUser | null>(null);
@@ -2049,6 +2049,14 @@ export const DramaProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const resolveAutoIpLanguage = useCallback(
     async (applyToState: boolean, forceRefresh = false): Promise<LanguageCode> => {
+      if (
+        typeof navigator !== 'undefined' &&
+        /Googlebot|HeadlessChrome|Bingbot|YandexBot|Baiduspider|DuckDuckBot|Slurp|Lighthouse/i.test(
+          navigator.userAgent || ''
+        )
+      ) {
+        return 'id';
+      }
       let resolved: LanguageCode | null = forceRefresh
         ? null
         : geoResolvedLangRef.current;
@@ -2066,7 +2074,7 @@ export const DramaProvider: React.FC<{ children: React.ReactNode }> = ({
               resolved =
                 data.countryCode.trim().toUpperCase() === 'ID' ? 'id' : 'en';
             } else if (!data.isLocalIp) {
-              resolved = normalizeLanguageCode(data.language) === 'id' ? 'id' : 'en';
+              resolved = normalizeLanguageCode(data.language) ?? 'id';
             } else {
               // Local loopback dev fallback: check visitor's public IP from browser
               try {
@@ -2090,7 +2098,7 @@ export const DramaProvider: React.FC<{ children: React.ReactNode }> = ({
         }
       }
 
-      const finalLang: LanguageCode = resolved ?? 'en';
+      const finalLang: LanguageCode = resolved ?? 'id';
       if (resolved) {
         geoResolvedLangRef.current = resolved;
       }
@@ -2175,7 +2183,7 @@ export const DramaProvider: React.FC<{ children: React.ReactNode }> = ({
         geoResolvedLangRef.current ??
         (languageRef.current === 'id' || languageRef.current === 'en'
           ? languageRef.current
-          : 'en');
+          : 'id');
       languageRef.current = ipLang;
       setActiveAppLanguage(ipLang);
       setLanguageRaw(ipLang);

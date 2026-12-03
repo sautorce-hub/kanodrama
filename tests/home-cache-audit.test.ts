@@ -159,8 +159,8 @@ test('2. Home cache preserves cached catalog on upstream failure, supports cache
       assert.equal(failRefreshBody.stale, true);
       assert.equal(failRefreshBody.catalogGrid.length, warmBody.catalogGrid.length);
 
-      // SSR home page preserves SEO metadata + embeds __INITIAL_HOME__
-      const ssrRes = await fetch(`${base}/`, {
+      // SSR home page with explicit ?lang=en preserves SEO metadata + embeds warmed home:en:All __INITIAL_HOME__
+      const ssrRes = await fetch(`${base}/?lang=en`, {
         headers: {
           'User-Agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',

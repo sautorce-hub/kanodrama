@@ -100,7 +100,7 @@ const WINKNOVEL_BASE = `${MOLATV_BASE}/winknovel`;
 
 const MEDIA_PROXY_PREFIX = '/api/proxy?url=';
 
-let currentAppLang: LanguageCode = 'en';
+let currentAppLang: LanguageCode = 'id';
 
 export function getActiveAppLanguage(): LanguageCode {
   return currentAppLang;
@@ -306,7 +306,7 @@ function toNonNegativeInt(val: unknown): number | null {
   return Number.isFinite(num) && num >= 0 ? Math.floor(num) : null;
 }
 
-class ApiHttpError extends Error {
+export class ApiHttpError extends Error {
   status: number;
   constructor(status: number, message: string) {
     super(message);
@@ -326,6 +326,55 @@ export function isFatalProviderError(err: unknown): boolean {
   );
 }
 
+export function isAbortedOrTransientProviderError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof ApiHttpError) {
+    return (
+      err.status === 499 ||
+      err.status === 408 ||
+      err.status === 502 ||
+      err.status === 504
+    );
+  }
+  if (typeof DOMException !== 'undefined' && err instanceof DOMException) {
+    if (err.name === 'AbortError' || err.name === 'TimeoutError') return true;
+  }
+  if (err instanceof Error) {
+    if (err.name === 'AbortError' || err.name === 'TimeoutError') return true;
+    if (
+      /\b(499|408|502|504)\b|Client Closed Request|aborted|timed?\s*out|timeout|Failed to fetch|NetworkError|Load failed/i.test(
+        err.message
+      )
+    ) {
+      return true;
+    }
+  }
+  const msg = typeof err === 'string' ? err : '';
+  return /\b(499|408|502|504)\b|Client Closed Request|aborted|timed?\s*out|timeout/i.test(
+    msg
+  );
+}
+
+export function sanitizeProviderErrorMessage(
+  err: unknown,
+  fallbackMessage: string
+): string {
+  if (isAbortedOrTransientProviderError(err)) {
+    return fallbackMessage;
+  }
+  const raw = err instanceof Error ? err.message.trim() : String(err || '').trim();
+  if (
+    !raw ||
+    /^API HTTP \d+/i.test(raw) ||
+    /^Home catalog HTTP \d+/i.test(raw) ||
+    /^Movie service error \(\d+\)/i.test(raw) ||
+    /Client Closed Request|\b499\b/i.test(raw)
+  ) {
+    return fallbackMessage;
+  }
+  return raw;
+}
+
 function isSyntheticEpisodeId(rawId: string): boolean {
   const s = rawId.trim();
   if (!s) return true;
@@ -336,7 +385,8 @@ async function requestProviderJson<T = unknown>(
   baseUrl: string,
   path: string,
   params: Record<string, string | number> = {},
-  langValue?: string
+  langValue?: string,
+  externalSignal?: AbortSignal
 ): Promise<T> {
   const searchParams = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) {
@@ -360,8 +410,16 @@ async function requestProviderJson<T = unknown>(
       : relativeUrl;
 
   const fetchOnce = async (url: string, attempt = 0): Promise<T> => {
+    if (externalSignal?.aborted) {
+      throw new DOMException('Request aborted', 'AbortError');
+    }
     await schedulePacedRequest();
+    if (externalSignal?.aborted) {
+      throw new DOMException('Request aborted', 'AbortError');
+    }
     const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
     const timer = setTimeout(() => controller.abort(), 14000);
     try {
       const res = await fetch(url, {
@@ -369,7 +427,16 @@ async function requestProviderJson<T = unknown>(
         headers: { Accept: 'application/json' },
         signal: controller.signal,
       });
-      if (res.status === 429 && attempt < 2) {
+      if (
+        (res.status === 499 || res.status === 408) &&
+        attempt < 1 &&
+        !externalSignal?.aborted &&
+        !(typeof document !== 'undefined' && document.visibilityState === 'hidden')
+      ) {
+        await new Promise((r) => setTimeout(r, 650));
+        return fetchOnce(url, attempt + 1);
+      }
+      if (res.status === 429 && attempt < 2 && !externalSignal?.aborted) {
         await new Promise((r) => setTimeout(r, 1050 + attempt * 500));
         return fetchOnce(url, attempt + 1);
       }
@@ -388,7 +455,7 @@ async function requestProviderJson<T = unknown>(
       }
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const obj = parsed as Record<string, unknown>;
-        if (obj.code === 429 && attempt < 2) {
+        if (obj.code === 429 && attempt < 2 && !externalSignal?.aborted) {
           await new Promise((r) => setTimeout(r, 1050 + attempt * 500));
           return fetchOnce(url, attempt + 1);
         }
@@ -410,6 +477,7 @@ async function requestProviderJson<T = unknown>(
       return parsed as T;
     } finally {
       clearTimeout(timer);
+      externalSignal?.removeEventListener('abort', onExternalAbort);
     }
   };
 

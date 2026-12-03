@@ -41,6 +41,12 @@ import {
   getWatchPath,
   resolveCanonicalDramaSlug,
 } from '../src/utils/seo';
+import {
+  ApiHttpError,
+  getActiveAppLanguage,
+  isAbortedOrTransientProviderError,
+  sanitizeProviderErrorMessage,
+} from '../src/services/dramaProviders';
 
 async function withTestServer<T>(
   upstreamHandler: (url: string) => Response | Promise<Response>,
@@ -2961,6 +2967,145 @@ test('16. Internal linking (72 items SSR), crawl-able ?page=2 pagination across 
   );
 });
 
+test('17. Default Indonesian locale (without ?lang=), /provider/melolov2 __INITIAL_PROVIDER__ SSR seed, and 499/AbortError sanitization', async (t) => {
+  clearSitemapServiceCache();
 
+  // 17a. Client default active language & 499/AbortError sanitization helpers
+  assert.equal(getActiveAppLanguage(), 'id');
+  const err499 = new ApiHttpError(499, 'API HTTP 499 (Client Closed Request)');
+  const errAbort = new DOMException('Aborted', 'AbortError');
+  const errMovie499 = new Error('Movie service error (499)');
+  assert.equal(isAbortedOrTransientProviderError(err499), true);
+  assert.equal(isAbortedOrTransientProviderError(errAbort), true);
+  assert.equal(isAbortedOrTransientProviderError(errMovie499), true);
 
+  const sanitized499 = sanitizeProviderErrorMessage(
+    err499,
+    'Permintaan katalog terputus sementara.'
+  );
+  assert.equal(sanitized499, 'Permintaan katalog terputus sementara.');
+  assert.doesNotMatch(sanitized499, /API HTTP 499|Client Closed Request/i);
+  assert.equal(
+    sanitizeProviderErrorMessage(errMovie499, 'Permintaan katalog terputus sementara.'),
+    'Permintaan katalog terputus sementara.'
+  );
 
+  // 17b. Default / and /provider/melolov2 SSR without ?lang= render <html lang="id">, og:locale=id_ID, and __INITIAL_PROVIDER__
+  const mockRows = Array.from({ length: 80 }, (_, idx) => {
+    const n = idx + 1;
+    return {
+      slug: `melolov2-cinta-kopi-${n}`,
+      drama_id: `mlv2-${n}`,
+      provider: 'MeloLoV2',
+      title: `MeloLoV2 Cinta Kopi ${n}`,
+      description: `Sinopsis drama pendek sub Indo episode lengkap ke-${n} di KanoDrama.`,
+      cover: `https://img.kano-drama.live/mlv2-${n}.jpg`,
+      chapter_count: 50,
+      genres: ['Romance', 'CEO'],
+      status: 'completed',
+      rating: 4.9,
+      popularity_score: 5000 - n,
+      updated_at: new Date(Date.UTC(2026, 11, 2, 3, 0, 0) - n * 60_000),
+    };
+  });
+
+  const mockPool: any = {
+    query: async (sql: string, params: any[] = []) => {
+      if (
+        /CREATE TABLE|CREATE INDEX|ALTER TABLE/i.test(sql) ||
+        /^SELECT\s+1(?:\s|;|$)/i.test(sql.trim())
+      ) {
+        return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      }
+      if (sql.includes('FROM drama_catalog') && sql.includes('COUNT(*) OVER()')) {
+        const limit = Number(params[params.length - 2]) || 72;
+        const offset = Number(params[params.length - 1]) || 0;
+        const slice = mockRows.slice(offset, offset + limit).map((r) => ({
+          slug: r.slug,
+          status: r.status,
+          rating: r.rating,
+          total_count: String(mockRows.length),
+          drama_json: {
+            bookId: r.drama_id,
+            bookName: r.title,
+            title: r.title,
+            provider: r.provider,
+            slug: r.slug,
+            cover: r.cover,
+            introduction: r.description,
+            chapterCount: r.chapter_count,
+            tags: r.genres,
+          },
+        }));
+        return { rows: slice, rowCount: slice.length };
+      }
+      if (sql.includes('FROM drama_catalog')) {
+        return { rows: mockRows.slice(0, 72), rowCount: Math.min(72, mockRows.length) };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+  _setDbPoolForTest(mockPool);
+  t.after(() => _setDbPoolForTest(null));
+
+  await withTestServer(
+    async () =>
+      new Response(JSON.stringify({ success: true, data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    async (base) => {
+      const browserHeaders = {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
+      };
+      const botHeaders = {
+        'User-Agent':
+          'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+      };
+
+      const [homeBrowser, homeBot, provBrowser, provBot] = await Promise.all([
+        fetch(`${base}/`, { headers: browserHeaders }).then((r) => r.text()),
+        fetch(`${base}/`, { headers: botHeaders }).then((r) => r.text()),
+        fetch(`${base}/provider/melolov2`, { headers: browserHeaders }).then((r) => r.text()),
+        fetch(`${base}/provider/melolov2`, { headers: botHeaders }).then((r) => r.text()),
+      ]);
+
+      for (const [label, html] of [
+        ['home-browser', homeBrowser],
+        ['home-bot', homeBot],
+        ['melolov2-browser', provBrowser],
+        ['melolov2-bot', provBot],
+      ] as const) {
+        assert.match(html, /<html[^>]+lang="id"/i, `${label} must default to lang="id"`);
+        assert.match(
+          html,
+          /property="og:locale"\s+content="id_ID"/i,
+          `${label} must emit og:locale="id_ID"`
+        );
+        assert.doesNotMatch(
+          html,
+          /HouseDrama|house-drama\.xyz|house-drama\.web\.id/i,
+          `${label} must not leak legacy brand`
+        );
+      }
+
+      // Provider SSR must embed window.__INITIAL_PROVIDER__ for both browser and crawler while keeping 72 SSR links + pagination
+      for (const html of [provBrowser, provBot]) {
+        assert.ok(
+          html.includes('window.__INITIAL_PROVIDER__='),
+          '/provider/melolov2 SSR must embed window.__INITIAL_PROVIDER__'
+        );
+        assert.match(html, /"provider":"MeloLoV2"/);
+        assert.match(html, /melolov2-cinta-kopi-1/);
+      }
+      assert.match(provBot, /href="https:\/\/kano-drama\.live\/provider\/melolov2\?page=2"/);
+      const botLinksCount = new Set(
+        Array.from(
+          provBot.matchAll(/href="https:\/\/kano-drama\.live\/melolov2\/detail\/([^"]+)"/g)
+        ).map((m) => m[1])
+      ).size;
+      assert.equal(botLinksCount, 72);
+    }
+  );
+});

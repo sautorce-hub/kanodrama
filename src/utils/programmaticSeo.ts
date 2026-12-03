@@ -427,7 +427,7 @@ function buildTagKeywords(
 function buildDynamicFaqs(
   topicTitle: string,
   basePath: 'genre' | 'tag' | 'category',
-  lang: string = 'en'
+  lang: string = 'id'
 ): ProgrammaticFaqItem[] {
   const isId = lang === 'id';
   if (basePath === 'tag') {
@@ -497,7 +497,7 @@ export function resolveProgrammaticLanding(
   rawSlug: string,
   basePath: 'genre' | 'tag' | 'category' = 'genre',
   rawModifier?: string,
-  lang: string = 'en'
+  lang: string = 'id'
 ): ProgrammaticLandingConfig {
   const s1 = cleanSlugSegment(rawSlug) || 'romance';
   const s2 = rawModifier ? cleanSlugSegment(rawModifier) : '';

@@ -79,7 +79,7 @@ export function peekSsrHomeBootstrap(
       (ssrHome.provider || 'All') === provider &&
       hasHomeItems(ssrHome)
     ) {
-      return normalizeSsrHomeData(ssrHome, ssrHome.lang || 'en', provider);
+      return normalizeSsrHomeData(ssrHome, ssrHome.lang || 'id', provider);
     }
   } catch {
     // Ignore malformed SSR bootstrap payload

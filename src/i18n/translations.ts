@@ -490,6 +490,8 @@ export interface Translations {
     activeVipBadge: string;
     episodesFailed: string;
     detailFailed: string;
+    reloadCatalog: string;
+    catalogInterrupted: string;
   };
 }
 
@@ -1104,6 +1106,8 @@ const EN_TRANSLATIONS: Translations = {
       activeVipBadge: 'Active VIP',
       episodesFailed: 'Failed to load episodes.',
       detailFailed: 'Unable to fetch drama details.',
+      reloadCatalog: 'Reload Catalog',
+      catalogInterrupted: 'Catalog request was temporarily interrupted. Please reload to view the drama list.',
     },
 };
 
@@ -1670,6 +1674,8 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
       activeVipBadge: 'VIP Aktif',
       episodesFailed: 'Gagal memuat daftar episode.',
       detailFailed: 'Gagal memuat detail drama.',
+      reloadCatalog: 'Muat Ulang Katalog',
+      catalogInterrupted: 'Permintaan katalog terputus sementara. Silakan muat ulang untuk menampilkan daftar drama.',
     },
   }),
   cn: createLocalizedTranslation({

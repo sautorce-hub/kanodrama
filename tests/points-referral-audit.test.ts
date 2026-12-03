@@ -2957,10 +2957,11 @@ test('KanoDrama Points, Anti-Cheat, Referral, Withdrawal & SEO Full Audit', asyn
     }
 
     // /llms.txt, /ai-catalog.json, /sitemap-part-1.xml are clean of V1/old brand/old domain/VideoObject
-    const [llmsRes, aiJsonRes, sitemapRes, rewardsResEn, rewardsResId, homeHtmlRes] = await Promise.all([
+    const [llmsRes, aiJsonRes, sitemapRes, rewardsResEn, rewardsResDefault, rewardsResId, homeHtmlRes] = await Promise.all([
       fetch(`${baseUrl}/llms.txt`).then((r) => r.text()),
       fetch(`${baseUrl}/ai-catalog.json`).then((r) => r.json()),
       fetch(`${baseUrl}/sitemap-part-1.xml`).then((r) => r.text()),
+      fetch(`${baseUrl}/rewards?lang=en`).then((r) => r.text()),
       fetch(`${baseUrl}/rewards`).then((r) => r.text()),
       fetch(`${baseUrl}/rewards?lang=id`).then((r) => r.text()),
       fetch(`${baseUrl}/`).then((r) => r.text()),
@@ -2986,15 +2987,18 @@ test('KanoDrama Points, Anti-Cheat, Referral, Withdrawal & SEO Full Audit', asyn
       sitemapRes,
       /\/provider\/(?:dramabox|melolo|storyreel|vibeshort|shortmax|idrama|reelshort)<\/loc>/i
     );
-    // Default EN /rewards must strictly use UTC (no WIB), updated proportional rates, and USDT-only estimation (no IDR)
+    // Explicit EN /rewards?lang=en must strictly use UTC (no WIB), updated proportional rates, and USDT-only estimation (no IDR)
     assert.match(rewardsResEn, /\+300 points \(15 min\), \+600 points \(30 min\), and \+1,200 points \(60 min\)/);
     assert.match(rewardsResEn, /17:00 UTC/);
     assert.doesNotMatch(rewardsResEn, /\bWIB\b/);
     assert.doesNotMatch(rewardsResEn, /Rp\s*18[.,]200|Rp\s*50[.,]000/i);
     assert.doesNotMatch(rewardsResEn, /kano-drama\.xyz|HouseDrama|house-drama\.xyz|house-drama\.web\.id|CoffeeDrama/i);
-    // Indonesian /rewards?lang=id uses WIB and updated proportional rates
+    // Default /rewards (no ?lang=) and /rewards?lang=id both default to Indonesian + WIB
+    assert.match(rewardsResDefault, /<html[^>]+lang="id"/i);
+    assert.match(rewardsResDefault, /00\.00 WIB/);
     assert.match(rewardsResId, /\+300 poin \(15 menit\), \+600 poin \(30 menit\), dan \+1\.200 poin \(60 menit\)/);
     assert.match(rewardsResId, /00\.00 WIB/);
+    assert.match(homeHtmlRes, /<html[^>]+lang="id"/i);
     assert.doesNotMatch(homeHtmlRes, /kano-drama\.xyz|HouseDrama|house-drama\.xyz|house-drama\.web\.id/i);
     assert.match(homeHtmlRes, /rel="canonical" href="https:\/\/kano-drama\.live\/"/);
   });

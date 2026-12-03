@@ -642,7 +642,7 @@ export function buildDramaSeoMetadata(
     drama.mediaType === 'movie' ||
     drama.provider === 'LK21' ||
     drama.provider === 'LookSeries';
-  const effectiveLang = lang ?? detectLanguageFromContent(drama, 'en');
+  const effectiveLang = lang ?? detectLanguageFromContent(drama, 'id');
   const rawDesc =
     cleanSeoDescription(drama.description) ||
     buildDramaFallbackDescription({
@@ -697,7 +697,7 @@ export function buildDramaJsonLd(
   episodes: EpisodeItem[],
   _originUrl: string,
   episodeNumber = 1,
-  lang: LanguageCode = 'en'
+  lang: LanguageCode = 'id'
 ) {
   const brandOrigin = DEFAULT_SITE_ORIGIN;
   const safeEpisodeNumber = Math.max(1, Math.floor(Number(episodeNumber) || 1));
@@ -918,7 +918,7 @@ function applyMetadataToDocument(
   upsertHreflangLinks(meta.canonicalUrl);
 }
 
-export function syncHomeDocumentSeo(lang: LanguageCode = 'en') {
+export function syncHomeDocumentSeo(lang: LanguageCode = 'id') {
   const origin = getSeoOrigin();
   const brandOrigin = DEFAULT_SITE_ORIGIN;
   const meta = generateMetadata({
@@ -966,7 +966,7 @@ export function syncHomeDocumentSeo(lang: LanguageCode = 'en') {
 
 export function syncSectionDocumentSeo(
   section: NavTab,
-  lang: LanguageCode = 'en'
+  lang: LanguageCode = 'id'
 ) {
   if (section === 'home') {
     syncHomeDocumentSeo(lang);
@@ -1109,7 +1109,7 @@ export function syncSectionDocumentSeo(
 
 export function syncProviderDocumentSeo(
   provider: ProviderName,
-  lang: LanguageCode = 'en'
+  lang: LanguageCode = 'id'
 ) {
   const origin = getSeoOrigin();
   const provSlug = getProviderRouteSlug(provider);
@@ -1157,7 +1157,7 @@ export function syncProviderDocumentSeo(
   });
 }
 
-export function syncTagDocumentSeo(tag: string, lang: LanguageCode = 'en') {
+export function syncTagDocumentSeo(tag: string, lang: LanguageCode = 'id') {
   const origin = getSeoOrigin();
   const slug = slugifyDramaTitle(tag);
   const isId = lang === 'id';
@@ -1199,7 +1199,7 @@ export function syncTagDocumentSeo(tag: string, lang: LanguageCode = 'en') {
 export function syncProgrammaticLandingSeo(
   landing: ProgrammaticLandingConfig,
   items: DramaItem[] = [],
-  lang: LanguageCode = 'en'
+  lang: LanguageCode = 'id'
 ) {
   const origin = getSeoOrigin();
   const ogImage = buildOgImageEndpointUrl(DEFAULT_OG_IMAGE_PATH, origin, landing.title);
@@ -1299,7 +1299,7 @@ export function syncDramaDocumentSeo(
     drama.mediaType === 'movie' ||
     drama.provider === 'LK21' ||
     drama.provider === 'LookSeries';
-  const effectiveLang = lang ?? detectLanguageFromContent(drama, 'en');
+  const effectiveLang = lang ?? detectLanguageFromContent(drama, 'id');
   const path = getDramaPath(drama.bookId, drama.title, drama.provider, drama.slug);
   const epCount = Math.max(1, episodes.length, drama.chapterCount || 1);
   const urlEpRaw = Number(new URLSearchParams(window.location.search).get('ep'));
@@ -1367,7 +1367,7 @@ export function syncEpisodePlayerSeo(
     drama.mediaType === 'movie' ||
     drama.provider === 'LK21' ||
     drama.provider === 'LookSeries';
-  const effectiveLang = lang ?? detectLanguageFromContent(drama, 'en');
+  const effectiveLang = lang ?? detectLanguageFromContent(drama, 'id');
   const detailPath = getDramaPath(
     drama.bookId,
     drama.title,

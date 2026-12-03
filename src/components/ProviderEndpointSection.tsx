@@ -3,8 +3,14 @@ import { AlertCircle, Layers, Loader2, RotateCcw, X } from 'lucide-react';
 import {
   ALL_PROVIDER_ADAPTERS,
   getProviderEndpoints,
+  isAbortedOrTransientProviderError,
+  sanitizeProviderErrorMessage,
   type ProviderEndpointSpec,
 } from '../services/dramaProviders';
+import {
+  getPeekCachedHomeCatalog,
+  peekSsrHomeBootstrap,
+} from '../services/homeService';
 import {
   getOfficialProviderLogoUrl,
   getProxiedLogoUrl,
@@ -22,6 +28,7 @@ interface EndpointFeedState {
   loading: boolean;
   loadingMore: boolean;
   error: string | null;
+  interrupted?: boolean;
   loaded: boolean;
 }
 
@@ -32,6 +39,7 @@ const INITIAL_ENDPOINT_STATE: EndpointFeedState = {
   loading: false,
   loadingMore: false,
   error: null,
+  interrupted: false,
   loaded: false,
 };
 
@@ -124,6 +132,122 @@ function writeEndpointCache(
   }
 }
 
+function getProviderFallbackItems(
+  provider: ProviderName,
+  language: LanguageCode
+): DramaItem[] {
+  const targetProv = provider.toLowerCase();
+  const seen = new Set<string>();
+  const collected: DramaItem[] = [];
+
+  const pushIfMatch = (item: Partial<DramaItem> | null | undefined) => {
+    if (!item || typeof item !== 'object') return;
+    const itemProv = String(item.provider || '').trim();
+    if (!itemProv || itemProv.toLowerCase() !== targetProv) return;
+    const bookId = String(item.bookId || '').trim();
+    const title = String(item.title || '').trim();
+    if (!bookId || !title) return;
+    const key = `${itemProv.toLowerCase()}:${bookId}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    collected.push({
+      bookId,
+      title,
+      slug: typeof item.slug === 'string' ? item.slug : undefined,
+      cover: String(item.cover || ''),
+      description: String(item.description || ''),
+      chapterCount: Math.max(1, Number(item.chapterCount) || 1),
+      tags: Array.isArray(item.tags) ? item.tags : [],
+      playCount: typeof item.playCount === 'string' ? item.playCount : undefined,
+      protagonist: typeof item.protagonist === 'string' ? item.protagonist : undefined,
+      isVip: Boolean(item.isVip),
+      provider,
+      mediaType: item.mediaType,
+      updatedAt: item.updatedAt,
+    });
+  };
+
+  if (typeof window !== 'undefined') {
+    try {
+      const ssrProv = (
+        window as Window & {
+          __INITIAL_PROVIDER__?: { provider?: string; items?: DramaItem[] };
+        }
+      ).__INITIAL_PROVIDER__;
+      if (
+        ssrProv &&
+        String(ssrProv.provider || '').toLowerCase() === targetProv &&
+        Array.isArray(ssrProv.items)
+      ) {
+        for (const item of ssrProv.items) {
+          pushIfMatch(item);
+        }
+      }
+    } catch {
+      // Ignore malformed SSR provider bootstrap
+    }
+  }
+
+  const homeSources = [
+    getPeekCachedHomeCatalog(language, 'All'),
+    peekSsrHomeBootstrap('All'),
+  ];
+  for (const home of homeSources) {
+    if (!home) continue;
+    for (const item of [
+      ...(home.heroSpotlights || []),
+      ...(home.trendingTop || []),
+      ...(home.hotReleases || []),
+      ...(home.catalogGrid || []),
+    ]) {
+      pushIfMatch(item);
+    }
+  }
+
+  for (const [k, entry] of memoryEndpointCache.entries()) {
+    if (k.toLowerCase().startsWith(`${targetProv}:`)) {
+      for (const item of entry.items) {
+        pushIfMatch(item);
+      }
+    }
+  }
+
+  return collected;
+}
+
+async function fetchProviderCatalogDbFallback(
+  provider: ProviderName
+): Promise<DramaItem[]> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const res = await fetch(
+        `/api/catalog/filter?provider=${encodeURIComponent(provider)}&sort=popular&limit=30&offset=0`,
+        {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          signal: controller.signal,
+        }
+      );
+      if (!res.ok) return [];
+      const data = (await res.json()) as { items?: DramaItem[] };
+      if (!Array.isArray(data?.items)) return [];
+      return data.items.filter(
+        (d) =>
+          d &&
+          String(d.provider || '').toLowerCase() === provider.toLowerCase() &&
+          Boolean(d.bookId) &&
+          Boolean(d.title)
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return [];
+  }
+}
+
 interface ProviderEndpointSectionProps {
   provider: ProviderName;
   language: LanguageCode;
@@ -166,6 +290,22 @@ export const ProviderEndpointSection: React.FC<ProviderEndpointSectionProps> = (
   const feedMapRef = useRef<Record<string, EndpointFeedState>>(feedMap);
   feedMapRef.current = feedMap;
   const inFlightKeysRef = useRef<Set<string>>(new Set());
+  const autoRetriedKeysRef = useRef<Set<string>>(new Set());
+  const retryTimersRef = useRef<Map<string, number>>(new Map());
+  const mountedRef = useRef(true);
+  const activeKeyRef = useRef(activeKey);
+  activeKeyRef.current = activeKey;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      for (const timer of retryTimersRef.current.values()) {
+        window.clearTimeout(timer);
+      }
+      retryTimersRef.current.clear();
+    };
+  }, []);
 
   // Reset active endpoint tab and logo state whenever provider changes
   useEffect(() => {
@@ -224,6 +364,7 @@ export const ProviderEndpointSection: React.FC<ProviderEndpointSectionProps> = (
               loading: !append && current.items.length === 0,
               loadingMore: append,
               error: null,
+              interrupted: false,
             },
           };
         });
@@ -231,6 +372,7 @@ export const ProviderEndpointSection: React.FC<ProviderEndpointSectionProps> = (
 
       try {
         const res = await spec.fetch(pageNum);
+        if (!mountedRef.current) return;
         setFeedMap((prev) => {
           const current = prev[key] ?? INITIAL_ENDPOINT_STATE;
           if (silentBackground && res.items.length === 0 && current.items.length > 0) {
@@ -258,14 +400,72 @@ export const ProviderEndpointSection: React.FC<ProviderEndpointSectionProps> = (
               loading: false,
               loadingMore: false,
               error: null,
+              interrupted: false,
               loaded: true,
             },
           };
         });
       } catch (err) {
+        if (!mountedRef.current) return;
         if (silentBackground) {
           return;
         }
+        const isTransientOrAbort = isAbortedOrTransientProviderError(err);
+
+        // Try immediate local/SSR/Home fallback first before checking DB catalog
+        let fallbackItems = !append ? getProviderFallbackItems(provider, language) : [];
+        if (!append && fallbackItems.length === 0) {
+          fallbackItems = await fetchProviderCatalogDbFallback(provider);
+          if (!mountedRef.current) return;
+        }
+
+        if (fallbackItems.length > 0) {
+          writeEndpointCache(key, fallbackItems, 1, false);
+          setFeedMap((prev) => {
+            const current = prev[key] ?? INITIAL_ENDPOINT_STATE;
+            const merged = current.items.length > 0 ? current.items : fallbackItems;
+            return {
+              ...prev,
+              [key]: {
+                ...current,
+                items: merged,
+                loading: false,
+                loadingMore: false,
+                error: null,
+                interrupted: false,
+                loaded: true,
+              },
+            };
+          });
+          return;
+        }
+
+        // For 499 / AbortError / timeout on initial empty load, perform at most 1 bounded quiet retry
+        if (
+          isTransientOrAbort &&
+          !append &&
+          pageNum === 1 &&
+          !autoRetriedKeysRef.current.has(key) &&
+          activeKeyRef.current === spec.key
+        ) {
+          autoRetriedKeysRef.current.add(key);
+          const existingTimer = retryTimersRef.current.get(key);
+          if (existingTimer) window.clearTimeout(existingTimer);
+          const retryTimer = window.setTimeout(() => {
+            retryTimersRef.current.delete(key);
+            if (!mountedRef.current || activeKeyRef.current !== spec.key) return;
+            void loadEndpointPage(spec, 1, false, true);
+          }, 1400);
+          retryTimersRef.current.set(key, retryTimer);
+        }
+
+        const safeErrorMsg = isTransientOrAbort
+          ? t.ui.catalogInterrupted
+          : sanitizeProviderErrorMessage(
+              err,
+              `${t.ui.failedToLoadSection} ${spec.label}`
+            );
+
         setFeedMap((prev) => {
           const current = prev[key] ?? INITIAL_ENDPOINT_STATE;
           if (current.items.length > 0) {
@@ -275,6 +475,8 @@ export const ProviderEndpointSection: React.FC<ProviderEndpointSectionProps> = (
                 ...current,
                 loading: false,
                 loadingMore: false,
+                error: null,
+                interrupted: false,
                 loaded: true,
               },
             };
@@ -285,10 +487,8 @@ export const ProviderEndpointSection: React.FC<ProviderEndpointSectionProps> = (
               ...current,
               loading: false,
               loadingMore: false,
-              error:
-                err instanceof Error
-                  ? err.message
-                  : `${t.ui.failedToLoadSection} ${spec.label}`,
+              error: safeErrorMsg,
+              interrupted: isTransientOrAbort,
               loaded: true,
             },
           };
@@ -297,7 +497,7 @@ export const ProviderEndpointSection: React.FC<ProviderEndpointSectionProps> = (
         inFlightKeysRef.current.delete(`${key}:${pageNum}`);
       }
     },
-    [provider, language]
+    [provider, language, t.ui.catalogInterrupted, t.ui.failedToLoadSection]
   );
 
   // Automatically fetch or hydrate cached endpoint when provider, language, or selected endpoint changes
@@ -425,9 +625,17 @@ export const ProviderEndpointSection: React.FC<ProviderEndpointSectionProps> = (
           ))}
         </div>
       ) : activeState.error && activeState.items.length === 0 ? (
-        <div className="p-6 rounded-2xl bg-[var(--cd-surface)] border border-red-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div
+          className={`p-6 rounded-2xl bg-[var(--cd-surface)] flex flex-col sm:flex-row sm:items-center justify-between gap-4 border ${
+            activeState.interrupted ? 'border-white/10' : 'border-white/15'
+          }`}
+        >
           <div className="flex items-start gap-2.5">
-            <AlertCircle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
+            {activeState.interrupted ? (
+              <Layers className="w-5 h-5 cd-accent-text shrink-0 mt-0.5 opacity-80" />
+            ) : (
+              <AlertCircle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+            )}
             <div>
               <p className="text-sm font-semibold text-white">
                 {adapter?.label ?? provider} · {activeEndpoint.label}
@@ -441,7 +649,7 @@ export const ProviderEndpointSection: React.FC<ProviderEndpointSectionProps> = (
             className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[44px] sm:min-h-[40px] rounded-full cd-accent-bg text-xs font-semibold text-white shrink-0"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            <span>{t.player.retry}</span>
+            <span>{t.ui.reloadCatalog}</span>
           </button>
         </div>
       ) : activeState.items.length === 0 ? (
@@ -460,7 +668,7 @@ export const ProviderEndpointSection: React.FC<ProviderEndpointSectionProps> = (
               className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] rounded-full bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white transition-colors"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>{t.player.retry}</span>
+              <span>{t.ui.reloadCatalog}</span>
             </button>
             <button
               type="button"
