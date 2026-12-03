@@ -322,7 +322,26 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
   }, [episodes, drama?.chapterCount, drama?.isVip, drama?.title, bookId, isMovie]);
 
   const relatedItems = useMemo(() => {
-    const sourceRelated = relatedDramas.length > 0 ? relatedDramas : fetchedRelated;
+    const ssrRelatedRaw =
+      typeof window !== 'undefined' &&
+      window.__INITIAL_DRAMA__ &&
+      Array.isArray(window.__INITIAL_DRAMA__.related) &&
+      (window.__INITIAL_DRAMA__.bookId === drama?.bookId ||
+        window.__INITIAL_DRAMA__.drama?.bookId === drama?.bookId)
+        ? window.__INITIAL_DRAMA__.related
+        : [];
+    const mergedPool = [...ssrRelatedRaw, ...relatedDramas, ...fetchedRelated];
+    const dedupedSource: DramaItem[] = [];
+    const seenKeys = new Set<string>();
+    for (const item of mergedPool) {
+      if (!item || !item.bookId) continue;
+      const key = `${item.provider}:${item.bookId}`;
+      if (!seenKeys.has(key)) {
+        seenKeys.add(key);
+        dedupedSource.push(item);
+      }
+    }
+    const sourceRelated = dedupedSource;
     if (!drama || sourceRelated.length === 0) return [];
     const targetTags = new Set(
       (drama.tags || []).map((tg) => tg.toLowerCase())

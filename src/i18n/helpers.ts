@@ -2112,11 +2112,19 @@ export function generateMetadata(
     ? pathWithoutQuery
     : `/${pathWithoutQuery}`;
   let normalizedPath = baseNormalizedPath;
-  if (rawQuery && /\/watch\//i.test(baseNormalizedPath)) {
+  if (rawQuery) {
     try {
-      const epVal = Number(new URLSearchParams(rawQuery).get('ep'));
-      if (Number.isFinite(epVal) && Math.floor(epVal) >= 2) {
-        normalizedPath = `${baseNormalizedPath}?ep=${Math.floor(epVal)}`;
+      const qs = new URLSearchParams(rawQuery);
+      if (/\/watch\//i.test(baseNormalizedPath)) {
+        const epVal = Number(qs.get('ep'));
+        if (Number.isFinite(epVal) && Math.floor(epVal) >= 2) {
+          normalizedPath = `${baseNormalizedPath}?ep=${Math.floor(epVal)}`;
+        }
+      } else {
+        const pageVal = Number(qs.get('page'));
+        if (Number.isFinite(pageVal) && Math.floor(pageVal) >= 2) {
+          normalizedPath = `${baseNormalizedPath}?page=${Math.floor(pageVal)}`;
+        }
       }
     } catch {
       // Ignore malformed query string

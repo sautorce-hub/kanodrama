@@ -80,22 +80,30 @@ export const ProviderDirectoryView: React.FC<ProviderDirectoryViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onNavigateMovies}
+          <a
+            href={`${DEFAULT_SITE_ORIGIN}/movies`}
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+              e.preventDefault();
+              onNavigateMovies();
+            }}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-full bg-[var(--cd-surface)] border border-[var(--cd-border)] hover:border-[var(--cd-accent)] text-xs font-semibold text-[#E4E4E7] hover:text-white transition-colors"
           >
             <Film className="w-3.5 h-3.5 cd-accent-text" />
             <span>{t.nav.movies}</span>
-          </button>
-          <button
-            type="button"
-            onClick={onBackHome}
+          </a>
+          <a
+            href={`${DEFAULT_SITE_ORIGIN}/`}
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+              e.preventDefault();
+              onBackHome();
+            }}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] rounded-full bg-[var(--cd-surface)] border border-[var(--cd-border)] hover:border-white/30 text-xs font-semibold text-[#E4E4E7] hover:text-white transition-colors"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             <span>{t.nav.home}</span>
-          </button>
+          </a>
         </div>
       </div>
 

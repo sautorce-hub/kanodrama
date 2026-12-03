@@ -116,33 +116,37 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
               {t.sections.homeCatalogGrid}
             </p>
             <div className="flex flex-wrap items-center gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={() =>
+              <a
+                href={`${DEFAULT_SITE_ORIGIN}/explore`}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
                   window.dispatchEvent(
                     new CustomEvent('kd:navigate-path', {
                       detail: { path: '/explore' },
                     })
-                  )
-                }
+                  );
+                }}
                 className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[42px] rounded-full cd-accent-bg text-xs font-bold text-white shadow-lg"
               >
                 <Play className="w-3.5 h-3.5 fill-white" />
                 <span>{t.nav.explore}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() =>
+              </a>
+              <a
+                href={`${DEFAULT_SITE_ORIGIN}/movies`}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
                   window.dispatchEvent(
                     new CustomEvent('kd:navigate-path', {
                       detail: { path: '/movies' },
                     })
-                  )
-                }
+                  );
+                }}
                 className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[42px] rounded-full bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-white"
               >
                 <span>{t.nav.movies}</span>
-              </button>
+              </a>
             </div>
           </div>
         </div>

@@ -2645,5 +2645,322 @@ test('15. Sitemaps never return 503 on DB/upstream outages, Home/Explore/Detail 
   );
 });
 
+test('16. Internal linking (72 items SSR), crawl-able ?page=2 pagination across provider/explore/genre/tag/category/movies, 8-12 detail related links, and sitemap v2 blocking', async (t) => {
+  clearSitemapServiceCache();
+
+  const genresCycle = [
+    ['Romance', 'CEO'],
+    ['Romance', 'Revenge'],
+    ['Action', 'Fantasy'],
+  ];
+  const mockCatalogRows = Array.from({ length: 150 }, (_, idx) => {
+    const n = idx + 1;
+    const provider =
+      n <= 90 ? 'MeloLoV2' : n <= 120 ? 'DramaBoxV2' : 'AnimeX';
+    const provSlug = provider.toLowerCase();
+    const slug = `${provSlug}-drama-${n}`;
+    const genres = n <= 90 ? genresCycle[idx % genresCycle.length] : ['Romance', 'Action'];
+    return {
+      slug,
+      drama_id: `${provSlug}-id-${n}`,
+      provider,
+      title: `${provider} Drama ${n}`,
+      description: `Sinopsis drama pendek ${provider} episode lengkap ke-${n} sub Indo gratis di KanoDrama.`,
+      cover: `https://img.kano-drama.live/${slug}.jpg`,
+      chapter_count: 45 + (n % 30),
+      genres,
+      status: 'completed',
+      rating: 4.9,
+      popularity_score: 10000 - n,
+      updated_at: new Date(Date.UTC(2026, 11, 2, 3, 0, 0) - n * 60_000),
+    };
+  });
+
+  const mockMoviesRows = Array.from({ length: 90 }, (_, idx) => {
+    const n = idx + 1;
+    const slug = `film-seru-indonesia-${n}`;
+    return {
+      slug,
+      title: `Film Seru Indonesia ${n}`,
+      synopsis: `Nonton film penuh ${n} kualitas HD sub Indo di KanoDrama.`,
+      cover: `https://img.kano-drama.live/${slug}.jpg`,
+      cover_hz: `https://img.kano-drama.live/${slug}-hz.jpg`,
+      poster: `https://img.kano-drama.live/${slug}.jpg`,
+      movie_type: 'movie',
+      genres: ['Action', 'Drama'],
+      detail_verified: true,
+      popularity_score: 5000 - n,
+      updated_at: new Date(Date.UTC(2026, 11, 2, 2, 0, 0) - n * 60_000),
+    };
+  });
+
+  const largePool: any = {
+    query: async (sql: string, params: any[] = []) => {
+      if (
+        /CREATE TABLE|CREATE INDEX|ALTER TABLE/i.test(sql) ||
+        /^SELECT\s+1(?:\s|;|$)/i.test(sql.trim())
+      ) {
+        return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      }
+
+      // Movies paginated query
+      if (sql.includes('FROM movies') && sql.includes('COUNT(*) OVER()')) {
+        const limit = Number(params[0]) || 72;
+        const offset = Number(params[1]) || 0;
+        const slice = mockMoviesRows.slice(offset, offset + limit).map((r) => ({
+          ...r,
+          total_count: String(mockMoviesRows.length),
+        }));
+        return { rows: slice, rowCount: slice.length };
+      }
+
+      if (sql.includes('FROM drama_catalog')) {
+        // Detail lookup by slug/id
+        if (sql.includes('WHERE (LOWER(slug) = ANY($1::text[]) OR drama_id = $2)')) {
+          const candidates = (params?.[0] as string[] | undefined)?.map((s) => s.toLowerCase()) ?? [];
+          const hit = mockCatalogRows.find(
+            (r) => candidates.includes(r.slug.toLowerCase()) || r.drama_id === String(params?.[1] || '')
+          );
+          if (!hit) return { rows: [], rowCount: 0 };
+          return {
+            rows: [
+              {
+                ...hit,
+                drama_json: {
+                  bookId: hit.drama_id,
+                  bookName: hit.title,
+                  title: hit.title,
+                  provider: hit.provider,
+                  slug: hit.slug,
+                  cover: hit.cover,
+                  introduction: hit.description,
+                  chapterCount: hit.chapter_count,
+                  tags: hit.genres,
+                },
+              },
+            ],
+            rowCount: 1,
+          };
+        }
+
+        // Filtered paginated catalog query (filterCatalogFromDb)
+        if (sql.includes('COUNT(*) OVER()::text AS total_count')) {
+          const limit = Number(params[params.length - 2]) || 72;
+          const offset = Number(params[params.length - 1]) || 0;
+          let filtered = [...mockCatalogRows];
+
+          const provMatch = sql.match(/LOWER\(provider\)\s*=\s*LOWER\(\$(\d+)\)/i);
+          if (provMatch) {
+            const pVal = String(params[Number(provMatch[1]) - 1] || '').toLowerCase();
+            filtered = filtered.filter((r) => r.provider.toLowerCase() === pVal);
+          }
+
+          const genreMatch = sql.match(/g ILIKE \$(\d+)/i);
+          if (genreMatch) {
+            const rawPattern = String(params[Number(genreMatch[1]) - 1] || '').replace(/%/g, '').toLowerCase();
+            if (rawPattern) {
+              filtered = filtered.filter(
+                (r) =>
+                  r.genres.some((g) => g.toLowerCase().includes(rawPattern)) ||
+                  r.title.toLowerCase().includes(rawPattern) ||
+                  r.description.toLowerCase().includes(rawPattern)
+              );
+            }
+          }
+
+          const total = filtered.length;
+          const slice = filtered.slice(offset, offset + limit).map((r) => ({
+            slug: r.slug,
+            status: r.status,
+            rating: r.rating,
+            total_count: String(total),
+            drama_json: {
+              bookId: r.drama_id,
+              bookName: r.title,
+              title: r.title,
+              provider: r.provider,
+              slug: r.slug,
+              cover: r.cover,
+              introduction: r.description,
+              chapterCount: r.chapter_count,
+              tags: r.genres,
+            },
+          }));
+          return { rows: slice, rowCount: slice.length };
+        }
+
+        // Sitemap catalog list
+        return { rows: mockCatalogRows, rowCount: mockCatalogRows.length };
+      }
+
+      return { rows: [], rowCount: 0 };
+    },
+  };
+
+  _setDbPoolForTest(largePool);
+  t.after(() => {
+    _setDbPoolForTest(null);
+    clearSitemapServiceCache();
+  });
+
+  await withTestServer(
+    (url) => {
+      if (url.includes('/melolov2/detail')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              bookId: 'melolov2-id-1',
+              bookName: 'MeloLoV2 Drama 1',
+              coverWap: 'https://img.kano-drama.live/melolov2-drama-1.jpg',
+              introduction:
+                'Sinopsis drama pendek MeloLoV2 episode lengkap ke-1 sub Indo gratis di KanoDrama.',
+              chapterCount: 46,
+              tags: ['Romance', 'CEO'],
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+    async (base) => {
+      const botHeaders = {
+        'User-Agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)',
+      };
+      const inspectionHeaders = {
+        'User-Agent': 'Mozilla/5.0 (compatible; Google-InspectionTool/1.0)',
+      };
+
+      // 16a. Provider /provider/melolov2 renders 72 canonical links on page 1 and 18 links on page 2
+      const [provP1, provP1Inspect, provP2] = await Promise.all([
+        fetch(`${base}/provider/melolov2?lang=id`, { headers: botHeaders }).then((r) => r.text()),
+        fetch(`${base}/provider/melolov2?lang=id`, { headers: inspectionHeaders }).then((r) => r.text()),
+        fetch(`${base}/provider/melolov2?page=2&lang=id`, { headers: botHeaders }).then((r) => r.text()),
+      ]);
+
+      for (const html of [provP1, provP1Inspect]) {
+        const detailLinks = new Set(
+          Array.from(
+            html.matchAll(/href="https:\/\/kano-drama\.live\/melolov2\/detail\/(melolov2-drama-\d+)"/g)
+          ).map((m) => m[1])
+        );
+        assert.equal(detailLinks.size, 72, `Expected 72 unique MeloLoV2 detail links on page 1, got ${detailLinks.size}`);
+        assert.ok(html.includes('href="https://kano-drama.live/melolov2/detail/melolov2-drama-1"'));
+        assert.ok(html.includes('href="https://kano-drama.live/melolov2/detail/melolov2-drama-72"'));
+        assert.match(html, /<link rel="next" href="https:\/\/kano-drama\.live\/provider\/melolov2\?page=2"/);
+        assert.match(html, /<a[^>]+rel="next"[^>]+href="https:\/\/kano-drama\.live\/provider\/melolov2\?page=2"/);
+        assert.match(html, /<link rel="canonical" href="https:\/\/kano-drama\.live\/provider\/melolov2"/);
+        assert.match(html, /<html[^>]+lang="id"/i);
+        assert.doesNotMatch(html, /HouseDrama|house-drama/i);
+      }
+
+      const provP2Links = new Set(
+        Array.from(
+          provP2.matchAll(/href="https:\/\/kano-drama\.live\/melolov2\/detail\/(melolov2-drama-\d+)"/g)
+        ).map((m) => m[1])
+      );
+      assert.equal(provP2Links.size, 18, `Expected 18 unique MeloLoV2 links on page 2, got ${provP2Links.size}`);
+      assert.ok(provP2.includes('href="https://kano-drama.live/melolov2/detail/melolov2-drama-73"'));
+      assert.ok(provP2.includes('href="https://kano-drama.live/melolov2/detail/melolov2-drama-90"'));
+      assert.match(provP2, /<link rel="canonical" href="https:\/\/kano-drama\.live\/provider\/melolov2\?page=2"/);
+      assert.match(provP2, /<link rel="prev" href="https:\/\/kano-drama\.live\/provider\/melolov2"/);
+      assert.match(provP2, /<a[^>]+rel="prev"[^>]+href="https:\/\/kano-drama\.live\/provider\/melolov2"/);
+      assert.match(provP2, /Halaman 2/);
+
+      // 16b. Explore, Latest, Trending, Movies, Genre, Tag, Category all render 72 items & ?page=2 links
+      const [exploreP1, exploreP2, moviesP1, moviesP2, genreP1, tagP1, catP1] = await Promise.all([
+        fetch(`${base}/explore?lang=id`, { headers: botHeaders }).then((r) => r.text()),
+        fetch(`${base}/explore?page=2&lang=id`, { headers: botHeaders }).then((r) => r.text()),
+        fetch(`${base}/movies?lang=id`, { headers: botHeaders }).then((r) => r.text()),
+        fetch(`${base}/movies?page=2&lang=id`, { headers: botHeaders }).then((r) => r.text()),
+        fetch(`${base}/genre/romance?lang=id`, { headers: botHeaders }).then((r) => r.text()),
+        fetch(`${base}/tag/romance?lang=id`, { headers: botHeaders }).then((r) => r.text()),
+        fetch(`${base}/category/ceo?lang=id`, { headers: botHeaders }).then((r) => r.text()),
+      ]);
+
+      const exploreP1Count = new Set(
+        Array.from(
+          exploreP1.matchAll(/href="https:\/\/kano-drama\.live\/(?:melolov2|dramaboxv2|animex)\/detail\/([^"]+)"/g)
+        ).map((m) => m[1])
+      ).size;
+      assert.equal(exploreP1Count, 72);
+      assert.match(exploreP1, /href="https:\/\/kano-drama\.live\/explore\?page=2"/);
+      assert.match(exploreP2, /<link rel="canonical" href="https:\/\/kano-drama\.live\/explore\?page=2"/);
+      assert.match(exploreP2, /href="https:\/\/kano-drama\.live\/explore\?page=3"/);
+
+      const moviesP1Count = new Set(
+        Array.from(
+          moviesP1.matchAll(/href="https:\/\/kano-drama\.live\/movie\/detail\/(film-seru-indonesia-\d+)"/g)
+        ).map((m) => m[1])
+      ).size;
+      assert.equal(moviesP1Count, 72);
+      assert.match(moviesP1, /href="https:\/\/kano-drama\.live\/movies\?page=2"/);
+      assert.ok(moviesP2.includes('href="https://kano-drama.live/movie/detail/film-seru-indonesia-73"'));
+
+      const genreP1Count = new Set(
+        Array.from(
+          genreP1.matchAll(/href="https:\/\/kano-drama\.live\/(?:melolov2|dramaboxv2|animex)\/detail\/([^"]+)"/g)
+        ).map((m) => m[1])
+      ).size;
+      assert.equal(genreP1Count, 72);
+      assert.match(genreP1, /href="https:\/\/kano-drama\.live\/genre\/romance\?page=2"/);
+
+      const tagP1Count = new Set(
+        Array.from(
+          tagP1.matchAll(/href="https:\/\/kano-drama\.live\/(?:melolov2|dramaboxv2|animex)\/detail\/([^"]+)"/g)
+        ).map((m) => m[1])
+      ).size;
+      assert.equal(tagP1Count, 72);
+      assert.match(tagP1, /href="https:\/\/kano-drama\.live\/tag\/romance\?page=2"/);
+
+      const catP1Count = new Set(
+        Array.from(
+          catP1.matchAll(/href="https:\/\/kano-drama\.live\/(?:melolov2|dramaboxv2|animex)\/detail\/([^"]+)"/g)
+        ).map((m) => m[1])
+      ).size;
+      assert.ok(catP1Count >= 20, `Expected category/ceo links >= 20, got ${catP1Count}`);
+
+      // 16c. Detail page renders 8-12 related links in SSR HTML and __INITIAL_DRAMA__.related
+      const detailRes = await fetch(`${base}/melolov2/detail/melolov2-drama-1?lang=id`, {
+        headers: botHeaders,
+      });
+      assert.equal(detailRes.status, 200);
+      const detailHtml = await detailRes.text();
+      const relatedMatches = new Set(
+        Array.from(
+          detailHtml.matchAll(/href="https:\/\/kano-drama\.live\/(?:melolov2|dramaboxv2|animex)\/detail\/([^"]+)"/g)
+        )
+          .map((m) => m[1])
+          .filter((slug) => slug !== 'melolov2-drama-1')
+      );
+      assert.ok(
+        relatedMatches.size >= 8 && relatedMatches.size <= 12,
+        `Expected 8-12 related drama links in detail SSR HTML, got ${relatedMatches.size}`
+      );
+      assert.match(detailHtml, /"related":\[/);
+      assert.match(detailHtml, /<html[^>]+lang="id"/i);
+      assert.match(detailHtml, /property="og:locale"\s+content="id_ID"/i);
+      assert.doesNotMatch(detailHtml, /HouseDrama|house-drama/i);
+
+      // 16d. Sitemap endpoints & /sitemaps/v2/* blocking
+      const [smIdx, smStatic, smDramas1, smV2] = await Promise.all([
+        fetch(`${base}/sitemap.xml`),
+        fetch(`${base}/sitemaps/static.xml`),
+        fetch(`${base}/sitemaps/dramas-1.xml`),
+        fetch(`${base}/sitemaps/v2/dramas-1.xml`),
+      ]);
+      assert.equal(smIdx.status, 200);
+      assert.equal(smStatic.status, 200);
+      assert.equal(smDramas1.status, 200);
+      assert.equal(smV2.status, 404);
+      assert.match(smV2.headers.get('x-robots-tag') || '', /noindex/i);
+    }
+  );
+});
+
+
 
 

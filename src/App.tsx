@@ -205,6 +205,7 @@ interface InitialSsrPayload {
   bookId?: string;
   drama?: DramaItem | null;
   episodes?: EpisodeItem[];
+  related?: DramaItem[];
 }
 
 interface InitialMovieSsrPayload {

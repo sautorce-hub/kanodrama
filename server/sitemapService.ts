@@ -1522,7 +1522,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         fallbackEntries.slice(start, start + SITEMAP_LEGACY_MAX_URLS_PER_FILE),
         escapeXml
       );
-      sendXmlSuccess(res, fallbackXml, 'public, max-age=60');
+      sendXmlSuccess(res, fallbackXml, CACHE_CONTROL_PUBLIC);
     }
   };
 

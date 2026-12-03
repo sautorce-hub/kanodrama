@@ -3431,7 +3431,7 @@ export async function filterCatalogFromDb(input: {
       ? 'ORDER BY updated_at DESC, popularity_score DESC'
       : 'ORDER BY popularity_score DESC, rating DESC, updated_at DESC';
 
-  const safeLimit = Math.min(60, Math.max(1, Math.floor(input.limit || 24)));
+  const safeLimit = Math.min(120, Math.max(1, Math.floor(input.limit || 24)));
   const safeOffset = Math.max(0, Math.floor(input.offset || 0));
 
   params.push(safeLimit);
@@ -4435,6 +4435,82 @@ export async function listMoviesForSitemapFromDb(limit = 2000): Promise<
       genres: Array.isArray(r.genres) ? r.genres : [],
       updatedAt: r.updated_at instanceof Date ? r.updated_at.getTime() : Date.now(),
     }));
+}
+
+export async function listMoviesPaginatedFromDb(
+  limit = 72,
+  offset = 0
+): Promise<{
+  items: Array<{
+    slug: string;
+    title: string;
+    description: string;
+    cover: string;
+    movieType: 'movie' | 'series';
+    genres: string[];
+    updatedAt: number;
+  }>;
+  total: number;
+}> {
+  const safeLimit = Math.min(120, Math.max(1, Math.floor(limit)));
+  const safeOffset = Math.max(0, Math.floor(offset));
+  const res = await dbQuery<{
+    slug: string;
+    title: string;
+    synopsis?: string;
+    description?: string;
+    cover: string;
+    cover_hz: string;
+    poster: string;
+    movie_type: string;
+    genres: string[];
+    updated_at: Date;
+    total_count: string;
+  }>(
+    `SELECT slug, title, synopsis, cover, cover_hz, poster, movie_type, genres, updated_at,
+            COUNT(*) OVER()::text AS total_count
+     FROM movies
+     WHERE is_available = TRUE
+       AND COALESCE(TRIM(slug), '') <> ''
+       AND COALESCE(TRIM(title), '') <> ''
+       AND (
+         COALESCE(TRIM(poster), '') <> ''
+         OR COALESCE(TRIM(cover), '') <> ''
+         OR COALESCE(TRIM(cover_hz), '') <> ''
+       )
+       AND (
+         detail_verified = TRUE
+         OR LOWER(slug) LIKE 'ls-%'
+         OR COALESCE(TRIM(director), '') <> ''
+         OR COALESCE(array_length(actors, 1), 0) > 0
+         OR providers_json <> '[]'::jsonb
+       )
+     ORDER BY detail_verified DESC, popularity_score DESC, updated_at DESC
+     LIMIT $1 OFFSET $2`,
+    [safeLimit, safeOffset]
+  );
+  if (!res || res.rows.length === 0) return { items: [], total: 0 };
+  const invalidSlugs = new Set(['hd-movie', 'movie', 'unknown', 'null', 'undefined']);
+  const total = Number(res.rows[0].total_count) || res.rows.length;
+  const items = res.rows
+    .filter((r) => {
+      const s = String(r.slug || '').trim().toLowerCase();
+      const t = String(r.title || '').trim();
+      const hasCover = Boolean(
+        String(r.poster || r.cover || r.cover_hz || '').trim()
+      );
+      return Boolean(s && t && hasCover && !invalidSlugs.has(s) && !isMovieMarkedUnavailable(s));
+    })
+    .map((r) => ({
+      slug: r.slug,
+      title: r.title,
+      description: String(r.synopsis || r.description || '').trim(),
+      cover: r.poster || r.cover || r.cover_hz || '',
+      movieType: r.movie_type === 'series' ? ('series' as const) : ('movie' as const),
+      genres: Array.isArray(r.genres) ? r.genres : [],
+      updatedAt: r.updated_at instanceof Date ? r.updated_at.getTime() : Date.now(),
+    }));
+  return { items, total };
 }
 
 export async function listMovieEpisodesAndSourcesForSitemapFromDb(
