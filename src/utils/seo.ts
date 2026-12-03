@@ -630,6 +630,254 @@ export function resolveDramaSeoDescriptionFields(input: {
   };
 }
 
+export function buildDescriptivePosterAlt(
+  title: string,
+  options?: {
+    providerName?: string;
+    isMovie?: boolean;
+  }
+): string {
+  const cleanTitle = cleanSeoDescription(title) || 'Serial Pendek';
+  const rawProv = options?.providerName
+    ? formatProviderDisplayName(options.providerName)
+    : '';
+  const providerPart = rawProv && rawProv !== 'All Providers' ? ` (${rawProv})` : '';
+  if (/^poster\b/i.test(cleanTitle)) {
+    return cleanTitle.toLowerCase().includes('kanodrama')
+      ? cleanTitle
+      : `${cleanTitle}${providerPart} di KanoDrama`;
+  }
+  const mediaLabel = options?.isMovie ? 'film' : 'drama pendek';
+  return `Poster ${mediaLabel} ${cleanTitle}${providerPart} di KanoDrama`;
+}
+
+const INDONESIAN_DETAIL_MARKERS_RE =
+  /\b(?:dan|yang|dengan|untuk|dari|pada|dalam|sebuah|seorang|kisah|cerita|perjuangan|cinta|kehidupan|rahasia|pewaris|keluarga|pernikahan|balas|dendam|setelah|karena|ketika|hingga|namun|tetapi|bersama|menjadi|kembali|menikah|takdir|putri|pendekar|tanpa|demi|saat|nonton|lengkap|sub indo)\b/gi;
+
+const ENGLISH_DETAIL_MARKERS_RE =
+  /\b(?:the|and|with|her|his|she|he|for|from|into|after|before|when|while|until|who|whose|secret|billionaire|contract|revenge|love|wife|husband|bride|boss|ceo|return|returns|hidden|empire|princess|prince|family|marriage|married|betrayal|heiress|heir|discover|discovers|uncovers|protects|protect|years|year|life|city|company|world|story|vow|agent|chronicles|penny|night|midnight|shadow|crown|heart|golden|broken|double|fake|true|rich|poor|master|royal|king|queen|lady|lord|girl|boy|man|woman|film|movie|series|episode|episodes)\b/gi;
+
+const GENRE_TRANSLATION_ID_MAP: Record<string, string> = {
+  romance: 'Romansa',
+  romantic: 'Romansa',
+  ceo: 'CEO & Korporat',
+  billionaire: 'Miliarder',
+  tycoon: 'Konglomerat',
+  revenge: 'Balas Dendam',
+  rebirth: 'Kelahiran Kembali',
+  fantasy: 'Fantasi',
+  historical: 'Sejarah & Kerajaan',
+  costume: 'Kostum Klasik',
+  action: 'Aksi',
+  comedy: 'Komedi',
+  drama: 'Drama',
+  family: 'Drama Keluarga',
+  thriller: 'Thriller',
+  mystery: 'Misteri',
+  crime: 'Kriminal',
+  horror: 'Horor',
+  'sci-fi': 'Fiksi Ilmiah',
+  scifi: 'Fiksi Ilmiah',
+  adventure: 'Petualangan',
+  urban: 'Urban Modern',
+  modern: 'Modern',
+  marriage: 'Pernikahan Kontrak',
+  'contract marriage': 'Pernikahan Kontrak',
+  'flash marriage': 'Nikah Kilat',
+  'hidden identity': 'Identitas Tersembunyi',
+  'second chance': 'Kesempatan Kedua',
+  anime: 'Anime',
+  animation: 'Animasi',
+  dubbed: 'Sulih Suara',
+  supernatural: 'Supranatural',
+  cultivation: 'Kultivasi',
+  martial: 'Seni Bela Diri',
+  'martial arts': 'Seni Bela Diri',
+  suspense: 'Ketegangan',
+  melodrama: 'Melodrama',
+  youth: 'Remaja',
+  school: 'Kehidupan Kampus',
+};
+
+export function mapGenreToIndonesian(tag: string): string {
+  const clean = cleanSeoDescription(tag);
+  if (!clean) return '';
+  const mapped = GENRE_TRANSLATION_ID_MAP[clean.toLowerCase()];
+  return mapped || clean;
+}
+
+export function isPredominantlyEnglishDramaMetadata(input: {
+  title?: string;
+  description?: string | null;
+  tags?: string[];
+  protagonist?: string;
+  area?: string;
+}): boolean {
+  const title = cleanSeoDescription(input.title || '');
+  const desc = cleanSeoDescription(input.description || '');
+  const combined = `${title} ${desc}`.trim();
+  if (!combined) return false;
+
+  // Reject if non-Latin scripts dominate (CJK, Korean, Japanese, Thai, etc.) without English narrative prose
+  const nonLatinCount = (
+    combined.match(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\u0e00-\u0e7f]/g) || []
+  ).length;
+  const englishMatches = combined.match(ENGLISH_DETAIL_MARKERS_RE) || [];
+  if (nonLatinCount > 4 && englishMatches.length < 2) {
+    return false;
+  }
+
+  const idMatches = combined.match(INDONESIAN_DETAIL_MARKERS_RE) || [];
+  if (idMatches.length >= 2) {
+    return false;
+  }
+  if (idMatches.length === 1 && englishMatches.length < 3) {
+    return false;
+  }
+
+  if (englishMatches.length >= 2) {
+    return true;
+  }
+
+  // Short English title with no Indonesian description yet
+  const latinWords = combined.match(/[a-zA-Z]{3,}/g) || [];
+  if (latinWords.length >= 2 && idMatches.length === 0) {
+    const tagText = (input.tags || []).join(' ');
+    const tagEn = (tagText.match(ENGLISH_DETAIL_MARKERS_RE) || []).length;
+    if (englishMatches.length >= 1 || tagEn >= 1 || !desc) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hashDeterministicText(seed: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function formatIndonesianList(items: string[]): string {
+  const clean = items.map((s) => s.trim()).filter(Boolean);
+  if (clean.length === 0) return '';
+  if (clean.length === 1) return clean[0];
+  if (clean.length === 2) return `${clean[0]} dan ${clean[1]}`;
+  return `${clean.slice(0, -1).join(', ')}, serta ${clean[clean.length - 1]}`;
+}
+
+export function buildUniqueIndonesianDetailSummary(input: {
+  title: string;
+  slug?: string;
+  providerName?: string;
+  genres?: string[];
+  episodeCount?: number;
+  status?: string;
+  year?: string | number;
+  area?: string;
+  director?: string;
+  cast?: string[];
+  isMovie?: boolean;
+}): { heading: string; paragraphs: string[] } {
+  const cleanTitle = cleanSeoDescription(input.title) || 'Judul Pilihan';
+  const rawProv = input.providerName
+    ? formatProviderDisplayName(input.providerName)
+    : '';
+  const providerDisplay =
+    rawProv && rawProv !== 'All Providers' ? rawProv : 'KanoDrama';
+  const mappedGenres = Array.from(
+    new Set(
+      (input.genres || [])
+        .map((g) => mapGenreToIndonesian(g))
+        .filter(Boolean)
+    )
+  ).slice(0, 4);
+  const genrePhrase = formatIndonesianList(mappedGenres);
+  const epCount =
+    typeof input.episodeCount === 'number' && Number.isFinite(input.episodeCount)
+      ? Math.max(0, Math.floor(input.episodeCount))
+      : 0;
+  const isSingleMovie = Boolean(input.isMovie) && epCount <= 1;
+  const cleanStatus = cleanSeoDescription(input.status || '').toLowerCase();
+  const statusPhrase =
+    cleanStatus === 'completed' || cleanStatus === 'tamat'
+      ? 'sudah tamat sehingga seluruh alurnya bisa diikuti sampai tuntas'
+      : cleanStatus === 'ongoing'
+        ? 'masih berlanjut dengan pembaruan episode bertahap'
+        : '';
+  const yearText = input.year ? String(input.year).trim() : '';
+  const areaText = cleanSeoDescription(input.area || '');
+  const directorText = cleanSeoDescription(input.director || '');
+  const castList = (input.cast || [])
+    .map((c) => cleanSeoDescription(c))
+    .filter(Boolean)
+    .slice(0, 3);
+
+  const variant = hashDeterministicText(
+    `${input.slug || cleanTitle}|${providerDisplay}`
+  ) % 4;
+
+  const headingVariants = [
+    `Mengenal ${cleanTitle} dalam Bahasa Indonesia`,
+    `Panduan Menonton & Latar Cerita ${cleanTitle}`,
+    `Ringkasan Kontekstual: ${cleanTitle}`,
+    `Catatan Penonton Indonesia untuk ${cleanTitle}`,
+  ];
+
+  const episodeFact = isSingleMovie
+    ? 'hadir sebagai tayangan film penuh berdurasi lengkap'
+    : epCount > 0
+      ? `terdiri dari sekitar ${epCount} episode berdurasi ringkas yang mudah diikuti`
+      : 'tersusun dalam format episode vertikal yang cepat dan padat';
+
+  const originFactParts = [
+    yearText ? `rilis tahun ${yearText}` : '',
+    areaText ? `berlatar produksi ${areaText}` : '',
+    directorText ? `arahan sutradara ${directorText}` : '',
+  ].filter(Boolean);
+  const originSentence =
+    originFactParts.length > 0
+      ? ` Tayangan ini tercatat ${originFactParts.join(', ')}.`
+      : '';
+  const castSentence =
+    castList.length > 0
+      ? ` Pemeran yang turut tampil meliputi ${formatIndonesianList(castList)}.`
+      : '';
+
+  let introParagraph = '';
+  if (variant === 0) {
+    introParagraph = `${cleanTitle} merupakan ${isSingleMovie ? 'film pilihan' : 'seri drama pendek'} dari katalog ${providerDisplay} yang${
+      genrePhrase ? ` memadukan unsur ${genrePhrase} dan` : ''
+    } ${episodeFact}.${originSentence}${castSentence}`;
+  } else if (variant === 1) {
+    introParagraph = `Bagi penonton yang mengikuti rilisan ${providerDisplay}, ${cleanTitle} menawarkan suguhan cerita${
+      genrePhrase ? ` bernuansa ${genrePhrase}` : ''
+    } yang ${episodeFact}${statusPhrase ? `, dan saat ini ${statusPhrase}` : ''}.${originSentence}${castSentence}`;
+  } else if (variant === 2) {
+    introParagraph = `Dihadirkan lewat platform ${providerDisplay}, ${cleanTitle}${
+      genrePhrase ? ` menonjolkan tema ${genrePhrase} dengan alur` : ' menyajikan alur'
+    } yang ${episodeFact}.${castSentence}${originSentence}`;
+  } else {
+    introParagraph = `Jika kamu mencari tontonan ${genrePhrase ? `bertema ${genrePhrase}` : 'drama pendek'} dari ${providerDisplay}, ${cleanTitle} layak masuk daftar simak karena ${episodeFact}${
+      statusPhrase ? ` serta ${statusPhrase}` : ''
+    }.${originSentence}${castSentence}`;
+  }
+
+  const guideVariants = [
+    `Di KanoDrama, halaman detail ${cleanTitle} merangkum daftar episode, tautan genre terkait, dan pilihan rekomendasi serupa sehingga penonton di Indonesia dapat memahami alur cerita sebelum memutar pemutar video ber-subtitle Indonesia.`,
+    `Penonton dapat menelusuri informasi sinopsis, jajaran genre yang terhubung, serta urutan episode ${cleanTitle} secara langsung melalui KanoDrama untuk pengalaman menonton yang terstruktur dalam kualitas HD.`,
+    `Halaman resmi ${cleanTitle} di KanoDrama memudahkan pemirsa Indonesia memantau kelengkapan episode, mengeksplorasi kategori cerita sejenis, dan memulai pemutaran dengan dukungan subtitle berbahasa Indonesia maupun Inggris.`,
+    `Seluruh navigasi episode ${cleanTitle}—mulai dari pengenalan karakter hingga penutup musim—tersedia rapi di halaman detail KanoDrama agar penonton bisa langsung melanjutkan tontonan dari episode pertama maupun episode lanjutan.`,
+  ];
+
+  return {
+    heading: headingVariants[variant],
+    paragraphs: [introParagraph.replace(/\s+/g, ' ').trim(), guideVariants[variant]],
+  };
+}
+
 export function buildDramaSeoMetadata(
   drama: DramaItem,
   originUrl: string,
@@ -1400,14 +1648,11 @@ export function syncEpisodePlayerSeo(
   const displayTitle = isMovie
     ? formatMovieDisplayTitle(drama.title, drama.year)
     : drama.title;
-  const isMultiEpisodeMovieSeries = !isMovie || epCount > 1;
-  const canonicalTargetPath =
-    safeEpisodeNumber >= 2 && isMultiEpisodeMovieSeries ? watchPath : detailPath;
   const meta = generateMetadata({
     page: isMovie ? 'movie' : 'drama',
     lang: effectiveLang,
     origin,
-    pathname: canonicalTargetPath,
+    pathname: detailPath,
     title: displayTitle,
     description: episodeDescription,
     providerName: drama.provider,
@@ -1434,13 +1679,13 @@ export function syncEpisodePlayerSeo(
   document.title = meta.title;
   upsertMetaTag('name', 'description', meta.description);
   upsertMetaTag('name', 'keywords', meta.keywords);
-  upsertMetaTag('name', 'robots', 'index, follow, max-image-preview:large');
+  upsertMetaTag('name', 'robots', 'noindex, nofollow');
   upsertMetaTag('property', 'og:site_name', 'KanoDrama');
   upsertMetaTag('property', 'og:locale', meta.ogLocale);
   upsertMetaTag('property', 'og:title', meta.title);
   upsertMetaTag('property', 'og:description', meta.description);
   upsertMetaTag('property', 'og:type', 'video.episode');
-  upsertMetaTag('property', 'og:url', watchUrl);
+  upsertMetaTag('property', 'og:url', meta.canonicalUrl);
   upsertMetaTag('property', 'og:image', primaryImg?.url || meta.image);
   if (primaryImg) {
     upsertMetaTag('property', 'og:image:secure_url', primaryImg.secureUrl);
@@ -1453,7 +1698,7 @@ export function syncEpisodePlayerSeo(
   upsertMetaTag('name', 'twitter:image', meta.image);
   upsertMetaTag('name', 'twitter:title', meta.title);
   upsertMetaTag('name', 'twitter:description', meta.description);
-  upsertMetaTag('name', 'twitter:url', watchUrl);
+  upsertMetaTag('name', 'twitter:url', meta.canonicalUrl);
   upsertCanonicalLink(meta.canonicalUrl);
   upsertHreflangLinks(meta.canonicalUrl);
   upsertJsonLdScript(

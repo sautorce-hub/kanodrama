@@ -64,6 +64,7 @@ import {
 import { useDramaContext } from '../context/DramaContext';
 import { formatCanonicalTime } from '../i18n/helpers';
 import {
+  buildDescriptivePosterAlt,
   getWatchPath,
   resolveCanonicalDramaSlug,
   syncEpisodePlayerSeo,
@@ -2749,7 +2750,10 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
             {drama.cover && (
               <img
                 src={drama.cover}
-                alt={drama.title}
+                alt={buildDescriptivePosterAlt(drama.title, {
+                  providerName: drama.provider,
+                  isMovie: false,
+                })}
                 referrerPolicy="no-referrer"
                 className="w-14 h-20 rounded-lg object-cover border border-white/15 opacity-80"
               />
@@ -2821,7 +2825,10 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
                 {drama.cover ? (
                   <img
                     src={drama.cover}
-                    alt={drama.title}
+                    alt={buildDescriptivePosterAlt(drama.title, {
+                      providerName: drama.provider,
+                      isMovie: false,
+                    })}
                     referrerPolicy="no-referrer"
                     className={`w-40 sm:w-48 aspect-[3/4] rounded-2xl object-cover border border-white/15 shadow-2xl ${
                       isPlaying ? 'scale-[1.02]' : ''
@@ -3368,7 +3375,10 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
                   {upNextDrama.cover && !upNextCoverBroken && (
                     <img
                       src={upNextDrama.cover}
-                      alt={upNextDrama.title}
+                      alt={buildDescriptivePosterAlt(upNextDrama.title, {
+                        providerName: upNextDrama.provider,
+                        isMovie: false,
+                      })}
                       referrerPolicy="no-referrer"
                       onError={() => setUpNextCoverBroken(true)}
                       className="w-16 aspect-[9/16] rounded-xl object-cover shrink-0 border border-white/15"
@@ -5064,7 +5074,10 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
                           {rec.cover && (
                             <img
                               src={rec.cover}
-                              alt={rec.title}
+                              alt={buildDescriptivePosterAlt(rec.title, {
+                                providerName: rec.provider,
+                                isMovie: false,
+                              })}
                               referrerPolicy="no-referrer"
                               className="w-12 aspect-[2/3] rounded-lg object-cover shrink-0 border border-white/10"
                             />

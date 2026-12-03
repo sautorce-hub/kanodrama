@@ -29,6 +29,9 @@ import {
   movieToDramaItem,
 } from '../services/movieService';
 import {
+  buildDescriptivePosterAlt,
+  buildUniqueIndonesianDetailSummary,
+  isPredominantlyEnglishDramaMetadata,
   saveDramaLookupCache,
   slugifyDramaTitle,
   syncDramaDocumentSeo,
@@ -498,7 +501,10 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
             {drama.cover && !imgFailed ? (
               <img
                 src={drama.cover}
-                alt={drama.title}
+                alt={buildDescriptivePosterAlt(drama.title, {
+                  providerName: drama.provider,
+                  isMovie,
+                })}
                 referrerPolicy="no-referrer"
                 onError={() => setImgFailed(true)}
                 className="w-full h-full object-cover object-top"
@@ -547,30 +553,32 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
             {drama.title}
           </h1>
 
-          {/* Tags */}
-          {drama.tags && drama.tags.length > 0 && (
-            <div className="flex flex-wrap justify-center gap-1.5 mb-4">
-              {drama.tags.slice(0, 8).map((tag) => {
-                const tagSlug = slugifyDramaTitle(tag);
-                return (
-                  <a
-                    key={tag}
-                    href={`${DEFAULT_SITE_ORIGIN}/tag/${encodeURIComponent(tagSlug)}`}
-                    onClick={(e) => {
-                      if (!onSelectTag) return;
-                      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-                      e.preventDefault();
-                      onSelectTag(tag);
-                    }}
-                    className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white/5 hover:bg-white/15 border border-white/10 text-xs font-medium text-[#D4D4D8] hover:text-white transition-colors"
-                  >
-                    <Tag className="w-3 h-3 text-[#D4AF37]" />
-                    <span>{tag}</span>
-                  </a>
-                );
-              })}
-            </div>
-          )}
+          {/* Genre & Topic Links */}
+          <div className="flex flex-wrap justify-center gap-1.5 mb-4">
+            {(drama.tags && drama.tags.length > 0
+              ? drama.tags.slice(0, 8)
+              : ['Drama Pendek']
+            ).map((tag) => {
+              const tagSlug =
+                tag === 'Drama Pendek' ? 'drama' : slugifyDramaTitle(tag);
+              return (
+                <a
+                  key={tag}
+                  href={`${DEFAULT_SITE_ORIGIN}/genre/${encodeURIComponent(tagSlug)}`}
+                  onClick={(e) => {
+                    if (!onSelectTag) return;
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                    e.preventDefault();
+                    onSelectTag(tag === 'Drama Pendek' ? 'drama' : tag);
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white/5 hover:bg-white/15 border border-white/10 text-xs font-medium text-[#D4D4D8] hover:text-white transition-colors"
+                >
+                  <Tag className="w-3 h-3 text-[#D4AF37]" />
+                  <span>{tag}</span>
+                </a>
+              );
+            })}
+          </div>
 
           {/* Metadata Strip */}
           <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 text-xs text-[#A1A1AA] mb-6">
@@ -696,6 +704,46 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
               {drama.description ||
                 `${drama.title} (${formatProviderDisplayName(drama.provider)}) — ${t.detail.tapToStartEp1}`}
             </p>
+            {isPredominantlyEnglishDramaMetadata({
+              title: drama.title,
+              description: drama.description,
+              tags: drama.tags,
+              protagonist: drama.protagonist,
+              area: drama.area,
+            }) && (() => {
+              const idSummary = buildUniqueIndonesianDetailSummary({
+                title: drama.title,
+                slug: drama.slug,
+                providerName: drama.provider,
+                genres: drama.tags,
+                episodeCount: totalEpisodes,
+                status: drama.status,
+                year: drama.year,
+                area: drama.area,
+                director: drama.director,
+                cast: drama.actors && drama.actors.length > 0
+                  ? drama.actors
+                  : drama.protagonist
+                    ? drama.protagonist.split(',').map((s) => s.trim()).filter(Boolean)
+                    : undefined,
+                isMovie: isSingleMovie,
+              });
+              return (
+                <div className="pt-2.5 border-t border-white/10 space-y-1.5">
+                  <h3 className="text-xs font-bold text-[#FDE68A]">
+                    {idSummary.heading}
+                  </h3>
+                  {idSummary.paragraphs.map((p, idx) => (
+                    <p
+                      key={idx}
+                      className="text-xs sm:text-sm text-[#D4D4D8] leading-relaxed"
+                    >
+                      {p}
+                    </p>
+                  ))}
+                </div>
+              );
+            })()}
 
             {(drama.director ||
               drama.protagonist ||

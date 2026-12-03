@@ -25,6 +25,7 @@ import {
 import { getLk21Detail } from '../server/lk21Service';
 import {
   clearSitemapServiceCache,
+  getDramaSitemapSliceBounds,
   resolveCompliantVideoMeta,
 } from '../server/sitemapService';
 import {
@@ -34,11 +35,15 @@ import {
 } from '../src/i18n/helpers';
 import { resolveProgrammaticLanding } from '../src/utils/programmaticSeo';
 import {
+  buildDescriptivePosterAlt,
   buildDramaSeoMetadata,
+  buildUniqueIndonesianDetailSummary,
   generateMetadata,
   generateSitemapXml,
   getDramaPath,
   getWatchPath,
+  isPredominantlyEnglishDramaMetadata,
+  mapGenreToIndonesian,
   resolveCanonicalDramaSlug,
 } from '../src/utils/seo';
 import {
@@ -654,14 +659,19 @@ test('5. Clean canonical drama slugs omit ID suffixes across links, metadata, si
         }
       );
       assert.equal(cleanWatchRes.status, 200);
+      assert.match(cleanWatchRes.headers.get('x-robots-tag') || '', /noindex,\s*nofollow/i);
       const cleanWatchHtml = await cleanWatchRes.text();
       assert.equal(
         extractTagContent(cleanWatchHtml, /<link\s+rel="canonical"\s+href="([^"]+)"/i),
-        `https://kano-drama.live/dramaboxv2/watch/${expectedCleanSlug}?ep=3`
+        `https://kano-drama.live/dramaboxv2/detail/${expectedCleanSlug}`
       );
       assert.equal(
         extractTagContent(cleanWatchHtml, /<meta\s+property="og:url"\s+content="([^"]+)"/i),
-        `https://kano-drama.live/dramaboxv2/watch/${expectedCleanSlug}?ep=3`
+        `https://kano-drama.live/dramaboxv2/detail/${expectedCleanSlug}`
+      );
+      assert.match(
+        cleanWatchHtml,
+        /<meta\s+name="robots"\s+content="noindex,\s*nofollow"/i
       );
       assert.doesNotMatch(cleanWatchHtml, /-dram-4429/);
 
@@ -1301,14 +1311,32 @@ test('9. Compact sitemap /sitemap.xml (2-5 children), /sitemaps/static.xml, and 
       assert.ok(indexXml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
       assert.match(indexXml, /<sitemapindex\s+xmlns="http:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9">/);
       const indexLocs = Array.from(indexXml.matchAll(/<loc>([^<]+)<\/loc>/g)).map((m) => m[1]);
-      assert.equal(indexLocs.length, 2, `Small catalog index must have 2 children, got ${indexLocs.length}`);
+      assert.equal(indexLocs.length, 5, `Index must always list 5 sitemaps (static + dramas-1..4), got ${indexLocs.length}`);
       assert.deepEqual(indexLocs, [
         'https://kano-drama.live/sitemaps/static.xml',
         'https://kano-drama.live/sitemaps/dramas-1.xml',
+        'https://kano-drama.live/sitemaps/dramas-2.xml',
+        'https://kano-drama.live/sitemaps/dramas-3.xml',
+        'https://kano-drama.live/sitemaps/dramas-4.xml',
       ]);
       assert.match(indexXml, /<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/);
       assert.doesNotMatch(indexXml, /\/sitemaps\/v2\//);
       assert.doesNotMatch(indexXml, /<html|<!doctype/i);
+
+      // Verify dramas-2..4.xml also always return HTTP 200 valid XML <urlset> on small catalogs
+      const extraXmls: string[] = [];
+      for (const extraPart of [2, 3, 4]) {
+        const extraRes = await fetch(`${base}/sitemaps/dramas-${extraPart}.xml`);
+        assert.equal(extraRes.status, 200, `/sitemaps/dramas-${extraPart}.xml must return 200`);
+        assert.match(
+          extraRes.headers.get('content-type') || '',
+          /^application\/xml;\s*charset=utf-8$/i
+        );
+        const extraXml = await extraRes.text();
+        assert.ok(extraXml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
+        assert.match(extraXml, /<urlset\s+xmlns="http:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9"/);
+        extraXmls.push(extraXml);
+      }
 
       const staticXml = await staticRes.text();
       assert.ok(staticXml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
@@ -1330,16 +1358,17 @@ test('9. Compact sitemap /sitemap.xml (2-5 children), /sitemaps/static.xml, and 
       }
 
       const dramas1Xml = await dramas1Res.text();
+      const allDramasXml = [dramas1Xml, ...extraXmls].join('\n');
       assert.ok(dramas1Xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
-      assert.match(dramas1Xml, /xmlns:image="http:\/\/www\.google\.com\/schemas\/sitemap-image\/1\.1"/);
-      assert.ok(dramas1Xml.includes('<image:image>'));
-      assert.ok(dramas1Xml.includes('<image:loc>https://img.kano-drama.live/7771.jpg</image:loc>'));
-      assert.doesNotMatch(dramas1Xml, /\/api\/proxy|og-image\.jpg|test-mola-token-seo-audit/i);
-      assert.doesNotMatch(dramas1Xml, /HouseDrama|house-drama|kano-drama\.xyz/i);
-      assert.doesNotMatch(dramas1Xml, /-dram-\d+<\/loc>/i);
-      assert.doesNotMatch(dramas1Xml, /\/watch\/|\?ep=/i);
+      assert.match(allDramasXml, /xmlns:image="http:\/\/www\.google\.com\/schemas\/sitemap-image\/1\.1"/);
+      assert.ok(allDramasXml.includes('<image:image>'));
+      assert.ok(allDramasXml.includes('<image:loc>https://img.kano-drama.live/7771.jpg</image:loc>'));
+      assert.doesNotMatch(allDramasXml, /\/api\/proxy|og-image\.jpg|test-mola-token-seo-audit/i);
+      assert.doesNotMatch(allDramasXml, /HouseDrama|house-drama|kano-drama\.xyz/i);
+      assert.doesNotMatch(allDramasXml, /-dram-\d+<\/loc>/i);
+      assert.doesNotMatch(allDramasXml, /\/watch\/|\?ep=/i);
 
-      const dramaLocs = Array.from(dramas1Xml.matchAll(/<loc>([^<]+)<\/loc>/g)).map((m) => m[1]);
+      const dramaLocs = Array.from(allDramasXml.matchAll(/<loc>([^<]+)<\/loc>/g)).map((m) => m[1]);
       assert.equal(new Set(dramaLocs).size, dramaLocs.length, 'Drama sitemap <loc> entries must be unique');
       assert.ok(
         dramaLocs.includes('https://kano-drama.live/dramaboxv2/detail/cinta-espresso-tengah-malam')
@@ -1382,7 +1411,7 @@ test('9. Compact sitemap /sitemap.xml (2-5 children), /sitemaps/static.xml, and 
   );
 });
 
-test('10. Multi-part drama sitemaps only split beyond dramas-1.xml when > 10,000 detail titles exist, exclude watch/?ep= URLs, and reflect live catalog add/remove updates', async (t) => {
+test('10. Multi-part drama sitemaps evenly partition across dramas-1..4.xml, exclude watch/?ep= URLs, and reflect live catalog add/remove updates', async (t) => {
   const totalMockDramas = 12500;
   const mockCatalogRows = Array.from({ length: totalMockDramas }, (_, idx) => {
     const n = idx + 1;
@@ -1460,15 +1489,12 @@ test('10. Multi-part drama sitemaps only split beyond dramas-1.xml when > 10,000
       const indexXml = await indexRes.text();
 
       const indexLocs = Array.from(indexXml.matchAll(/<loc>([^<]+)<\/loc>/g)).map((m) => m[1]);
-      assert.ok(
-        indexLocs.length >= 2 && indexLocs.length <= 5,
-        `Index child count must be 2..5, got ${indexLocs.length}`
-      );
-      // 12,500 + 1 (forbidden-bride) + 1 (movie) = 12,502 detail URLs -> static.xml + dramas-1.xml + dramas-2.xml = 3 children
       assert.deepEqual(indexLocs, [
         'https://kano-drama.live/sitemaps/static.xml',
         'https://kano-drama.live/sitemaps/dramas-1.xml',
         'https://kano-drama.live/sitemaps/dramas-2.xml',
+        'https://kano-drama.live/sitemaps/dramas-3.xml',
+        'https://kano-drama.live/sitemaps/dramas-4.xml',
       ]);
 
       const dramaLocs = indexLocs.slice(1);
@@ -1477,6 +1503,10 @@ test('10. Multi-part drama sitemaps only split beyond dramas-1.xml when > 10,000
         const part = i + 1;
         const partRes = await fetch(`${base}/sitemaps/dramas-${part}.xml`);
         assert.equal(partRes.status, 200, `dramas-${part}.xml should return 200 OK`);
+        assert.match(
+          partRes.headers.get('content-type') || '',
+          /^application\/xml;\s*charset=utf-8$/i
+        );
         const xml = await partRes.text();
         assert.ok(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
         assert.ok(Buffer.byteLength(xml, 'utf8') < 45 * 1024 * 1024);
@@ -1484,8 +1514,8 @@ test('10. Multi-part drama sitemaps only split beyond dramas-1.xml when > 10,000
         assert.doesNotMatch(xml, /HouseDrama|house-drama|kano-drama\.xyz/i);
         assert.doesNotMatch(xml, /\/watch\/|\?ep=/i);
         const urls = Array.from(xml.matchAll(/<loc>([^<]+)<\/loc>/g)).map((m) => m[1]);
-        const expectedCount = part === 1 ? 10_000 : 2_502;
-        assert.equal(urls.length, expectedCount);
+        const expectedBounds = getDramaSitemapSliceBounds(12_502, part, 4);
+        assert.equal(urls.length, expectedBounds.end - expectedBounds.start);
         for (const u of urls) {
           assert.match(u, /^https:\/\/kano-drama\.live\/[^/]+\/detail\/[^/?#]+$/);
           assert.equal(allDetailUrls.has(u), false, `Duplicate URL ${u}`);
@@ -1498,11 +1528,11 @@ test('10. Multi-part drama sitemaps only split beyond dramas-1.xml when > 10,000
       assert.ok(allDetailUrls.has('https://kano-drama.live/movie/detail/midnight-agent-chronicles-2026'));
 
       // Next out-of-range part must return 404 XML
-      const overflowRes = await fetch(`${base}/sitemaps/dramas-3.xml`);
+      const overflowRes = await fetch(`${base}/sitemaps/dramas-5.xml`);
       assert.equal(overflowRes.status, 404);
       assert.match(overflowRes.headers.get('content-type') || '', /^application\/xml;\s*charset=utf-8$/i);
 
-      // Adding & removing a verified movie reflects cleanly after cache clear
+      // Adding & removing a verified movie reflects cleanly across dramas-1..4.xml after cache clear
       mockMoviesRows.push({
         slug: 'harbor-extraction-2026',
         title: 'Harbor Extraction',
@@ -1514,16 +1544,20 @@ test('10. Multi-part drama sitemaps only split beyond dramas-1.xml when > 10,000
         updated_at: new Date('2026-11-30T01:00:00Z'),
       });
       await clearHomeCatalogCache({ includeApiFeedCache: false });
-      const part2AfterAdd = await fetch(`${base}/sitemaps/dramas-2.xml`).then((r) => r.text());
+      const part4AfterAdd = await fetch(`${base}/sitemaps/dramas-4.xml`).then((r) => r.text());
       assert.ok(
-        part2AfterAdd.includes('https://kano-drama.live/movie/detail/harbor-extraction-2026')
+        part4AfterAdd.includes('https://kano-drama.live/movie/detail/harbor-extraction-2026')
       );
 
       mockMoviesRows.length = 0;
       await clearHomeCatalogCache({ includeApiFeedCache: false });
-      const part2AfterDelete = await fetch(`${base}/sitemaps/dramas-2.xml`).then((r) => r.text());
+      const allPartsAfterDelete = (
+        await Promise.all(
+          [1, 2, 3, 4].map((p) => fetch(`${base}/sitemaps/dramas-${p}.xml`).then((r) => r.text()))
+        )
+      ).join('\n');
       assert.equal(
-        part2AfterDelete.includes('midnight-agent-chronicles-2026'),
+        allPartsAfterDelete.includes('midnight-agent-chronicles-2026'),
         false,
         'Disabled/deleted movie must not remain in sitemap'
       );
@@ -1825,15 +1859,19 @@ test('11. Video Sitemap emits compliant tags only for real external player_loc o
       }),
     async (base) => {
       await clearHomeCatalogCache({ includeApiFeedCache: false });
-      const res = await fetch(`${base}/sitemaps/dramas-1.xml`);
-      assert.equal(res.status, 200);
-      const xml = await res.text();
+      const partResponses = await Promise.all(
+        [1, 2, 3, 4].map((p) => fetch(`${base}/sitemaps/dramas-${p}.xml`))
+      );
+      for (const partRes of partResponses) {
+        assert.equal(partRes.status, 200);
+      }
+      const xml = (await Promise.all(partResponses.map((r) => r.text()))).join('\n');
 
       assert.doesNotMatch(xml, /<video:video>/i);
       assert.doesNotMatch(xml, /secret-signed|\/api\/proxy/i);
       assert.doesNotMatch(xml, /\/watch\/|\?ep=/i);
 
-      // Parse per-<url> blocks: strictly 5 detail URLs (no episode bloat)
+      // Parse per-<url> blocks: strictly 5 detail URLs across dramas-1..4.xml (no episode bloat)
       const blocks = xml.match(/<url>[\s\S]*?<\/url>/g) || [];
       assert.equal(blocks.length, 5, 'Should include only the 5 canonical drama detail URLs');
 
@@ -2259,26 +2297,42 @@ test('13. Full SEO Audit Fixes: robots.txt allows catalog APIs, /trending & sect
         );
       }
 
-      // 13c. Sitemap slug lock prevents 301->404 loop when upstream live title differs in language from clean DB slug
-      for (const path of [
-        '/velolo/detail/meraih-mentari',
-        '/velolo/watch/meraih-mentari?ep=2',
-      ]) {
-        const res = await fetch(`${base}${path}`, {
-          headers: googlebotMobileHeaders,
-          redirect: 'manual',
-        });
-        assert.equal(
-          res.status,
-          200,
-          `${path} must stay 200 OK on authoritative sitemap slug without redirecting away`
-        );
-        const html = await res.text();
-        assert.ok(
-          html.includes(`href="https://kano-drama.live${path}"`),
-          `${path} canonical must match sitemap URL`
-        );
-      }
+      // 13c. Sitemap slug lock prevents 301->404 loop when upstream live title differs in language from clean DB slug,
+      // while /watch stays noindex, nofollow with canonical pointing strictly to /detail
+      const detailLockRes = await fetch(`${base}/velolo/detail/meraih-mentari`, {
+        headers: googlebotMobileHeaders,
+        redirect: 'manual',
+      });
+      assert.equal(
+        detailLockRes.status,
+        200,
+        '/velolo/detail/meraih-mentari must stay 200 OK on authoritative sitemap slug without redirecting away'
+      );
+      const detailLockHtml = await detailLockRes.text();
+      assert.ok(
+        detailLockHtml.includes('href="https://kano-drama.live/velolo/detail/meraih-mentari"'),
+        'detail canonical must match sitemap detail URL'
+      );
+
+      const watchLockRes = await fetch(`${base}/velolo/watch/meraih-mentari?ep=2`, {
+        headers: googlebotMobileHeaders,
+        redirect: 'manual',
+      });
+      assert.equal(
+        watchLockRes.status,
+        200,
+        '/velolo/watch/meraih-mentari?ep=2 must stay 200 OK without redirecting away'
+      );
+      assert.match(watchLockRes.headers.get('x-robots-tag') || '', /noindex,\s*nofollow/i);
+      const watchLockHtml = await watchLockRes.text();
+      assert.ok(
+        watchLockHtml.includes('href="https://kano-drama.live/velolo/detail/meraih-mentari"'),
+        '/watch canonical must always point to /velolo/detail/meraih-mentari'
+      );
+      assert.match(
+        watchLockHtml,
+        /<meta\s+name="robots"\s+content="noindex,\s*nofollow"/i
+      );
 
       // 13d. Sparse topic & zero-catalog provider routes fall back to populated catalog instead of 0-item Soft 404
       for (const sparsePath of ['/tag/age-gap-love', '/provider/dynastyshorts']) {
@@ -2295,20 +2349,24 @@ test('13. Full SEO Audit Fixes: robots.txt allows catalog APIs, /trending & sect
         );
       }
 
-      // 13e. Unverified LK21 list feed movies must NOT enter /sitemaps/dramas-1.xml
-      const dramas1Res = await fetch(`${base}/sitemaps/dramas-1.xml`, {
-        headers: googlebotMobileHeaders,
-      });
-      assert.equal(dramas1Res.status, 200);
-      const dramas1Xml = await dramas1Res.text();
-      assert.ok(dramas1Xml.includes('https://kano-drama.live/movie/detail/verified-cinema-hit-2025'));
-      assert.ok(dramas1Xml.includes('https://kano-drama.live/movie/detail/ls-777123-lookseries-hit'));
+      // 13e. Unverified LK21 list feed movies must NOT enter /sitemaps/dramas-1..4.xml
+      const dramaPartResponses = await Promise.all(
+        [1, 2, 3, 4].map((p) =>
+          fetch(`${base}/sitemaps/dramas-${p}.xml`, { headers: googlebotMobileHeaders })
+        )
+      );
+      for (const partRes of dramaPartResponses) {
+        assert.equal(partRes.status, 200);
+      }
+      const dramasAllXml = (await Promise.all(dramaPartResponses.map((r) => r.text()))).join('\n');
+      assert.ok(dramasAllXml.includes('https://kano-drama.live/movie/detail/verified-cinema-hit-2025'));
+      assert.ok(dramasAllXml.includes('https://kano-drama.live/movie/detail/ls-777123-lookseries-hit'));
       assert.equal(
-        dramas1Xml.includes('unverified-broken-lk21-feed-2024'),
+        dramasAllXml.includes('unverified-broken-lk21-feed-2024'),
         false,
         'Unverified LK21 list entry with detail_verified=FALSE must not appear in dramas sitemap'
       );
-      assert.doesNotMatch(dramas1Xml, /\/watch\/|\?ep=/i);
+      assert.doesNotMatch(dramasAllXml, /\/watch\/|\?ep=/i);
     }
   );
 });
@@ -2589,9 +2647,13 @@ test('15. Sitemaps never return 503 on DB/upstream outages, Home/Explore/Detail 
     },
     async (base) => {
       // Populate healthy sitemap cache first, then simulate DB outage & confirm 200 healthy XML survives
-      const healthyDramas1 = await fetch(`${base}/sitemaps/dramas-1.xml`);
-      assert.equal(healthyDramas1.status, 200);
-      const healthyXml = await healthyDramas1.text();
+      const healthyResponses = await Promise.all(
+        [1, 2, 3, 4].map((p) => fetch(`${base}/sitemaps/dramas-${p}.xml`))
+      );
+      for (const r of healthyResponses) {
+        assert.equal(r.status, 200);
+      }
+      const healthyXml = (await Promise.all(healthyResponses.map((r) => r.text()))).join('\n');
       assert.ok(healthyXml.includes('https://kano-drama.live/melolov2/detail/rahasia-putri-kopi'));
       assert.ok(healthyXml.includes('https://kano-drama.live/dramaboxv2/detail/takdir-sang-presiden'));
       assert.ok(healthyXml.includes('https://kano-drama.live/animex/detail/pendekar-pedang-langit'));
@@ -3106,6 +3168,356 @@ test('17. Default Indonesian locale (without ?lang=), /provider/melolov2 __INITI
         ).map((m) => m[1])
       ).size;
       assert.equal(botLinksCount, 72);
+    }
+  );
+});
+
+test('18. KanoDrama 5 SEO fixes: 4-part dramas-4.xml recovery, unique Indonesian summary on English detail SSR (no fake rating), descriptive poster alt, /watch noindex->detail canonical, and bidirectional genre<->detail links', async (t) => {
+  clearSitemapServiceCache();
+
+  // 18a. Helper checks: slice bounds, descriptive poster alt, English detection, unique Indonesian summary without synthetic ratings
+  assert.deepEqual(getDramaSitemapSliceBounds(1, 1, 4), { start: 0, end: 1 });
+  assert.deepEqual(getDramaSitemapSliceBounds(4, 4, 4), { start: 3, end: 4 });
+  assert.deepEqual(getDramaSitemapSliceBounds(0, 4, 4), { start: 0, end: 0 });
+  assert.equal(
+    buildDescriptivePosterAlt('Billionaire Secret Coffee Contract', { providerName: 'DramaBoxV2' }),
+    'Poster drama pendek Billionaire Secret Coffee Contract (DramaBox V2) di KanoDrama'
+  );
+  assert.equal(
+    buildDescriptivePosterAlt('Harbor Extraction', { providerName: 'KanoDrama Movies', isMovie: true }),
+    'Poster film Harbor Extraction (KanoDrama Movies) di KanoDrama'
+  );
+  assert.equal(mapGenreToIndonesian('Romance'), 'Romansa');
+  assert.equal(mapGenreToIndonesian('Revenge'), 'Balas Dendam');
+
+  assert.equal(
+    isPredominantlyEnglishDramaMetadata({
+      title: 'Billionaire Secret Coffee Contract',
+      description: 'After losing her family bakery, she signs a secret marriage contract with the city CEO.',
+    }),
+    true
+  );
+  assert.equal(
+    isPredominantlyEnglishDramaMetadata({
+      title: 'Rahasia Pewaris Kedai Kopi',
+      description: 'Seorang barista muda yang tidak sengaja menandatangani kontrak pernikahan dengan CEO tampan di Jakarta.',
+    }),
+    false
+  );
+
+  const summaryA = buildUniqueIndonesianDetailSummary({
+    title: 'Billionaire Secret Coffee Contract',
+    providerName: 'DramaBoxV2',
+    genres: ['Romance', 'CEO'],
+    episodeCount: 68,
+    status: 'Completed',
+    year: 2026,
+    area: 'China',
+  });
+  const summaryB = buildUniqueIndonesianDetailSummary({
+    title: 'Midnight Vengeance Heir',
+    providerName: 'MeloLoV2',
+    genres: ['Revenge', 'Action'],
+    episodeCount: 54,
+    status: 'Ongoing',
+    year: 2025,
+  });
+  assert.ok(summaryA.heading.includes('Billionaire Secret Coffee Contract'));
+  assert.ok(summaryA.paragraphs.length === 2);
+  assert.ok(summaryA.paragraphs.join(' ').includes('KanoDrama'));
+  assert.ok(summaryA.paragraphs.join(' ').includes('68 episode'));
+  assert.notEqual(summaryA.paragraphs[0], summaryB.paragraphs[0]);
+  // Zero synthetic ratings in generated summary
+  assert.doesNotMatch(summaryA.paragraphs.join(' '), /\brating\b|\b\d\.\d\/5\b|★/i);
+  assert.doesNotMatch(summaryA.paragraphs.join(' '), /HouseDrama|house-drama/i);
+
+  // 18b. Live server SSR tests across English detail, Indonesian detail, /watch, /genre, and /sitemaps/dramas-4.xml
+  const romanceDramas = Array.from({ length: 80 }, (_, idx) => {
+    const n = idx + 1;
+    const isFirstEnglish = n === 1;
+    const isSecondIndonesian = n === 2;
+    return {
+      slug: isFirstEnglish
+        ? 'billionaire-secret-coffee-contract'
+        : isSecondIndonesian
+          ? 'cinta-di-sudut-kopi'
+          : `romance-story-${n}`,
+      drama_id: `kd-seo18-${n}`,
+      provider: isSecondIndonesian ? 'MeloLoV2' : 'DramaBoxV2',
+      title: isFirstEnglish
+        ? 'Billionaire Secret Coffee Contract'
+        : isSecondIndonesian
+          ? 'Cinta di Sudut Kopi'
+          : `Romance Story ${n}`,
+      description: isFirstEnglish
+        ? 'When her family cafe faces foreclosure, Evelyn agrees to a one-year marriage contract with a ruthless tech billionaire.'
+        : isSecondIndonesian
+          ? 'Kisah hangat tentang seorang peracik kopi yang berjuang mempertahankan kedai warisan keluarganya di tengah persaingan bisnis kota.'
+          : `Kisah romantis episode pendek sub Indo nomor ${n} di KanoDrama.`,
+      cover: `https://img.kano-drama.live/kd-seo18-${n}.jpg`,
+      chapter_count: isFirstEnglish ? 68 : 50,
+      genres: ['Romance', 'CEO'],
+      status: 'Completed',
+      rating: null,
+      popularity_score: 9000 - n,
+      updated_at: new Date(Date.UTC(2026, 11, 2, 10, 0, 0) - n * 60_000),
+    };
+  });
+
+  const mockMoviesRows = [
+    {
+      slug: 'harbor-extraction-2026',
+      title: 'Harbor Extraction',
+      cover: 'https://img.kano-drama.live/harbor-2026.jpg',
+      synopsis: 'A tactical rescue team infiltrates a locked-down port to recover stolen intelligence before dawn.',
+      description: 'A tactical rescue team infiltrates a locked-down port to recover stolen intelligence before dawn.',
+      movie_type: 'movie',
+      genres: ['Action', 'Thriller'],
+      detail_verified: true,
+      updated_at: new Date('2026-12-02T12:00:00Z'),
+    },
+  ];
+
+  const mockPool: any = {
+    query: async (sql: string, params: any[] = []) => {
+      if (
+        /CREATE TABLE|CREATE INDEX|ALTER TABLE/i.test(sql) ||
+        /^SELECT\s+1(?:\s|;|$)/i.test(sql.trim())
+      ) {
+        return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      }
+      if (sql.includes('FROM movies') && sql.includes('WHERE slug = $1')) {
+        const hit = mockMoviesRows.find((r) => r.slug === params[0]);
+        return { rows: hit ? [hit] : [], rowCount: hit ? 1 : 0 };
+      }
+      if (sql.includes('FROM movies')) {
+        return { rows: mockMoviesRows, rowCount: mockMoviesRows.length };
+      }
+      if (sql.includes('FROM drama_catalog')) {
+        if (sql.includes('WHERE (LOWER(slug) = ANY($1::text[]) OR drama_id = $2)')) {
+          const candidates = (params?.[0] as string[] | undefined)?.map((s) => s.toLowerCase()) ?? [];
+          const hit = romanceDramas.find(
+            (r) => candidates.includes(r.slug.toLowerCase()) || r.drama_id === String(params?.[1] || '')
+          );
+          if (!hit) return { rows: [], rowCount: 0 };
+          return {
+            rows: [
+              {
+                ...hit,
+                drama_json: {
+                  bookId: hit.drama_id,
+                  bookName: hit.title,
+                  title: hit.title,
+                  provider: hit.provider,
+                  slug: hit.slug,
+                  cover: hit.cover,
+                  introduction: hit.description,
+                  chapterCount: hit.chapter_count,
+                  tags: hit.genres,
+                },
+              },
+            ],
+            rowCount: 1,
+          };
+        }
+        if (sql.includes('COUNT(*) OVER()::text AS total_count')) {
+          const limit = Number(params[params.length - 2]) || 72;
+          const offset = Number(params[params.length - 1]) || 0;
+          const slice = romanceDramas.slice(offset, offset + limit).map((r) => ({
+            slug: r.slug,
+            status: r.status,
+            rating: r.rating,
+            total_count: String(romanceDramas.length),
+            drama_json: {
+              bookId: r.drama_id,
+              bookName: r.title,
+              title: r.title,
+              provider: r.provider,
+              slug: r.slug,
+              cover: r.cover,
+              introduction: r.description,
+              chapterCount: r.chapter_count,
+              tags: r.genres,
+            },
+          }));
+          return { rows: slice, rowCount: slice.length };
+        }
+        return { rows: romanceDramas, rowCount: romanceDramas.length };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+
+  _setDbPoolForTest(mockPool);
+  t.after(() => {
+    _setDbPoolForTest(null);
+    clearSitemapServiceCache();
+  });
+
+  await withTestServer(
+    (url) => {
+      if (url.includes('/lk21/detail')) {
+        return new Response(
+          JSON.stringify({
+            id: 'mv-harbor-2026',
+            slug: 'harbor-extraction-2026',
+            title: 'Harbor Extraction',
+            cover: 'https://img.kano-drama.live/harbor-2026.jpg',
+            poster: 'https://img.kano-drama.live/harbor-2026.jpg',
+            synopsis:
+              'A tactical rescue team infiltrates a locked-down port to recover stolen intelligence before dawn.',
+            genres: ['Action', 'Thriller'],
+            year: 2026,
+            quality: 'HD',
+            type: 'movie',
+            providers: [{ name: 'TurboHD', url: 'https://player.example.com/harbor-2026' }],
+            recommendations: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/lk21/episodes')) {
+        return new Response(
+          JSON.stringify({ episodes: [{ episode: 1, title: 'Full Movie' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ success: true, data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+    async (base) => {
+      const botHeaders = {
+        'User-Agent': 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+      };
+
+      // Fix 1: /sitemaps/dramas-4.xml returns 200 valid XML & /sitemaps/v2/* stays 404 noindex
+      const [smIdx, sm4, smV2] = await Promise.all([
+        fetch(`${base}/sitemap.xml`),
+        fetch(`${base}/sitemaps/dramas-4.xml`),
+        fetch(`${base}/sitemaps/v2/dramas-4.xml`),
+      ]);
+      assert.equal(smIdx.status, 200);
+      assert.equal(sm4.status, 200);
+      assert.match(sm4.headers.get('content-type') || '', /^application\/xml;\s*charset=utf-8$/i);
+      const smIdxXml = await smIdx.text();
+      assert.ok(smIdxXml.includes('https://kano-drama.live/sitemaps/dramas-4.xml'));
+      const sm4Xml = await sm4.text();
+      assert.match(sm4Xml, /<urlset\s+xmlns="http:\/\/www\.sitemaps\.org\/schemas\/sitemap\/0\.9"/);
+      assert.equal(smV2.status, 404);
+      assert.match(smV2.headers.get('x-robots-tag') || '', /noindex,\s*nofollow/i);
+
+      // Fix 2, 3 & 5 on English detail SSR page
+      const enDetailRes = await fetch(
+        `${base}/dramaboxv2/detail/billionaire-secret-coffee-contract`,
+        { headers: botHeaders }
+      );
+      assert.equal(enDetailRes.status, 200);
+      const enDetailHtml = await enDetailRes.text();
+      assert.match(enDetailHtml, /<section class="kd-id-summary" aria-label="Ringkasan Bahasa Indonesia">/);
+      assert.ok(enDetailHtml.includes('68 episode'));
+      assert.ok(enDetailHtml.includes('KanoDrama'));
+      assert.doesNotMatch(enDetailHtml, /★|\b\d\.\d\/5\b/);
+      assert.match(
+        enDetailHtml,
+        /alt="Poster drama pendek Billionaire Secret Coffee Contract \(DramaBox V2\) di KanoDrama"/
+      );
+      // Fix 5: Detail -> Genre links back to /genre/{slug}
+      assert.match(
+        enDetailHtml,
+        /<a href="https:\/\/kano-drama\.live\/genre\/romance">Romance<\/a>/
+      );
+      assert.match(
+        enDetailHtml,
+        /<a href="https:\/\/kano-drama\.live\/genre\/ceo">CEO<\/a>/
+      );
+
+      // Indonesian detail page should NOT render redundant kd-id-summary block
+      const idDetailRes = await fetch(`${base}/melolov2/detail/cinta-di-sudut-kopi`, {
+        headers: botHeaders,
+      });
+      assert.equal(idDetailRes.status, 200);
+      const idDetailHtml = await idDetailRes.text();
+      assert.doesNotMatch(idDetailHtml, /<section class="kd-id-summary"/);
+      assert.match(
+        idDetailHtml,
+        /alt="Poster drama pendek Cinta di Sudut Kopi \(MeloLo V2\) di KanoDrama"/
+      );
+
+      // Fix 4: /watch routes (drama & movie) stay noindex, nofollow with canonical -> /detail/
+      const [watchDramaRes, watchMovieRes] = await Promise.all([
+        fetch(`${base}/dramaboxv2/watch/billionaire-secret-coffee-contract?ep=5`, {
+          headers: botHeaders,
+        }),
+        fetch(`${base}/movie/watch/harbor-extraction-2026?ep=1`, { headers: botHeaders }),
+      ]);
+      for (const [label, res, expectedCanonical] of [
+        [
+          'drama-watch',
+          watchDramaRes,
+          'https://kano-drama.live/dramaboxv2/detail/billionaire-secret-coffee-contract',
+        ],
+        [
+          'movie-watch',
+          watchMovieRes,
+          'https://kano-drama.live/movie/detail/harbor-extraction-2026',
+        ],
+      ] as const) {
+        assert.equal(res.status, 200, `${label} must return 200`);
+        assert.match(
+          res.headers.get('x-robots-tag') || '',
+          /noindex,\s*nofollow/i,
+          `${label} must send X-Robots-Tag: noindex, nofollow`
+        );
+        const html = await res.text();
+        assert.match(
+          html,
+          /<meta\s+name="robots"\s+content="noindex,\s*nofollow"/i,
+          `${label} must emit meta robots noindex, nofollow`
+        );
+        assert.equal(
+          extractTagContent(html, /<link\s+rel="canonical"\s+href="([^"]+)"/i),
+          expectedCanonical,
+          `${label} canonical must point to detail URL`
+        );
+        assert.equal(
+          extractTagContent(html, /<meta\s+property="og:url"\s+content="([^"]+)"/i),
+          expectedCanonical,
+          `${label} og:url must point to detail URL`
+        );
+      }
+
+      // Fix 5 & Fix 3 on /genre/romance & /genre/romance?page=2 SSR pages
+      const [genreP1Res, genreP2Res] = await Promise.all([
+        fetch(`${base}/genre/romance`, { headers: botHeaders }),
+        fetch(`${base}/genre/romance?page=2`, { headers: botHeaders }),
+      ]);
+      assert.equal(genreP1Res.status, 200);
+      assert.equal(genreP2Res.status, 200);
+      const [genreP1Html, genreP2Html] = await Promise.all([genreP1Res.text(), genreP2Res.text()]);
+      assert.ok(
+        genreP1Html.includes(
+          'href="https://kano-drama.live/dramaboxv2/detail/billionaire-secret-coffee-contract"'
+        )
+      );
+      assert.ok(
+        genreP1Html.includes(
+          'alt="Poster drama pendek Billionaire Secret Coffee Contract (DramaBox V2) di KanoDrama"'
+        )
+      );
+      assert.match(genreP1Html, /href="https:\/\/kano-drama\.live\/genre\/romance\?page=2"/);
+      assert.ok(
+        genreP2Html.includes('href="https://kano-drama.live/dramaboxv2/detail/romance-story-73"')
+      );
+      assert.match(
+        genreP2Html,
+        /<link\s+rel="canonical"\s+href="https:\/\/kano-drama\.live\/genre\/romance\?page=2"/
+      );
+      assert.doesNotMatch(
+        `${enDetailHtml}\n${genreP1Html}`,
+        /HouseDrama|House Drama|house-drama\.web\.id|house-drama\.xyz/i
+      );
     }
   );
 });

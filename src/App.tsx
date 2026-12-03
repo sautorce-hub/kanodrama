@@ -931,7 +931,8 @@ interface SeoLandingRouteState {
 }
 
 function parseSeoLandingFromPath(pathname: string): SeoLandingRouteState | null {
-  const match = pathname.match(/^\/(genre|category|tag)\/([^/]+)(?:\/([^/]+))?/i);
+  const pathOnly = pathname.split('#')[0].split('?')[0] || '';
+  const match = pathOnly.match(/^\/(genre|category|tag)\/([^/]+)(?:\/([^/]+))?/i);
   if (!match) return null;
   const basePath = match[1].toLowerCase() as 'genre' | 'tag' | 'category';
   const slug = safeDecodeURIComponent(match[2]).trim().toLowerCase();
@@ -2328,7 +2329,8 @@ export default function App() {
     const normalized = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
     const parsed = parseSeoLandingFromPath(normalized);
     if (!parsed) return;
-    if (window.location.pathname !== normalized) {
+    const currentFull = `${window.location.pathname}${window.location.search}`;
+    if (currentFull !== normalized) {
       window.history.pushState({ seoLanding: parsed }, '', normalized);
     }
     setSearchModalOpen(false);
@@ -2520,7 +2522,7 @@ export default function App() {
       const clean = tag.trim();
       if (!clean) return;
       const slug = slugifyDramaTitle(clean);
-      openSeoLandingPath(`/tag/${slug}`);
+      openSeoLandingPath(`/genre/${slug}`);
     },
     [openSeoLandingPath]
   );

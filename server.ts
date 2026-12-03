@@ -149,8 +149,11 @@ import {
 } from './src/i18n/helpers.ts';
 import {
   BRAND_LOGO_ICON_PATH,
+  buildDescriptivePosterAlt,
+  buildUniqueIndonesianDetailSummary,
   cleanSeoDescription,
   hasStrictLegacyProviderIdSuffix,
+  isPredominantlyEnglishDramaMetadata,
   resolveCanonicalDramaSlug,
   resolveDramaSeoDescriptionFields,
   stripLegacyIdSuffixFromSlug,
@@ -2658,9 +2661,8 @@ function injectDramaSeoIntoHtml(
       : []),
   ].filter(Boolean);
 
-  const isCanonicalWatchEpisode = Boolean(isWatchRoute && safeEp >= 2);
-  const pageCanonicalPath = isCanonicalWatchEpisode ? watchPath : canonicalPath;
-  const pageCanonicalUrl = isCanonicalWatchEpisode ? epWatchUrl : canonicalUrl;
+  const pageCanonicalPath = canonicalPath;
+  const pageCanonicalUrl = canonicalUrl;
 
   const meta = generateMetadata({
     page: 'drama',
@@ -2925,7 +2927,7 @@ function injectDramaSeoIntoHtml(
     <title>${escapeHtmlAttr(pageTitle)}</title>
     <meta name="description" content="${escapeHtmlAttr(desc)}" />
     <meta name="keywords" content="${escapeHtmlAttr(keywords)}" />
-    <meta name="robots" content="index, follow, max-image-preview:large" />
+    <meta name="robots" content="${isWatchRoute ? 'noindex, nofollow' : 'index, follow, max-image-preview:large'}" />
     <link rel="canonical" href="${escapeHtmlAttr(pageCanonicalUrl)}" />
 ${buildHreflangLinksHtml(pageCanonicalUrl)}
     <meta property="og:site_name" content="KanoDrama" />
@@ -2933,7 +2935,7 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
     <meta property="og:type" content="${isWatchRoute || safeEp > 1 ? 'video.episode' : 'video.tv_show'}" />
     <meta property="og:title" content="${escapeHtmlAttr(pageTitle)}" />
     <meta property="og:description" content="${escapeHtmlAttr(desc)}" />
-    <meta property="og:url" content="${escapeHtmlAttr(epWatchUrl)}" />
+    <meta property="og:url" content="${escapeHtmlAttr(pageCanonicalUrl)}" />
     <meta property="og:image" content="${escapeHtmlAttr(ogImageUrl)}" />
     <meta property="og:image:secure_url" content="${escapeHtmlAttr(ogSecureUrl)}" />
     <meta property="og:image:type" content="${primaryImg?.type ?? 'image/jpeg'}" />
@@ -2944,7 +2946,7 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
     <meta name="twitter:title" content="${escapeHtmlAttr(pageTitle)}" />
     <meta name="twitter:description" content="${escapeHtmlAttr(desc)}" />
     <meta name="twitter:image" content="${escapeHtmlAttr(ogImageUrl)}" />
-    <meta name="twitter:url" content="${escapeHtmlAttr(epWatchUrl)}" />
+    <meta name="twitter:url" content="${escapeHtmlAttr(pageCanonicalUrl)}" />
     <script type="application/ld+json" id="kano-drama-jsonld">${JSON.stringify(
       jsonLd
     ).replace(/<\/script>/gi, '<\\/script>')}</script>
@@ -2956,15 +2958,49 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
     }).replace(/<\/script>/gi, '<\\/script>')};</script>
   `;
 
-  const ssrTagLinks = drama.tags
-    .slice(0, 8)
+  const ssrTagLinks = (
+    drama.tags.length > 0 ? drama.tags.slice(0, 8) : ['Drama Pendek']
+  )
     .map((tg) => {
-      const tSlug = slugifyTitle(tg);
+      const tSlug = tg === 'Drama Pendek' ? 'drama' : slugifyTitle(tg);
       if (!tSlug) return '';
-      return `<a href="${brandOrigin}/tag/${encodeURIComponent(tSlug)}">${escapeHtmlAttr(tg)}</a>`;
+      return `<a href="${brandOrigin}/genre/${encodeURIComponent(tSlug)}">${escapeHtmlAttr(tg)}</a>`;
     })
     .filter(Boolean)
     .join(' · ');
+  const dramaPosterAlt = buildDescriptivePosterAlt(drama.title, {
+    providerName: drama.provider,
+    isMovie: false,
+  });
+  const needsIdContextSummary = isPredominantlyEnglishDramaMetadata({
+    title: drama.title,
+    description: cleanText(drama.description),
+    tags: drama.tags,
+    protagonist: drama.protagonist,
+  });
+  const idContextSummary = needsIdContextSummary
+    ? buildUniqueIndonesianDetailSummary({
+        title: drama.title,
+        slug,
+        providerName: drama.provider,
+        genres: drama.tags,
+        episodeCount: epCount,
+        cast: drama.protagonist
+          ? drama.protagonist
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : undefined,
+        isMovie: false,
+      })
+    : null;
+  const ssrIdSummaryHtml = idContextSummary
+    ? `<section class="kd-id-summary" aria-label="Ringkasan Bahasa Indonesia"><h2>${escapeHtmlAttr(
+        idContextSummary.heading
+      )}</h2>${idContextSummary.paragraphs
+        .map((p) => `<p>${escapeHtmlAttr(p)}</p>`)
+        .join('')}</section>`
+    : '';
   const ssrEpisodeNumbers =
     episodes.length > 0
       ? episodes.slice(0, 100).map((ep) => ({
@@ -2995,13 +3031,14 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
   const ssrDramaRootHtml = `<main class="max-w-5xl mx-auto px-4 py-8 text-[#FAFAFA]">
     <nav aria-label="Breadcrumb"><a href="${brandOrigin}/">${escapeHtmlAttr(dLabels.home)}</a> / <a href="${brandOrigin}/provider/${provSlug}">${escapeHtmlAttr(drama.provider)}</a> / <span>${escapeHtmlAttr(drama.title)}</span></nav>
     <article itemscope itemtype="https://schema.org/TVSeries">
-      <img itemprop="image" src="${escapeHtmlAttr(ogImageUrl)}" alt="${escapeHtmlAttr(drama.title)}" width="360" height="540" />
+      <img itemprop="image" src="${escapeHtmlAttr(ogImageUrl)}" alt="${escapeHtmlAttr(dramaPosterAlt)}" width="360" height="540" />
       <h1 itemprop="name">${escapeHtmlAttr(drama.title)}</h1>
       <p><a href="${brandOrigin}/provider/${provSlug}">${escapeHtmlAttr(drama.provider)}</a> · ${epCount} ${escapeHtmlAttr(dLabels.episodesUnit)} · ${escapeHtmlAttr(dLabels.epDuration)} · ${escapeHtmlAttr(dLabels.subs)}</p>
       ${drama.protagonist ? `<p>${escapeHtmlAttr(dLabels.cast)}: ${escapeHtmlAttr(drama.protagonist)}</p>` : ''}
       ${ssrTagLinks ? `<p>${escapeHtmlAttr(dLabels.genres)}: ${ssrTagLinks}</p>` : ''}
       <h2>${escapeHtmlAttr(dLabels.synopsisHeading)}</h2>
       <p itemprop="description">${escapeHtmlAttr(seriesDescription)}</p>
+      ${ssrIdSummaryHtml}
       <p><a href="${brandOrigin}${escapeHtmlAttr(watchPath)}">${escapeHtmlAttr(dLabels.watchEp)}</a></p>
       <section aria-label="Episodes">
         <h2>${escapeHtmlAttr(dLabels.episodesTitle)} (${epCount})</h2>
@@ -3267,9 +3304,8 @@ function injectMovieSeoIntoHtml(
     movie.director,
   ].filter(Boolean);
 
-  const isCanonicalMovieEpisode = Boolean(isWatchRoute && isSeries && safeEp >= 2);
-  const pageCanonicalPath = isCanonicalMovieEpisode ? watchPath : canonicalPath;
-  const pageCanonicalUrl = isCanonicalMovieEpisode ? epWatchUrl : canonicalUrl;
+  const pageCanonicalPath = canonicalPath;
+  const pageCanonicalUrl = canonicalUrl;
 
   const meta = generateMetadata({
     page: 'movie',
@@ -3542,7 +3578,7 @@ function injectMovieSeoIntoHtml(
     <title>${escapeHtmlAttr(pageTitle)}</title>
     <meta name="description" content="${escapeHtmlAttr(desc)}" />
     <meta name="keywords" content="${escapeHtmlAttr(keywords)}" />
-    <meta name="robots" content="index, follow, max-image-preview:large" />
+    <meta name="robots" content="${isWatchRoute ? 'noindex, nofollow' : 'index, follow, max-image-preview:large'}" />
     <link rel="canonical" href="${escapeHtmlAttr(pageCanonicalUrl)}" />
 ${buildHreflangLinksHtml(pageCanonicalUrl)}
     <meta property="og:site_name" content="KanoDrama" />
@@ -3550,7 +3586,7 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
     <meta property="og:type" content="${isSeries && (isWatchRoute || safeEp > 1) ? 'video.episode' : 'video.movie'}" />
     <meta property="og:title" content="${escapeHtmlAttr(pageTitle)}" />
     <meta property="og:description" content="${escapeHtmlAttr(desc)}" />
-    <meta property="og:url" content="${escapeHtmlAttr(epWatchUrl)}" />
+    <meta property="og:url" content="${escapeHtmlAttr(pageCanonicalUrl)}" />
     <meta property="og:image" content="${escapeHtmlAttr(ogImageUrl)}" />
     <meta property="og:image:secure_url" content="${escapeHtmlAttr(ogSecureUrl)}" />
     <meta property="og:image:type" content="image/jpeg" />
@@ -3561,7 +3597,7 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
     <meta name="twitter:title" content="${escapeHtmlAttr(pageTitle)}" />
     <meta name="twitter:description" content="${escapeHtmlAttr(desc)}" />
     <meta name="twitter:image" content="${escapeHtmlAttr(ogImageUrl)}" />
-    <meta name="twitter:url" content="${escapeHtmlAttr(epWatchUrl)}" />
+    <meta name="twitter:url" content="${escapeHtmlAttr(pageCanonicalUrl)}" />
     <script type="application/ld+json" id="kano-drama-jsonld">${JSON.stringify(
       jsonLd
     ).replace(/<\/script>/gi, '<\\/script>')}</script>
@@ -3582,15 +3618,47 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
           })
           .join('')}</ul>`
       : '';
-  const movieGenreLinks = movie.genres
-    .slice(0, 6)
+  const movieGenreLinks = (
+    movie.genres.length > 0 ? movie.genres.slice(0, 6) : ['Drama']
+  )
     .map((g) => {
       const gSlug = slugifyTitle(g);
       return gSlug
-        ? `<a href="${brandOrigin}/tag/${encodeURIComponent(gSlug)}">${escapeHtmlAttr(g)}</a>`
+        ? `<a href="${brandOrigin}/genre/${encodeURIComponent(gSlug)}">${escapeHtmlAttr(g)}</a>`
         : escapeHtmlAttr(g);
     })
     .join(' · ');
+  const moviePosterAlt = buildDescriptivePosterAlt(displayMovieTitle, {
+    providerName: movieProviderLabel,
+    isMovie: true,
+  });
+  const needsMovieIdSummary = isPredominantlyEnglishDramaMetadata({
+    title: cleanMovieBaseTitle,
+    description: rawDesc,
+    tags: movie.genres,
+    area: movie.area,
+  });
+  const movieIdSummary = needsMovieIdSummary
+    ? buildUniqueIndonesianDetailSummary({
+        title: displayMovieTitle,
+        slug: movieSlug,
+        providerName: movieProviderLabel,
+        genres: movie.genres,
+        episodeCount: isSeries ? episodes.length : 1,
+        year: movie.year,
+        area: movie.area,
+        director: movie.director,
+        cast: movie.actors,
+        isMovie: !isSeries,
+      })
+    : null;
+  const ssrMovieIdSummaryHtml = movieIdSummary
+    ? `<section class="kd-id-summary" aria-label="Ringkasan Bahasa Indonesia"><h2>${escapeHtmlAttr(
+        movieIdSummary.heading
+      )}</h2>${movieIdSummary.paragraphs
+        .map((p) => `<p>${escapeHtmlAttr(p)}</p>`)
+        .join('')}</section>`
+    : '';
   const ssrRelatedMovieHtml =
     relatedItems.length > 0
       ? `<section aria-label="${escapeHtmlAttr(mLabels.related)}"><h2>${escapeHtmlAttr(mLabels.related)}</h2><ul>${relatedItems
@@ -3603,7 +3671,7 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
   const ssrMovieRootHtml = `<main class="max-w-5xl mx-auto px-4 py-8 text-[#FAFAFA]">
     <nav aria-label="Breadcrumb"><a href="${brandOrigin}/">${escapeHtmlAttr(mLabels.home)}</a> / <a href="${brandOrigin}/movies">${escapeHtmlAttr(mLabels.movies)}</a> / <span>${escapeHtmlAttr(displayMovieTitle)}</span></nav>
     <article itemscope itemtype="${isSeries ? 'https://schema.org/TVSeries' : 'https://schema.org/Movie'}">
-      <img itemprop="image" src="${escapeHtmlAttr(ogImageUrl)}" alt="${escapeHtmlAttr(displayMovieTitle)}" width="360" height="540" />
+      <img itemprop="image" src="${escapeHtmlAttr(ogImageUrl)}" alt="${escapeHtmlAttr(moviePosterAlt)}" width="360" height="540" />
       <h1 itemprop="name">${escapeHtmlAttr(displayMovieTitle)}</h1>
       <p>${[movieProviderLabel, movie.quality || 'HD', 'duration' in movie && typeof movie.duration === 'string' ? movie.duration : '', movie.year, movie.area, mLabels.subs].filter((v): v is string => Boolean(v)).map((v) => escapeHtmlAttr(v)).join(' · ')}</p>
       ${movieGenreLinks ? `<p>${escapeHtmlAttr(mLabels.genres)}: ${movieGenreLinks}</p>` : ''}
@@ -3611,6 +3679,7 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
       ${movie.actors?.length ? `<p>${escapeHtmlAttr(mLabels.cast)}: ${escapeHtmlAttr(movie.actors.slice(0, 8).join(', '))}</p>` : ''}
       <h2>${escapeHtmlAttr(mLabels.synopsisHeading)}</h2>
       <p itemprop="description">${escapeHtmlAttr(seriesDescription)}</p>
+      ${ssrMovieIdSummaryHtml}
       <p><a href="${brandOrigin}${escapeHtmlAttr(watchPath)}">${escapeHtmlAttr(mLabels.watchNow)}</a></p>
       ${movieEpLinks}
       ${ssrRelatedMovieHtml}
@@ -3657,7 +3726,7 @@ function injectProgrammaticSeoIntoHtml(
   const htmlLang = getHtmlLangTag(ssrLang);
   const ogLocale = getOgLocaleTag(ssrLang);
 
-  const itemListElements = items.slice(0, SSR_CATALOG_PAGE_SIZE).map((item, idx) => {
+  const ssrProgCards = items.slice(0, SSR_CATALOG_PAGE_SIZE).map((item, idx) => {
     const title = cleanText(item.title ?? item.bookName, 'Short Drama');
     const provName = cleanText(item.provider, 'DramaBoxV2');
     const slug = resolveCanonicalDramaSlug({
@@ -3667,13 +3736,22 @@ function injectProgrammaticSeoIntoHtml(
       provider: provName,
     });
     const provSlug = getProviderRouteSlug(provName);
+    const cover = cleanText(item.cover ?? item.coverWap);
     return {
-      '@type': 'ListItem',
       position: (safePage - 1) * SSR_CATALOG_PAGE_SIZE + idx + 1,
       name: title,
       url: `${brandOrigin}/${provSlug}/detail/${encodeURIComponent(slug)}`,
+      cover,
+      providerName: provName,
     };
   });
+
+  const itemListElements = ssrProgCards.map((card) => ({
+    '@type': 'ListItem',
+    position: card.position,
+    name: card.name,
+    url: card.url,
+  }));
 
   const sampleTitles = itemListElements
     .slice(0, 2)
@@ -3797,12 +3875,17 @@ ${prevNextHead ? `${prevNextHead}\n` : ''}${buildHreflangLinksHtml(canonicalUrl)
   `;
 
   const ssrLinksHtml =
-    itemListElements.length > 0
-      ? `<ul>${itemListElements
-          .map(
-            (el) =>
-              `<li><a href="${escapeHtmlAttr(el.url)}">${escapeHtmlAttr(el.name)}</a></li>`
-          )
+    ssrProgCards.length > 0
+      ? `<ul>${ssrProgCards
+          .map((card) => {
+            const imgAlt = buildDescriptivePosterAlt(card.name, {
+              providerName: card.providerName,
+            });
+            const imgHtml = card.cover
+              ? `<img src="${escapeHtmlAttr(toAbsoluteImageUrl(card.cover, brandOrigin))}" alt="${escapeHtmlAttr(imgAlt)}" width="180" height="270" loading="lazy" /> `
+              : '';
+            return `<li><a href="${escapeHtmlAttr(card.url)}">${imgHtml}${escapeHtmlAttr(card.name)}</a></li>`;
+          })
           .join('')}</ul>`
       : '';
   const paginationHtml = buildSsrPaginationHtml(
@@ -4516,8 +4599,12 @@ ${prevNextHead ? `${prevNextHead}\n` : ''}${buildHreflangLinksHtml(meta.canonica
       <ul>${sectionItems
         .slice(0, SSR_CATALOG_PAGE_SIZE)
         .map((item) => {
+          const itemAlt = buildDescriptivePosterAlt(item.title, {
+            providerName: item.providerLabel,
+            isMovie: page === 'movies',
+          });
           const imgHtml = item.cover
-            ? `<img src="${escapeHtmlAttr(toAbsoluteImageUrl(item.cover, brandOrigin))}" alt="${escapeHtmlAttr(item.title)}" width="180" height="270" loading="lazy" /> `
+            ? `<img src="${escapeHtmlAttr(toAbsoluteImageUrl(item.cover, brandOrigin))}" alt="${escapeHtmlAttr(itemAlt)}" width="180" height="270" loading="lazy" /> `
             : '';
           const metaParts = [
             item.providerLabel ? escapeHtmlAttr(item.providerLabel) : '',
@@ -4603,8 +4690,8 @@ function injectProviderSeoIntoHtml(
     SSR_CATALOG_PAGE_SIZE
   );
 
-  const itemListElements = items.slice(0, SSR_CATALOG_PAGE_SIZE).map((item, idx) => {
-    const title = cleanText(item.title, 'Short Drama');
+  const ssrProviderCards = items.slice(0, SSR_CATALOG_PAGE_SIZE).map((item, idx) => {
+    const title = cleanText(item.title ?? item.bookName, 'Short Drama');
     const itemProvName = cleanText(item.provider, provider);
     const slug = resolveCanonicalDramaSlug({
       title,
@@ -4613,13 +4700,22 @@ function injectProviderSeoIntoHtml(
       provider: itemProvName,
     });
     const itemProvSlug = getProviderRouteSlug(itemProvName);
+    const cover = cleanText(item.cover ?? item.coverWap);
     return {
-      '@type': 'ListItem',
       position: (safePage - 1) * SSR_CATALOG_PAGE_SIZE + idx + 1,
       name: title,
       url: `${brandOrigin}/${itemProvSlug}/detail/${encodeURIComponent(slug)}`,
+      cover,
+      providerName: itemProvName,
     };
   });
+
+  const itemListElements = ssrProviderCards.map((card) => ({
+    '@type': 'ListItem',
+    position: card.position,
+    name: card.name,
+    url: card.url,
+  }));
 
   const providerSsrLabels: Record<
     LanguageCode,
@@ -4787,12 +4883,17 @@ ${prevNextHead ? `${prevNextHead}\n` : ''}${buildHreflangLinksHtml(meta.canonica
 
   const providerDisplay = formatProviderDisplayName(provider);
   const ssrItemsHtml =
-    itemListElements.length > 0
-      ? `<section aria-label="${escapeHtmlAttr(pLabels.catalogHeading)}"><h2>${escapeHtmlAttr(pLabels.catalogHeading)} ${escapeHtmlAttr(providerDisplay)} (${itemListElements.length})</h2><ul>${itemListElements
-          .map(
-            (el) =>
-              `<li><a href="${escapeHtmlAttr(el.url)}">${escapeHtmlAttr(el.name)}</a></li>`
-          )
+    ssrProviderCards.length > 0
+      ? `<section aria-label="${escapeHtmlAttr(pLabels.catalogHeading)}"><h2>${escapeHtmlAttr(pLabels.catalogHeading)} ${escapeHtmlAttr(providerDisplay)} (${ssrProviderCards.length})</h2><ul>${ssrProviderCards
+          .map((card) => {
+            const imgAlt = buildDescriptivePosterAlt(card.name, {
+              providerName: card.providerName,
+            });
+            const imgHtml = card.cover
+              ? `<img src="${escapeHtmlAttr(toAbsoluteImageUrl(card.cover, brandOrigin))}" alt="${escapeHtmlAttr(imgAlt)}" width="180" height="270" loading="lazy" /> `
+              : '';
+            return `<li><a href="${escapeHtmlAttr(card.url)}">${imgHtml}${escapeHtmlAttr(card.name)}</a></li>`;
+          })
           .join('')}</ul></section>`
       : '';
   const paginationHtml = buildSsrPaginationHtml(
@@ -8998,7 +9099,14 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
 
       const overrideStatus = cleanText(req.query.status) || landing.filter.status || 'all';
       const overrideSort = cleanText(req.query.sort) || landing.filter.sort || 'popular';
-      const limit = Math.min(60, Math.max(1, Number(req.query.limit) || 30));
+      const limit = Math.min(72, Math.max(1, Number(req.query.limit) || 36));
+      const page = parseSsrPageParam(req.query.page);
+      const offset =
+        page > 1
+          ? (page - 1) * limit
+          : basePath === 'tag' && !req.query.sort
+            ? 4
+            : 0;
 
       let result = await filterCatalogFromDb({
         genre: landing.filter.genre,
@@ -9006,10 +9114,10 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         sort: overrideSort,
         q: landing.filter.q,
         limit,
-        offset: basePath === 'tag' && !req.query.sort ? 4 : 0,
+        offset,
       });
 
-      if (result.items.length === 0 && (landing.filter.genre || landing.filter.q)) {
+      if (page === 1 && result.items.length === 0 && (landing.filter.genre || landing.filter.q)) {
         result = await filterCatalogFromDb({
           genre: landing.filter.genre,
           status: overrideStatus,
@@ -9019,7 +9127,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         });
       }
 
-      if (result.items.length === 0) {
+      if (page === 1 && result.items.length === 0) {
         const keywordTokens = landing.searchFallbackQuery
           .split(/\s+/)
           .map((w) => w.trim())
@@ -9039,7 +9147,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         }
       }
 
-      if (result.total === 0 || result.items.length === 0) {
+      if (page === 1 && (result.total === 0 || result.items.length === 0)) {
         await seedCatalogFromExistingCacheIfEmpty();
         result = await filterCatalogFromDb({
           status: 'all',
@@ -9049,7 +9157,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         });
       }
 
-      if (basePath === 'tag' && !req.query.sort && result.items.length > 1) {
+      if (page === 1 && basePath === 'tag' && !req.query.sort && result.items.length > 1) {
         result = { ...result, items: [...result.items].reverse() };
       }
 
@@ -9064,6 +9172,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         landing,
         items: itemsWithBadges,
         total: result.total,
+        page,
       });
     } catch (err) {
       res.status(500).json({
@@ -10368,6 +10477,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       let ssrHttpStatus = 200;
       let isNotFoundResponse = false;
       let isPrivateResponse = false;
+      let isWatchSsrResponse = false;
 
       if ((isEmptyDramaOrMovieRoute && !queryBookId) || isUnknownScopedProviderRoute) {
         const emptyProvSlug =
@@ -10433,6 +10543,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                 )
               ),
             ]);
+            isWatchSsrResponse = isWatchRoute;
             html = injectMovieSeoIntoHtml(
               html,
               origin,
@@ -10506,8 +10617,13 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                   title: cleanText(cached.title ?? cached.bookName ?? cached.name),
                   slug: dbResolved.slug,
                   authoritativeSlug: hasCleanDbSlug,
-                  cover: cleanText(cached.cover),
-                  description: cleanText(cached.description),
+                  cover: cleanText(cached.cover ?? cached.coverWap),
+                  description: cleanText(
+                    cached.description ??
+                      cached.introduction ??
+                      cached.intro ??
+                      cached.summary
+                  ),
                   chapterCount: Number(cached.chapterCount) || 1,
                   tags: Array.isArray(cached.tags)
                     ? cached.tags.map((t) => String(t))
@@ -10600,6 +10716,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                 setTimeout(() => resolve([]), isBot ? 750 : 250)
               ),
             ]);
+            isWatchSsrResponse = isWatchRoute;
             html = injectDramaSeoIntoHtml(
               html,
               origin,
@@ -10680,8 +10797,13 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
               bookId: dbResolved.dramaId,
               title: cleanText(cached.title ?? cached.bookName ?? cached.name),
               slug: dbResolved.slug,
-              cover: cleanText(cached.cover),
-              description: cleanText(cached.description),
+              cover: cleanText(cached.cover ?? cached.coverWap),
+              description: cleanText(
+                cached.description ??
+                  cached.introduction ??
+                  cached.intro ??
+                  cached.summary
+              ),
               chapterCount: Number(cached.chapterCount) || 1,
               tags: Array.isArray(cached.tags)
                 ? cached.tags.map((t) => String(t))
@@ -10898,8 +11020,13 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                   bookId: dbResolved.dramaId,
                   title: cleanText(cached.title ?? cached.bookName ?? cached.name),
                   slug: dbResolved.slug,
-                  cover: cleanText(cached.cover),
-                  description: cleanText(cached.description),
+                  cover: cleanText(cached.cover ?? cached.coverWap),
+                  description: cleanText(
+                    cached.description ??
+                      cached.introduction ??
+                      cached.intro ??
+                      cached.summary
+                  ),
                   chapterCount: Number(cached.chapterCount) || 1,
                   tags: Array.isArray(cached.tags)
                     ? cached.tags.map((t) => String(t))
@@ -11682,6 +11809,8 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       if (isNotFoundResponse || isPrivateResponse) {
         res.setHeader('X-Robots-Tag', 'noindex, nofollow');
         res.setHeader('Cache-Control', 'no-store, max-age=0');
+      } else if (isWatchSsrResponse) {
+        res.setHeader('X-Robots-Tag', 'noindex, nofollow');
       }
       res.setHeader('Referrer-Policy', 'no-referrer-when-downgrade');
       res

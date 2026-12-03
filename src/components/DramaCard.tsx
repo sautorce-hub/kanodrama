@@ -3,7 +3,7 @@ import { Play, Plus, Check, Film, Crown, X, Heart, Flame, TrendingUp } from 'luc
 import { ProviderBadge } from './ProviderBadge';
 import { useDramaContext } from '../context/DramaContext';
 import { DEFAULT_SITE_ORIGIN } from '../i18n/helpers';
-import { getDramaPath, getWatchPath } from '../utils/seo';
+import { buildDescriptivePosterAlt, getDramaPath, getWatchPath } from '../utils/seo';
 import type { BadgeStyle, DramaItem } from '../types/drama';
 
 interface DramaCardProps {
@@ -131,7 +131,10 @@ export const DramaCard: React.FC<DramaCardProps> = ({
           {drama.cover && !imgFailed ? (
             <img
               src={drama.cover}
-              alt={drama.title}
+              alt={buildDescriptivePosterAlt(drama.title, {
+                providerName: drama.provider,
+                isMovie: isMovieItem,
+              })}
               loading="lazy"
               decoding="async"
               referrerPolicy="no-referrer"

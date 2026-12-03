@@ -27,7 +27,12 @@ import {
   formatCanonicalDate,
   getLanguageIntlLocale,
 } from '../i18n/helpers';
-import { formatPlaybackClock, getDramaPath, getWatchPath } from '../utils/seo';
+import {
+  buildDescriptivePosterAlt,
+  formatPlaybackClock,
+  getDramaPath,
+  getWatchPath,
+} from '../utils/seo';
 import type {
   AccentThemeId,
   DramaItem,
@@ -846,7 +851,10 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                       {drama.cover ? (
                         <img
                           src={drama.cover}
-                          alt={drama.title}
+                          alt={buildDescriptivePosterAlt(drama.title, {
+                            providerName: drama.provider,
+                            isMovie: isSingleMovie,
+                          })}
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover"
                         />
@@ -986,7 +994,13 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                     {entry.cover ? (
                       <img
                         src={entry.cover}
-                        alt={entry.title}
+                        alt={buildDescriptivePosterAlt(entry.title, {
+                          providerName: entry.drama.provider,
+                          isMovie:
+                            entry.drama.mediaType === 'movie' ||
+                            entry.drama.provider === 'LK21' ||
+                            entry.drama.provider === 'LookSeries',
+                        })}
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover"
                       />

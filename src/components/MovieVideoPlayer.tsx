@@ -53,7 +53,11 @@ import {
 } from '../utils/adMonetization';
 import { useDramaContext } from '../context/DramaContext';
 import { formatCanonicalTime } from '../i18n/helpers';
-import { getWatchPath, syncEpisodePlayerSeo } from '../utils/seo';
+import {
+  buildDescriptivePosterAlt,
+  getWatchPath,
+  syncEpisodePlayerSeo,
+} from '../utils/seo';
 import { ProviderBadge } from './ProviderBadge';
 import { ShareDramaModal } from './ShareDramaModal';
 import { EpisodeSupportModal } from './EpisodeSupportModal';
@@ -2550,7 +2554,10 @@ export const MovieVideoPlayer: React.FC<MovieVideoPlayerProps> = ({
               {drama.cover && !brokenCoverMap[`ph:${drama.bookId}`] ? (
                 <img
                   src={drama.cover}
-                  alt={drama.title}
+                  alt={buildDescriptivePosterAlt(drama.title, {
+                    providerName: drama.provider,
+                    isMovie: true,
+                  })}
                   referrerPolicy="no-referrer"
                   onError={() =>
                     setBrokenCoverMap((p) => ({
@@ -3174,7 +3181,10 @@ export const MovieVideoPlayer: React.FC<MovieVideoPlayerProps> = ({
                 {upNextMovie.cover && !brokenCoverMap[`up:${upNextMovie.bookId}`] && (
                   <img
                     src={upNextMovie.cover}
-                    alt={upNextMovie.title}
+                    alt={buildDescriptivePosterAlt(upNextMovie.title, {
+                      providerName: upNextMovie.provider,
+                      isMovie: true,
+                    })}
                     referrerPolicy="no-referrer"
                     onError={() =>
                       setBrokenCoverMap((p) => ({
@@ -4632,7 +4642,10 @@ export const MovieVideoPlayer: React.FC<MovieVideoPlayerProps> = ({
                             {rec.cover && !coverBroken ? (
                               <img
                                 src={rec.cover}
-                                alt={rec.title}
+                                alt={buildDescriptivePosterAlt(rec.title, {
+                                  providerName: rec.provider,
+                                  isMovie: true,
+                                })}
                                 referrerPolicy="no-referrer"
                                 onError={() =>
                                   setBrokenCoverMap((p) => ({

@@ -32,7 +32,7 @@ import {
 } from '../services/movieService';
 import { useDramaContext } from '../context/DramaContext';
 import { ProviderBadge } from './ProviderBadge';
-import { getDramaPath, getWatchPath } from '../utils/seo';
+import { buildDescriptivePosterAlt, getDramaPath, getWatchPath } from '../utils/seo';
 import type { DramaItem, ProviderId, ProviderName } from '../types/drama';
 
 type SearchProviderOption = ProviderId | 'LK21' | 'LookSeries';
@@ -914,7 +914,13 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                         {showCover ? (
                           <img
                             src={item.cover}
-                            alt={item.title}
+                            alt={buildDescriptivePosterAlt(item.title, {
+                              providerName: item.provider,
+                              isMovie:
+                                item.mediaType === 'movie' ||
+                                item.provider === 'LK21' ||
+                                item.provider === 'LookSeries',
+                            })}
                             loading="lazy"
                             decoding="async"
                             referrerPolicy="no-referrer"

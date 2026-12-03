@@ -3,7 +3,12 @@ import { Play, Plus, Check, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useDramaContext } from '../context/DramaContext';
 import { ProviderBadge } from './ProviderBadge';
 import { HeroSkeleton } from './SkeletonCard';
-import { getDramaPath, getWatchPath, slugifyDramaTitle } from '../utils/seo';
+import {
+  buildDescriptivePosterAlt,
+  getDramaPath,
+  getWatchPath,
+  slugifyDramaTitle,
+} from '../utils/seo';
 import { DEFAULT_SITE_ORIGIN } from '../i18n/helpers';
 import type { DramaItem } from '../types/drama';
 
@@ -205,7 +210,13 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
                     {/* Mobile: Full Sharp Portrait Poster */}
                     <img
                       src={item.cover}
-                      alt={item.title}
+                      alt={buildDescriptivePosterAlt(item.title, {
+                        providerName: item.provider,
+                        isMovie:
+                          item.mediaType === 'movie' ||
+                          item.provider === 'LK21' ||
+                          item.provider === 'LookSeries',
+                      })}
                       loading={idx === 0 ? 'eager' : 'lazy'}
                       decoding="async"
                       fetchPriority={idx === 0 ? 'high' : 'auto'}
@@ -223,7 +234,13 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
                     <div className="hidden sm:block absolute inset-y-0 right-0 w-[64%] md:w-[58%] lg:w-[54%] overflow-hidden pointer-events-none">
                       <img
                         src={item.cover}
-                        alt={item.title}
+                        alt={buildDescriptivePosterAlt(item.title, {
+                          providerName: item.provider,
+                          isMovie:
+                            item.mediaType === 'movie' ||
+                            item.provider === 'LK21' ||
+                            item.provider === 'LookSeries',
+                        })}
                         loading={idx === 0 ? 'eager' : 'lazy'}
                         decoding="async"
                         fetchPriority={idx === 0 ? 'high' : 'auto'}
@@ -290,7 +307,7 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
                               </span>
                             )}
                             <a
-                              href={`${DEFAULT_SITE_ORIGIN}/tag/${encodeURIComponent(slugifyDramaTitle(tag))}`}
+                              href={`${DEFAULT_SITE_ORIGIN}/genre/${encodeURIComponent(slugifyDramaTitle(tag))}`}
                               onClick={(e) => {
                                 if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
                                 e.preventDefault();

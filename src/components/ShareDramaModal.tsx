@@ -13,7 +13,11 @@ import {
 import { useDramaContext } from '../context/DramaContext';
 import { ProviderBadge } from './ProviderBadge';
 import { DEFAULT_SITE_ORIGIN } from '../i18n/helpers';
-import { getDramaPath, slugifyDramaTitle } from '../utils/seo';
+import {
+  buildDescriptivePosterAlt,
+  getDramaPath,
+  slugifyDramaTitle,
+} from '../utils/seo';
 import type { DramaItem } from '../types/drama';
 
 interface ShareDramaModalProps {
@@ -564,7 +568,13 @@ export const ShareDramaModal: React.FC<ShareDramaModalProps> = ({
                 {drama.cover && (
                   <img
                     src={drama.cover}
-                    alt={drama.title}
+                    alt={buildDescriptivePosterAlt(drama.title, {
+                      providerName: drama.provider,
+                      isMovie:
+                        drama.mediaType === 'movie' ||
+                        drama.provider === 'LK21' ||
+                        drama.provider === 'LookSeries',
+                    })}
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover object-top"
                   />

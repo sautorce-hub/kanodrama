@@ -59,13 +59,25 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
     landing.filter.sort || 'popular'
   );
   const [dbItems, setDbItems] = useState<DramaItem[]>([]);
+  const [totalItems, setTotalItems] = useState<number>(0);
+  const [page, setPage] = useState<number>(() => {
+    if (typeof window === 'undefined') return 1;
+    const raw = Number(new URLSearchParams(window.location.search).get('page'));
+    return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : 1;
+  });
   const [liveFallbackItems, setLiveFallbackItems] = useState<DramaItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
+  const pageSize = 36;
 
   useEffect(() => {
     setStatusFilter(landing.filter.status || 'all');
     setSortBy(landing.filter.sort || 'popular');
+    const raw =
+      typeof window !== 'undefined'
+        ? Number(new URLSearchParams(window.location.search).get('page'))
+        : 1;
+    setPage(Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : 1);
   }, [landing]);
 
   useEffect(() => {
@@ -78,18 +90,24 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
       basePath,
       status: statusFilter,
       sort: sortBy,
-      limit: '36',
+      limit: String(pageSize),
+      page: String(page),
     });
     if (modifier) qs.set('modifier', modifier);
 
     fetch(`/api/seo/landing?${qs.toString()}`)
       .then((r) => (r.ok ? r.json() : null))
-      .then((data: { ok?: boolean; items?: DramaItem[] } | null) => {
+      .then((data: { ok?: boolean; items?: DramaItem[]; total?: number } | null) => {
         if (cancelled) return;
         const rows = Array.isArray(data?.items) ? data.items : [];
         setDbItems(rows);
+        setTotalItems(
+          typeof data?.total === 'number' && data.total >= rows.length
+            ? data.total
+            : rows.length
+        );
 
-        if (rows.length < 8) {
+        if (page === 1 && rows.length < 8) {
           void searchAllProviders(landing.searchFallbackQuery, 1, 'All')
             .then((res) => {
               if (!cancelled && res.items.length > 0) {
@@ -150,9 +168,12 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [slug, modifier, basePath, statusFilter, sortBy, landing.searchFallbackQuery]);
+  }, [slug, modifier, basePath, statusFilter, sortBy, page, landing.searchFallbackQuery]);
 
   const combinedItems = useMemo(() => {
+    if (page > 1) {
+      return dbItems;
+    }
     const queryLower = (landing.filter.genre || landing.searchFallbackQuery).toLowerCase();
     const queryTokens = landing.searchFallbackQuery
       .toLowerCase()
@@ -189,7 +210,18 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
       pushList(localPool.slice(0, 24));
     }
     return merged;
-  }, [dbItems, liveFallbackItems, localPool, landing, statusFilter]);
+  }, [dbItems, liveFallbackItems, localPool, landing, statusFilter, page]);
+
+  const totalPages = Math.max(1, Math.ceil(Math.max(totalItems, combinedItems.length) / pageSize));
+  const buildPagePath = (targetPage: number) =>
+    targetPage <= 1
+      ? landing.canonicalPath
+      : `${landing.canonicalPath}?page=${targetPage}`;
+  const goToPage = (targetPage: number) => {
+    const safeTarget = Math.max(1, Math.min(totalPages, targetPage));
+    setPage(safeTarget);
+    onNavigateLanding(buildPagePath(safeTarget));
+  };
 
   useEffect(() => {
     syncProgrammaticLandingSeo(landing, combinedItems, language);
@@ -398,18 +430,59 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
             </div>
           </div>
         ) : (
-          <div className="flex flex-nowrap gap-2.5 overflow-x-auto snap-x snap-mandatory scrollbar-none scroll-smooth overscroll-x-contain -mx-4 px-4 sm:mx-0 sm:px-0 sm:grid sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-5 sm:overflow-visible">
-            {combinedItems.map((drama) => (
-              <DramaCard
-                key={`${drama.provider}:${drama.bookId}`}
-                drama={drama}
-                isSaved={myListIds.includes(`${drama.provider}:${drama.bookId}`)}
-                responsiveGrid
-                onSelect={onSelectDrama}
-                onQuickPlay={onQuickPlay}
-                onToggleMyList={onToggleMyList}
-              />
-            ))}
+          <div className="space-y-5">
+            <div className="flex flex-nowrap gap-2.5 overflow-x-auto snap-x snap-mandatory scrollbar-none scroll-smooth overscroll-x-contain -mx-4 px-4 sm:mx-0 sm:px-0 sm:grid sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-5 sm:overflow-visible">
+              {combinedItems.map((drama) => (
+                <DramaCard
+                  key={`${drama.provider}:${drama.bookId}`}
+                  drama={drama}
+                  isSaved={myListIds.includes(`${drama.provider}:${drama.bookId}`)}
+                  responsiveGrid
+                  onSelect={onSelectDrama}
+                  onQuickPlay={onQuickPlay}
+                  onToggleMyList={onToggleMyList}
+                />
+              ))}
+            </div>
+
+            {totalPages > 1 && (
+              <nav
+                aria-label="Pagination"
+                className="flex flex-wrap items-center justify-center gap-2 pt-2"
+              >
+                {page > 1 && (
+                  <a
+                    href={`${DEFAULT_SITE_ORIGIN}${buildPagePath(page - 1)}`}
+                    rel="prev"
+                    onClick={(e) => {
+                      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                      e.preventDefault();
+                      goToPage(page - 1);
+                    }}
+                    className="px-3.5 py-2 rounded-full bg-[#18181D] border border-white/15 hover:border-[var(--cd-accent)] text-xs font-semibold text-white transition-colors"
+                  >
+                    Prev
+                  </a>
+                )}
+                <span className="px-3 py-2 text-xs text-[#A1A1AA] tabular-nums">
+                  Page {page} / {totalPages}
+                </span>
+                {page < totalPages && (
+                  <a
+                    href={`${DEFAULT_SITE_ORIGIN}${buildPagePath(page + 1)}`}
+                    rel="next"
+                    onClick={(e) => {
+                      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                      e.preventDefault();
+                      goToPage(page + 1);
+                    }}
+                    className="px-3.5 py-2 rounded-full bg-[#18181D] border border-white/15 hover:border-[var(--cd-accent)] text-xs font-semibold text-white transition-colors"
+                  >
+                    Next
+                  </a>
+                )}
+              </nav>
+            )}
           </div>
         )}
 
