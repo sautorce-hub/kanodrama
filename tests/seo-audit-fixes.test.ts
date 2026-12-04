@@ -934,11 +934,12 @@ test('7. Drama detail title-first SEO, OpenGraph/Twitter tags, and /genre vs /ta
     tags: ['Romance', 'CEO'],
     image: 'https://img.kano-drama.live/pewaris-kopi.jpg',
   });
-  assert.equal(idDetail.title, 'Pewaris Kopi Malam | Sinopsis dan Episode | KanoDrama');
+  assert.equal(idDetail.title, 'Pewaris Kopi Malam | KanoDrama');
   assert.ok(!idDetail.title.includes('...'));
-  assert.ok(idDetail.description.startsWith('Pewaris muda menyamar sebagai barista'));
-  assert.match(idDetail.description, /68 episode/i);
-  assert.match(idDetail.description, /Romance/i);
+  assert.equal(
+    idDetail.description,
+    'Pewaris muda menyamar sebagai barista demi mengungkap pengkhianatan keluarga.'
+  );
   assert.ok(idDetail.description.length <= 160);
   assert.match(idDetail.keywords, /Sinopsis Pewaris Kopi Malam/i);
   assert.doesNotMatch(idDetail.keywords, /Sub Indo/i);
@@ -966,8 +967,10 @@ test('7. Drama detail title-first SEO, OpenGraph/Twitter tags, and /genre vs /ta
   );
   assert.equal(enDetail.title, "The Mafia Boss's Unexpected Bride | KanoDrama");
   assert.ok(!enDetail.title.includes('...'));
-  assert.ok(enDetail.description.startsWith('An unexpected contract marriage with a powerful mafia boss.'));
-  assert.match(enDetail.description, /KanoDrama/i);
+  assert.equal(
+    enDetail.description,
+    'An unexpected contract marriage with a powerful mafia boss.'
+  );
   assert.ok(enDetail.description.length <= 160);
   assert.match(enDetail.keywords, /The Mafia Boss's Unexpected Bride/i);
 
@@ -1083,7 +1086,7 @@ test('7. Drama detail title-first SEO, OpenGraph/Twitter tags, and /genre vs /ta
 
       assert.equal(
         ssrTitle,
-        'Rahasia Pewaris Restoran | Sinopsis dan Episode | KanoDrama'
+        'Rahasia Pewaris Restoran | KanoDrama'
       );
       assert.ok(ssrDesc.startsWith('Koki jenius menyembunyikan identitas aslinya'));
       assert.doesNotMatch(ssrKeywords, /Sub Indo/i);
@@ -1133,11 +1136,10 @@ test('8. Mixed ID+EN keywords & meta on Drama Detail, Home, /genre/* vs /tag/*, 
     tags: ['Romance', 'CEO'],
     image: 'https://img.kano-drama.live/kopi-malam.jpg',
   });
-  assert.equal(compactId.title, 'Kopi Malam | Sinopsis dan Episode | KanoDrama');
+  assert.equal(compactId.title, 'Kopi Malam | KanoDrama');
   assert.ok(compactId.title.length <= 65);
   assert.ok(!compactId.title.includes('...'));
-  assert.match(compactId.description, /Barista muda memikat CEO dingin\./);
-  assert.match(compactId.description, /KanoDrama/);
+  assert.equal(compactId.description, 'Barista muda memikat CEO dingin.');
   assert.ok(compactId.description.length <= 160);
   assert.match(compactId.keywords, /Nonton Kopi Malam Online/i);
   assert.match(compactId.keywords, /Sinopsis Kopi Malam/i);
@@ -1157,11 +1159,10 @@ test('8. Mixed ID+EN keywords & meta on Drama Detail, Home, /genre/* vs /tag/*, 
     tags: ['Romance'],
     image: 'https://img.kano-drama.live/hidden-wife.jpg',
   });
-  assert.equal(compactEn.title, 'Hidden Wife | Synopsis and Episodes | KanoDrama');
+  assert.equal(compactEn.title, 'Hidden Wife | KanoDrama');
   assert.ok(compactEn.title.length <= 65);
   assert.ok(!compactEn.title.includes('...'));
-  assert.match(compactEn.description, /A secret bride enters a billionaire household\./);
-  assert.match(compactEn.description, /KanoDrama/i);
+  assert.equal(compactEn.description, 'A secret bride enters a billionaire household.');
   assert.ok(compactEn.description.length <= 160);
   assert.match(compactEn.keywords, /Watch Hidden Wife Online/i);
   assert.match(compactEn.keywords, /Hidden Wife Synopsis/i);
@@ -1224,7 +1225,7 @@ test('8. Mixed ID+EN keywords & meta on Drama Detail, Home, /genre/* vs /tag/*, 
   );
   assert.match(
     fallbackId.description,
-    /^Baca sinopsis Pewaris Kopi Malam \(68 episode, Romance, DramaBox V2\)\./
+    /^Pewaris Kopi Malam — tayangan DramaBox V2, 68 episode, genre Romance\./
   );
   assert.doesNotMatch(fallbackId.description, /subtitle Indonesia/i);
   assert.equal(fallbackId.image, '');
@@ -2704,7 +2705,7 @@ test('15. Sitemaps never return 503 on DB/upstream outages, Home/Explore/Detail 
 
       // Detail Indonesian SEO headings & factual metadata
       assert.match(detailHtml, /Sinopsis &amp; Informasi Episode/i);
-      assert.match(detailHtml, /Rahasia Putri Kopi \| Sinopsis dan Episode \| KanoDrama/);
+      assert.match(detailHtml, /Rahasia Putri Kopi \| KanoDrama/);
       assert.match(detailHtml, /Daftar Episode \(55\)/i);
       assert.match(homeHtml, /streaming drama/i);
       assert.match(homeHtml, /sinopsis/i);

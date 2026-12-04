@@ -2804,6 +2804,7 @@ function injectDramaSeoIntoHtml(
   const activeEpisode = episodes.find((ep) => Number(ep.episodeNumber) === safeEp);
   const cleanedSummary = cleanSynopsis(drama.seoSummaryId);
   const cleanedRawSynopsis = cleanSynopsis(drama.description);
+  const sanitizedRawDescription = cleanSeoDescription(drama.description);
 
   const dramaMetaInput: DramaMetaInput = {
     bookId: drama.bookId || bookId,
@@ -2895,11 +2896,10 @@ function injectDramaSeoIntoHtml(
     lang: effectiveLang,
     origin: brandOrigin,
     pathname: pageCanonicalPath,
-    title: titleWithDisambig,
+    title: isWatchOrEpisodeView ? titleWithDisambig : drama.title,
     description: isWatchOrEpisodeView
       ? episodeDescription
-      : cleanedRawSynopsis || undefined,
-    seoSummaryId: cleanedSummary || undefined,
+      : sanitizedRawDescription || undefined,
     status: drama.status,
     providerName: drama.provider,
     episodeCount: built.episodeCount ?? undefined,
@@ -2907,18 +2907,18 @@ function injectDramaSeoIntoHtml(
     episodeTitle: isWatchOrEpisodeView ? activeEpisode?.title : undefined,
     tags: built.genre,
     hasVerifiedSubIndo: hasVerifiedSub,
+    protagonist: drama.protagonist,
+    director: drama.director,
+    year: drama.year,
+    area: drama.area,
     keywords: keywordsList,
     image: validatedPosterUrl || undefined,
     imageAlt: built.imageAlt || undefined,
     directImageUrl: Boolean(validatedPosterUrl),
   });
 
-  const pageTitle =
-    !isWatchOrEpisodeView && effectiveLang === 'id' ? built.title : meta.title;
-  const desc =
-    !isWatchOrEpisodeView && effectiveLang === 'id'
-      ? built.description
-      : meta.description;
+  const pageTitle = meta.title;
+  const desc = meta.description;
   const keywords = meta.keywords;
 
   const jsonLd = buildDramaJsonLd(
@@ -3593,18 +3593,18 @@ function injectMovieSeoIntoHtml(
       isSeries && isWatchOrEpisodeView ? activeMovieEp?.title : undefined,
     tags: built.genre,
     hasVerifiedSubIndo: hasVerifiedSub,
+    actors: movie.actors,
+    director: movie.director,
+    year: movie.year,
+    area: movie.area,
     keywords: keywordsList,
     image: validatedPosterUrl || undefined,
     imageAlt: built.imageAlt || undefined,
     directImageUrl: Boolean(validatedPosterUrl),
   });
 
-  const pageTitle =
-    !isWatchOrEpisodeView && effectiveLang === 'id' ? built.title : meta.title;
-  const desc =
-    !isWatchOrEpisodeView && effectiveLang === 'id'
-      ? built.description
-      : meta.description;
+  const pageTitle = meta.title;
+  const desc = meta.description;
   const keywords = meta.keywords;
 
   const jsonLd = buildDramaJsonLd(

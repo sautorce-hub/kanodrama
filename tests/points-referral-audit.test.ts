@@ -4048,8 +4048,8 @@ test('KanoDrama Points, Anti-Cheat, Referral, Withdrawal & SEO Full Audit', asyn
       providerName: 'DramaBoxV2',
       episodeCount: 68,
     });
-    assert.equal(detailId.title, 'Pewaris Kopi Malam | Sinopsis dan Episode | KanoDrama');
-    assert.match(detailId.description, /^Baca sinopsis Pewaris Kopi Malam \(68 episode, DramaBox V2\)/);
+    assert.equal(detailId.title, 'Pewaris Kopi Malam | KanoDrama');
+    assert.match(detailId.description, /^Pewaris Kopi Malam — tayangan DramaBox V2, 68 episode\./);
     assert.doesNotMatch(detailId.description, /subtitle Indonesia/i);
     assert.equal(detailId.canonicalUrl, 'https://kano-drama.live/dramaboxv2/detail/pewaris-kopi-malam');
 

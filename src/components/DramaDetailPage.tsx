@@ -32,6 +32,7 @@ import {
 import {
   buildDescriptivePosterAlt,
   buildUniqueIndonesianDetailSummary,
+  cleanSeoDescription,
   cleanSynopsis,
   detectDirtyText,
   getWatchPath,
@@ -226,8 +227,12 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
           detRes.status === 'fulfilled' ? detRes.value : null;
 
         if (fetchedDrama) {
-          const cleanFetchedDesc = cleanSynopsis(fetchedDrama.description);
-          const cleanInitialDesc = cleanSynopsis(initialDrama?.description);
+          const cleanFetchedDesc = cleanSeoDescription(
+            fetchedDrama.description ?? (fetchedDrama as { synopsis?: string }).synopsis
+          );
+          const cleanInitialDesc = cleanSeoDescription(
+            initialDrama?.description ?? (initialDrama as { synopsis?: string } | null)?.synopsis
+          );
           const merged: DramaItem = {
             ...(initialDrama ?? {}),
             ...fetchedDrama,

@@ -1452,10 +1452,13 @@ export interface BuiltDramaMetaTags {
 
 function cleanMetaTitleInput(rawTitle: unknown, fallback = 'Drama Pilihan'): string {
   const rawStr = typeof rawTitle === 'string' ? rawTitle : '';
-  const cleaned = cleanSeoDescription(rawStr) || stripLeadingWatchPrefix(rawStr);
+  const cleaned = cleanSeoDescription(rawStr);
   const withoutBrand = cleaned
-    .replace(/\s*\|\s*Sinopsis dan Episode\s*\|\s*KanoDrama\s*$/i, '')
-    .replace(/\s*\|\s*KanoDrama\s*$/i, '')
+    .replace(
+      /\s*\|\s*(?:Sinopsis dan Episode|Synopsis and Episodes)\s*\|\s*Kano\s?Drama\s*$/i,
+      ''
+    )
+    .replace(/\s*\|\s*Kano\s?Drama\s*$/i, '')
     .trim();
   return withoutBrand || fallback;
 }
@@ -1558,8 +1561,7 @@ export function generateUniqueMetaDescription(
   const rawDisambiguator = cleanSeoDescription(
     drama.disambiguator || drama.seoDisambiguator || ''
   );
-  const cleanedSummaryId = cleanSynopsis(drama.seoSummaryId);
-  const cleanedRawSynopsis = cleanSynopsis(drama.description ?? drama.synopsis);
+  const cleanedRawSynopsis = cleanSeoDescription(drama.description ?? drama.synopsis);
   const combinedTags = Array.from(
     new Set(
       [
@@ -1594,12 +1596,16 @@ export function generateUniqueMetaDescription(
       ? formatMovieDisplayTitle(cleanTitle, drama.year ? String(drama.year) : undefined)
       : cleanTitle,
     description: cleanedRawSynopsis || undefined,
-    seoSummaryId: cleanedSummaryId || undefined,
     status: cleanSeoDescription(drama.status || '') || undefined,
     providerName: drama.provider,
     episodeCount: epCount > 0 ? epCount : undefined,
     tags: combinedTags,
     hasVerifiedSubIndo: hasVerifiedSub,
+    protagonist: drama.protagonist,
+    actors: drama.actors,
+    director: drama.director,
+    year: drama.year ?? undefined,
+    area: drama.area,
   });
 
   let finalDesc = meta.description;
@@ -1742,6 +1748,19 @@ export function buildDramaMetaTags(
       : 0);
   const episodeCount = rawEpCount > 0 ? rawEpCount : null;
 
+  const detectedLang: LanguageCode =
+    drama.lang ||
+    detectLanguageFromContent(
+      {
+        title: cleanTitle,
+        description: String(drama.description ?? drama.synopsis ?? ''),
+        tags: genre,
+        area: drama.area,
+        provider: normalizedProvider,
+      },
+      'id'
+    );
+
   const title = generateUniqueTitle(
     {
       ...drama,
@@ -1753,8 +1772,10 @@ export function buildDramaMetaTags(
       chapterCount: episodeCount ?? undefined,
       tags: genre,
       hasSubIndo: Boolean(subtitle),
+      disambiguator: undefined,
+      seoDisambiguator: undefined,
     },
-    'id',
+    detectedLang,
     DEFAULT_SITE_ORIGIN
   );
 
@@ -1767,12 +1788,15 @@ export function buildDramaMetaTags(
       provider: normalizedProvider,
       mediaType: isMovieProvider ? 'movie' : 'drama',
       description: drama.description ?? drama.synopsis ?? '',
-      seoSummaryId: drama.seoSummaryId ?? undefined,
+      seoSummaryId: undefined,
+      disambiguator: undefined,
+      seoDisambiguator: undefined,
       chapterCount: episodeCount ?? undefined,
       tags: genre,
+      hasVerifiedSubIndo: Boolean(subtitle),
       hasSubIndo: Boolean(subtitle),
-    },
-    'id',
+    } as Parameters<typeof generateUniqueMetaDescription>[0] & { hasVerifiedSubIndo?: boolean },
+    detectedLang,
     DEFAULT_SITE_ORIGIN
   );
 
@@ -2314,30 +2338,33 @@ export function buildDramaSeoMetadata(
     drama.title,
     isMovie ? 'Film Pilihan' : 'Drama Pilihan'
   );
-  const disambig = cleanSeoDescription(drama.seoDisambiguator || '');
   const baseDisplayTitle = isMovie
     ? formatMovieDisplayTitle(cleanTitle, drama.year)
     : cleanTitle;
-  const displayTitle =
-    disambig && !baseDisplayTitle.toLowerCase().includes(disambig.toLowerCase())
-      ? `${baseDisplayTitle} (${disambig})`
-      : baseDisplayTitle;
   const path = built.canonicalUrl.replace(/^https?:\/\/[^/]+/, '');
   const hasVerifiedSub = Boolean(built.subtitle);
   const cleanOrigin = (originUrl || DEFAULT_SITE_ORIGIN).replace(/\/+$/, '');
+  const rawDescription =
+    cleanSeoDescription(
+      drama.description ?? (drama as DramaMetaInput).synopsis
+    ) || undefined;
   const meta = generateMetadata({
     page: isMovie ? 'movie' : 'drama',
     lang: effectiveLang,
     origin: cleanOrigin,
     pathname: path,
-    title: displayTitle,
-    description: cleanSynopsis(drama.description) || undefined,
-    seoSummaryId: cleanSynopsis(drama.seoSummaryId) || undefined,
+    title: baseDisplayTitle,
+    description: rawDescription,
     status: cleanSeoDescription(drama.status || '') || undefined,
     providerName: drama.provider,
     episodeCount: built.episodeCount ?? undefined,
     tags: built.genre,
     hasVerifiedSubIndo: hasVerifiedSub,
+    protagonist: drama.protagonist,
+    actors: drama.actors,
+    director: drama.director,
+    year: drama.year,
+    area: drama.area,
     image: built.imageUrl || undefined,
     imageAlt: built.imageAlt || undefined,
     directImageUrl: true,
@@ -2359,8 +2386,8 @@ export function buildDramaSeoMetadata(
   });
 
   return {
-    title: effectiveLang === 'id' ? built.title : meta.title,
-    description: effectiveLang === 'id' ? built.description : meta.description,
+    title: meta.title,
+    description: meta.description,
     keywords: meta.keywords,
     canonicalUrl: built.canonicalUrl,
     image: built.imageUrl || '',
@@ -2411,7 +2438,6 @@ export function buildDramaJsonLd(
 
   const validatedCoverImage = built.imageUrl;
   const cleanedRawSynopsis =
-    cleanSynopsis(metaInput.seoSummaryId) ||
     cleanSynopsis(metaInput.description ?? metaInput.synopsis) ||
     built.description;
 
@@ -3136,28 +3162,31 @@ export function syncDramaDocumentSeo(
     drama.title,
     isMovie ? 'Film Pilihan' : 'Drama Pilihan'
   );
-  const disambig = cleanSeoDescription(drama.seoDisambiguator || '');
   const baseDisplayTitle = isMovie
     ? formatMovieDisplayTitle(cleanTitle, drama.year)
     : cleanTitle;
-  const displayTitle =
-    disambig && !baseDisplayTitle.toLowerCase().includes(disambig.toLowerCase())
-      ? `${baseDisplayTitle} (${disambig})`
-      : baseDisplayTitle;
+  const rawDescription =
+    cleanSeoDescription(
+      drama.description ?? (drama as DramaMetaInput).synopsis
+    ) || undefined;
 
   const meta = generateMetadata({
     page: isMovie ? 'movie' : 'drama',
     lang: effectiveLang,
     origin,
     pathname: path,
-    title: displayTitle,
-    description: cleanSynopsis(drama.description) || undefined,
-    seoSummaryId: cleanSynopsis(drama.seoSummaryId) || undefined,
+    title: baseDisplayTitle,
+    description: rawDescription,
     status: cleanSeoDescription(drama.status || '') || undefined,
     providerName: drama.provider,
     episodeCount: built.episodeCount ?? undefined,
     tags: built.genre,
     hasVerifiedSubIndo: hasVerifiedSub,
+    protagonist: drama.protagonist,
+    actors: drama.actors,
+    director: drama.director,
+    year: drama.year,
+    area: drama.area,
     image: built.imageUrl || undefined,
     imageAlt: built.imageAlt || undefined,
     directImageUrl: true,

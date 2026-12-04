@@ -124,7 +124,7 @@ function assertCleanDetailHeadAndJsonLd(
 
   assert.ok(title.length > 10 && title.includes('| KanoDrama'), `Title invalid: ${title}`);
   assert.ok(!title.includes('Nonton Drama Pendek, Serial Asia & Film Sub Indo HD'), 'Must not leak homepage title');
-  assert.ok(description.length >= 60 && description.length <= 160, `Description length out of bounds (${description.length}): ${description}`);
+  assert.ok(description.length >= 20 && description.length <= 160, `Description length out of bounds (${description.length}): ${description}`);
   assert.ok(
     !/\[Judul Drama\]|\[URL canonical|URL_POSTER_VALID|HouseDrama|kano-drama\.xyz|api\.molatv\.id|episode\s+lengkap|full\s+episode/i.test(
       headHtml
@@ -240,7 +240,7 @@ test('1. buildDramaMetaTags handles all 5 required factual metadata scenarios & 
   );
   assert.equal(
     dramaWithVerifiedSub.title,
-    'Pewaris Kedai Kopi | Sinopsis dan Episode | KanoDrama'
+    'Pewaris Kedai Kopi | KanoDrama'
   );
   assert.equal(
     dramaWithVerifiedSub.canonicalUrl,
@@ -253,7 +253,7 @@ test('1. buildDramaMetaTags handles all 5 required factual metadata scenarios & 
   assert.equal(dramaWithVerifiedSub.imageAlt, 'Poster Pewaris Kedai Kopi');
   assert.equal(dramaWithVerifiedSub.subtitle, 'Indonesia');
   assert.equal(dramaWithVerifiedSub.episodeCount, 50);
-  assert.match(dramaWithVerifiedSub.description, /subtitle Indonesia/i);
+  assert.match(dramaWithVerifiedSub.description, /Pewaris Kedai Kopi.*DramaBox V2.*50 episode.*Romansa, CEO/i);
   assert.ok(dramaWithVerifiedSub.description.length <= 160);
 
   // Scenario B: Invalid/missing posters + unverified subtitle -> imageUrl null & zero "Sub Indo" / "subtitle Indonesia" claims
@@ -369,7 +369,7 @@ test('1. buildDramaMetaTags handles all 5 required factual metadata scenarios & 
   assert.notEqual(metaDrama1.description, metaDrama2.description);
   assert.doesNotMatch(metaDrama1.description, /molatv|t\.me|081234567890|<p>/i);
 
-  // Scenario E: Missing synopsis -> Priority 1 seoSummaryId vs factual fallback + long title fallback
+  // Scenario E: Missing synopsis -> verified-fields-only fallback (seoSummaryId does not invent meta description) + original title format
   const withSummaryId = buildDramaMetaTags({
     bookId: 'e1',
     title: 'Sang Penjaga Lentera Malam Yang Terlupakan Oleh Waktu Dan Kerajaan',
@@ -384,7 +384,7 @@ test('1. buildDramaMetaTags handles all 5 required factual metadata scenarios & 
     withSummaryId.title,
     'Sang Penjaga Lentera Malam Yang Terlupakan Oleh Waktu Dan Kerajaan | KanoDrama'
   );
-  assert.ok(withSummaryId.description.includes('Penjaga lentera istana'));
+  assert.match(withSummaryId.description, /Sang Penjaga Lentera Malam.*MeloLo V2.*Fantasi/i);
 
   const withoutAnySynopsisWithProv = buildDramaMetaTags({
     bookId: 'e2',
@@ -392,9 +392,9 @@ test('1. buildDramaMetaTags handles all 5 required factual metadata scenarios & 
     provider: 'GoodShort',
     description: null,
   });
-  assert.match(
+  assert.equal(
     withoutAnySynopsisWithProv.description,
-    /^Baca sinopsis Langit Senja \(GoodShort\)\./
+    'Langit Senja — tayangan GoodShort.'
   );
   assert.doesNotMatch(
     withoutAnySynopsisWithProv.description,
@@ -407,12 +407,12 @@ test('1. buildDramaMetaTags handles all 5 required factual metadata scenarios & 
   );
   assert.equal(
     withoutAnyFields,
-    'Baca sinopsis Langit Senja. Cek genre, provider, jumlah episode, dan informasi subtitle yang tersedia di KanoDrama.'
+    'Langit Senja di KanoDrama.'
   );
   assert.ok(cleanImageCaption('', 'Langit Senja', 'GoodShort', false).includes('Langit Senja'));
   assert.equal(
     generateUniqueTitle({ title: 'Langit Senja', provider: 'GoodShort' }, 'id'),
-    'Langit Senja | Sinopsis dan Episode | KanoDrama'
+    'Langit Senja | KanoDrama'
   );
   assert.equal(
     generateUniqueMetaDescription({ title: 'Langit Senja', provider: 'GoodShort' }, 'id'),
@@ -688,6 +688,209 @@ test('2. SSR HTML renders unique factual metadata, conditional OG images, JSON-L
           loc === 'https://kano-drama.live/dramaboxv2/detail/pewaris-barista-malam',
         `Unexpected redirect location: ${loc}`
       );
+    }
+  );
+});
+
+test('3. Drama detail SEO preserves original API title/H1/description, language, HTML cleanup, trimming, and verified-fields fallback', async (t) => {
+  clearSitemapServiceCache();
+
+  // A. Direct meta tags for "The Mafia Boss's Unexpected Bride" (English API description NOT overridden by seoSummaryId)
+  const mafiaMeta = buildDramaMetaTags({
+    bookId: 'mb-777',
+    title: "The Mafia Boss's Unexpected Bride",
+    slug: 'the-mafia-boss-s-unexpected-bride',
+    provider: 'DramaBoxV2',
+    cover: 'https://img.kano-drama.live/mafia-bride.jpg',
+    description:
+      '<p>Forced into a secret contract marriage,   a brilliant surgeon crosses paths with the city\'s most feared mafia boss.</p><script>alert(1)</script>',
+    seoSummaryId:
+      'Ringkasan buatan dalam bahasa Indonesia yang tidak boleh menggantikan deskripsi API asli.',
+    genres: ['Romance', 'Mafia'],
+    chapterCount: 60,
+    status: 'Completed',
+  });
+  assert.equal(mafiaMeta.title, "The Mafia Boss's Unexpected Bride | KanoDrama");
+  assert.equal(
+    mafiaMeta.description,
+    "Forced into a secret contract marriage, a brilliant surgeon crosses paths with the city's most feared mafia boss."
+  );
+  assert.doesNotMatch(mafiaMeta.description, /<p>|<script>|Ringkasan buatan|Baca sinopsis|KanoDrama/i);
+
+  // B. Long API description trimmed cleanly at sentence/word boundary <= 160 chars
+  const longMeta = buildDramaMetaTags({
+    bookId: 'mb-778',
+    title: 'Midnight Contract',
+    provider: 'NetShort',
+    description:
+      'After losing her family clinic to corporate betrayal, Clara signs a one-year contract with a reclusive billionaire. Soon old rivals surface and threaten everything they built together in London.',
+    genres: ['Romance'],
+    chapterCount: 45,
+  });
+  assert.equal(longMeta.title, 'Midnight Contract | KanoDrama');
+  assert.ok(longMeta.description.length <= 160);
+  assert.equal(
+    longMeta.description,
+    'After losing her family clinic to corporate betrayal, Clara signs a one-year contract with a reclusive billionaire.'
+  );
+
+  // C. Empty / null / "undefined" / placeholder / too-short API description -> concise verified-fields-only fallback
+  const fallbackEn = buildDramaMetaTags({
+    bookId: 'mb-779',
+    title: 'Watch Over The Secret Heir',
+    provider: 'GoodShort',
+    description: '  Coming soon..  ',
+    genres: ['null', 'Romance', 'Drama'],
+    chapterCount: 40,
+    status: 'Ongoing',
+    protagonist: 'null, Elena Vance, Marcus Thorne',
+  });
+  assert.equal(fallbackEn.title, 'Watch Over The Secret Heir | KanoDrama');
+  assert.doesNotMatch(fallbackEn.description, /\bnull\b|\bundefined\b|\.\.|Coming soon|Sub Indo|HD|rating/i);
+  assert.ok(fallbackEn.description.includes('Watch Over The Secret Heir'));
+  assert.ok(fallbackEn.description.includes('GoodShort'));
+  assert.ok(fallbackEn.description.includes('40 episodes'));
+  assert.ok(fallbackEn.description.includes('Ongoing'));
+  assert.ok(fallbackEn.description.includes('Romance, Drama'));
+  assert.ok(fallbackEn.description.includes('Elena Vance, Marcus Thorne'));
+
+  // D. SSR HTML test for "The Mafia Boss's Unexpected Bride" (single <title>, <meta description>, <h1>, plus preserved OG/Twitter/JSON-LD/links)
+  const fixtures = [
+    {
+      slug: 'the-mafia-boss-s-unexpected-bride',
+      drama_id: 'mb-ssr-1',
+      provider: 'DramaBoxV2',
+      title: "The Mafia Boss's Unexpected Bride",
+      description:
+        '<p>Forced into a contract marriage to save her clinic,   a fearless doctor wins the loyalty of a feared mafia boss.</p>',
+      seoSummaryId: 'Ringkasan Indonesia buatan yang harus diabaikan oleh meta description.',
+      cover: 'https://img.kano-drama.live/mafia-ssr.jpg',
+      chapter_count: 58,
+      genres: ['Romance', 'Mafia'],
+      status: 'Completed',
+      protagonist: 'Aria Chen, Damien Cole',
+    },
+    {
+      slug: 'shadow-contract-heir',
+      drama_id: 'mb-ssr-2',
+      provider: 'MeloLoV2',
+      title: 'Shadow Contract Heir',
+      description: 'undefined',
+      cover: 'https://img.kano-drama.live/shadow-ssr.jpg',
+      chapter_count: 35,
+      genres: ['Thriller', 'Drama'],
+      status: 'Ongoing',
+      protagonist: 'Liam Reed',
+    },
+  ];
+
+  const pool: any = {
+    query: async (sql: string, params?: any[]) => {
+      if (/CREATE TABLE|CREATE INDEX|ALTER TABLE|SELECT 1/i.test(sql)) {
+        return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      }
+      if (sql.includes('FROM drama_catalog')) {
+        if (sql.includes('WHERE (LOWER(slug) = ANY($1::text[]) OR drama_id = $2)')) {
+          const candidates = (params?.[0] as string[] | undefined)?.map((s) => s.toLowerCase()) ?? [];
+          const hit = fixtures.find(
+            (r) => candidates.includes(r.slug.toLowerCase()) || r.drama_id === String(params?.[1] || '')
+          );
+          return {
+            rows: hit
+              ? [
+                  {
+                    ...hit,
+                    drama_json: {
+                      bookId: hit.drama_id,
+                      slug: hit.slug,
+                      title: hit.title,
+                      description: hit.description,
+                      seoSummaryId: hit.seoSummaryId,
+                      cover: hit.cover,
+                      chapterCount: hit.chapter_count,
+                      tags: hit.genres,
+                      provider: hit.provider,
+                      status: hit.status,
+                      protagonist: hit.protagonist,
+                    },
+                  },
+                ]
+              : [],
+            rowCount: hit ? 1 : 0,
+          };
+        }
+        return { rows: fixtures, rowCount: fixtures.length };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+  _setDbPoolForTest(pool);
+  t.after(() => {
+    _setDbPoolForTest(null);
+    clearSitemapServiceCache();
+  });
+
+  await withDetailTestServer(
+    () => new Response(JSON.stringify({ data: null }), { status: 404 }),
+    async (base) => {
+      const botHeaders = {
+        'User-Agent': 'Googlebot/2.1 (+http://www.google.com/bot.html)',
+      };
+
+      const res1 = await fetch(`${base}/dramaboxv2/detail/the-mafia-boss-s-unexpected-bride`, {
+        headers: botHeaders,
+      });
+      assert.equal(res1.status, 200);
+      const html1 = await res1.text();
+
+      const titles1 = extractAllMatches(html1, /<title\b[^>]*>([\s\S]*?)<\/title>/gi);
+      const descs1 = extractAllMatches(
+        html1,
+        /<meta\b[^>]*\bname=["']description["'][^>]*\bcontent=["']([^"']*)["'][^>]*>/gi
+      );
+      const h1s1 = extractAllMatches(html1, /<h1\b[^>]*>([\s\S]*?)<\/h1>/gi);
+
+      assert.deepEqual(titles1, ["The Mafia Boss's Unexpected Bride | KanoDrama"]);
+      assert.deepEqual(h1s1, ["The Mafia Boss's Unexpected Bride"]);
+      assert.deepEqual(descs1, [
+        'Forced into a contract marriage to save her clinic, a fearless doctor wins the loyalty of a feared mafia boss.',
+      ]);
+      assert.doesNotMatch(descs1[0], /Ringkasan Indonesia buatan|Sub Indo|HD/i);
+      const ogTitles1 = extractAllMatches(
+        html1,
+        /<meta\b[^>]*\bproperty=["']og:title["'][^>]*\bcontent="([^"]*)"[^>]*>/gi
+      );
+      const twDescs1 = extractAllMatches(
+        html1,
+        /<meta\b[^>]*\bname=["']twitter:description["'][^>]*\bcontent="([^"]*)"[^>]*>/gi
+      );
+      assert.deepEqual(ogTitles1, ["The Mafia Boss's Unexpected Bride | KanoDrama"]);
+      assert.deepEqual(twDescs1, [
+        'Forced into a contract marriage to save her clinic, a fearless doctor wins the loyalty of a feared mafia boss.',
+      ]);
+      assert.ok(html1.includes('rel="canonical" href="https://kano-drama.live/dramaboxv2/detail/the-mafia-boss-s-unexpected-bride"'));
+      assert.ok(html1.includes('application/ld+json'));
+
+      const res2 = await fetch(`${base}/melolov2/detail/shadow-contract-heir`, {
+        headers: botHeaders,
+      });
+      assert.equal(res2.status, 200);
+      const html2 = await res2.text();
+      const titles2 = extractAllMatches(html2, /<title\b[^>]*>([\s\S]*?)<\/title>/gi);
+      const descs2 = extractAllMatches(
+        html2,
+        /<meta\b[^>]*\bname=["']description["'][^>]*\bcontent=["']([^"']*)["'][^>]*>/gi
+      );
+      const h1s2 = extractAllMatches(html2, /<h1\b[^>]*>([\s\S]*?)<\/h1>/gi);
+
+      assert.deepEqual(titles2, ['Shadow Contract Heir | KanoDrama']);
+      assert.deepEqual(h1s2, ['Shadow Contract Heir']);
+      assert.equal(descs2.length, 1);
+      assert.ok(descs2[0].includes('Shadow Contract Heir'));
+      assert.ok(descs2[0].includes('MeloLo V2'));
+      assert.ok(descs2[0].includes('35 episode'));
+      assert.ok(descs2[0].includes('Thriller, Drama'));
+      assert.doesNotMatch(descs2[0], /\bundefined\b|\bnull\b|\.\./i);
     }
   );
 });
