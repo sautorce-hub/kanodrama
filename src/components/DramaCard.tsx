@@ -134,7 +134,10 @@ export const DramaCard: React.FC<DramaCardProps> = ({
               alt={buildDescriptivePosterAlt(drama.title, {
                 providerName: drama.provider,
                 isMovie: isMovieItem,
+                genres: drama.tags,
               })}
+              width={360}
+              height={540}
               loading="lazy"
               decoding="async"
               referrerPolicy="no-referrer"

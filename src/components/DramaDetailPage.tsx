@@ -545,9 +545,13 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
                 alt={buildDescriptivePosterAlt(drama.title, {
                   providerName: drama.provider,
                   isMovie,
+                  genres: drama.tags,
                 })}
+                width={360}
+                height={540}
                 loading="eager"
                 decoding="async"
+                fetchPriority="high"
                 referrerPolicy="no-referrer"
                 onError={() => setImgFailed(true)}
                 className="w-full h-full object-cover object-top"

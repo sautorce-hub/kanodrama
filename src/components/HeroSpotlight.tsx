@@ -196,6 +196,8 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
                       src={item.cover}
                       alt=""
                       aria-hidden="true"
+                      width={360}
+                      height={540}
                       loading={idx === 0 ? 'eager' : 'lazy'}
                       decoding="async"
                       referrerPolicy="no-referrer"
@@ -217,7 +219,10 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
                           item.mediaType === 'movie' ||
                           item.provider === 'LK21' ||
                           item.provider === 'LookSeries',
+                        genres: item.tags,
                       })}
+                      width={360}
+                      height={540}
                       loading={idx === 0 ? 'eager' : 'lazy'}
                       decoding="async"
                       fetchPriority={idx === 0 ? 'high' : 'auto'}
@@ -241,7 +246,10 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
                             item.mediaType === 'movie' ||
                             item.provider === 'LK21' ||
                             item.provider === 'LookSeries',
+                          genres: item.tags,
                         })}
+                        width={360}
+                        height={540}
                         loading={idx === 0 ? 'eager' : 'lazy'}
                         decoding="async"
                         fetchPriority={idx === 0 ? 'high' : 'auto'}
@@ -324,13 +332,22 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
                     )}
                   </div>
 
-                  {/* Featured Drama Title */}
-                  <h1
-                    className="font-bold text-white leading-[1.12] tracking-tight mb-2.5 text-2xl sm:text-4xl lg:text-[44px] line-clamp-2 drop-shadow-sm"
-                    style={{ textWrap: 'balance' }}
-                  >
-                    {item.title}
-                  </h1>
+                  {/* Featured Drama Title (single semantic h1 on first slide) */}
+                  {idx === 0 ? (
+                    <h1
+                      className="font-bold text-white leading-[1.12] tracking-tight mb-2.5 text-2xl sm:text-4xl lg:text-[44px] line-clamp-2 drop-shadow-sm"
+                      style={{ textWrap: 'balance' }}
+                    >
+                      {item.title}
+                    </h1>
+                  ) : (
+                    <h2
+                      className="font-bold text-white leading-[1.12] tracking-tight mb-2.5 text-2xl sm:text-4xl lg:text-[44px] line-clamp-2 drop-shadow-sm"
+                      style={{ textWrap: 'balance' }}
+                    >
+                      {item.title}
+                    </h2>
+                  )}
 
                   {/* 2-Line Synopsis with Clean Sanitization */}
                   <p className="text-xs sm:text-sm lg:text-[15px] text-[#E4E4E7]/90 leading-relaxed line-clamp-2 overflow-hidden text-ellipsis max-w-lg lg:max-w-xl mb-5 sm:mb-6">

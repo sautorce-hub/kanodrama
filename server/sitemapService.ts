@@ -23,6 +23,7 @@ import {
   cleanImageCaption,
   cleanSeoDescription,
   cleanSynopsis,
+  classifyPosterUrl,
   hasStrictLegacyProviderIdSuffix,
   resolveCanonicalDramaSlug,
 } from '../src/utils/seo.ts';
@@ -522,16 +523,6 @@ export function sanitizeSitemapLoc(
 export function resolveGooglebotImageLoc(rawCover: string | undefined | null): string | null {
   let candidate = String(rawCover || '').trim();
   if (!candidate) return null;
-  if (
-    /^(?:<nil>|nil|null|undefined|n\/a|na|none|-)$/i.test(candidate) ||
-    /^(?:data|blob|javascript):/i.test(candidate)
-  ) {
-    return null;
-  }
-
-  if (candidate === '/og-image.jpg' || candidate.endsWith('/og-image.jpg')) {
-    return null;
-  }
 
   if (
     candidate.startsWith('/api/proxy') ||
@@ -553,6 +544,11 @@ export function resolveGooglebotImageLoc(rawCover: string | undefined | null): s
 
   if (candidate.startsWith('//')) {
     candidate = `https:${candidate}`;
+  }
+
+  const category = classifyPosterUrl(candidate);
+  if (category !== 'valid') {
+    return null;
   }
 
   try {

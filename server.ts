@@ -104,6 +104,7 @@ import {
 import {
   clearSitemapServiceCache,
   registerSitemapRoutes,
+  resolveGooglebotImageLoc,
 } from './server/sitemapService.ts';
 import { runCatalogSeoAudit, SeoAuditDatabaseError } from './server/seoAudit.ts';
 import {
@@ -161,6 +162,7 @@ import {
   isPredominantlyEnglishDramaMetadata,
   resolveCanonicalDramaSlug,
   resolveDramaSeoDescriptionFields,
+  resolveFactualSynopsisFallback,
   stripLegacyIdSuffixFromSlug,
 } from './src/utils/seo.ts';
 import {
@@ -2737,7 +2739,7 @@ function injectDramaSeoIntoHtml(
       related: 'Rekomendasi Drama & Film Terkait',
       episodesUnit: 'Episode',
       epDuration: '~1-2 mnt/ep',
-      subs: 'Subtitle Indonesia (Sub Indo) & Multi-Bahasa',
+      subs: 'Dukungan Subtitle di Pemutar',
       cast: 'Pemeran',
       genres: 'Genre',
       synopsisHeading: 'Sinopsis & Episode Lengkap',
@@ -2752,7 +2754,7 @@ function injectDramaSeoIntoHtml(
       related: 'Related Dramas & Movies',
       episodesUnit: 'Episodes',
       epDuration: '~1-2 min/ep',
-      subs: 'Indonesian & Multi-Language Subtitles',
+      subs: 'Subtitles Available in Player',
       cast: 'Cast',
       genres: 'Genres',
       synopsisHeading: 'Synopsis',
@@ -5361,24 +5363,43 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         getCachedDramasForSitemap(18),
         listMoviesForSitemapFromDb(6).catch(() => []),
       ]);
-      const dramaEntries = cached.dramas.slice(0, 18).map((item) => ({
-        id: item.bookId,
-        title: item.title,
-        provider: item.provider,
-        url: `${siteOrigin}/${getProviderRouteSlug(item.provider)}/detail/${encodeURIComponent(item.slug)}`,
-        cover: item.cover
-          ? buildOgImageEndpointUrl(item.cover, siteOrigin, item.title)
-          : undefined,
-        chapterCount: item.chapterCount,
-        description: cleanSynopsis(item.description),
-      }));
-      let movieEntries = cachedMovies.slice(0, 6).map((m) => ({
-        id: m.slug,
-        title: m.title,
-        provider: /^ls-/i.test(m.slug) ? 'LookSeries' : 'LK21',
-        url: `${siteOrigin}/movie/detail/${encodeURIComponent(m.slug)}`,
-        chapterCount: 1,
-      }));
+      const dramaEntries = cached.dramas.slice(0, 18).map((item) => {
+        const safeImageLoc = resolveGooglebotImageLoc(item.cover);
+        const cleanedDesc = cleanSynopsis(item.description);
+        const effectiveDesc =
+          cleanedDesc ||
+          resolveFactualSynopsisFallback({
+            title: item.title,
+            rawDescription: item.description,
+            providerName: item.provider,
+            episodeCount: item.chapterCount,
+            lang: 'id',
+          }).synopsis;
+        return {
+          id: item.bookId,
+          title: item.title,
+          provider: item.provider,
+          url: `${siteOrigin}/${getProviderRouteSlug(item.provider)}/detail/${encodeURIComponent(item.slug)}`,
+          cover: safeImageLoc
+            ? buildOgImageEndpointUrl(safeImageLoc, siteOrigin, item.title)
+            : undefined,
+          chapterCount: item.chapterCount,
+          description: effectiveDesc || undefined,
+        };
+      });
+      let movieEntries = cachedMovies.slice(0, 6).map((m) => {
+        const safeImageLoc = resolveGooglebotImageLoc(m.cover);
+        return {
+          id: m.slug,
+          title: m.title,
+          provider: /^ls-/i.test(m.slug) ? 'LookSeries' : 'LK21',
+          url: `${siteOrigin}/movie/detail/${encodeURIComponent(m.slug)}`,
+          ...(safeImageLoc
+            ? { cover: buildOgImageEndpointUrl(safeImageLoc, siteOrigin, m.title) }
+            : {}),
+          chapterCount: 1,
+        };
+      });
       if (movieEntries.length === 0) {
         const homeMovies = await getLk21Home(getMolaToken, origin).catch(() => null);
         const flat = (homeMovies?.rows || []).flatMap((r) => r.items || []);

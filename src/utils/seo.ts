@@ -17,7 +17,13 @@ import {
 import {
   buildOgImageEndpointUrl,
   DEFAULT_SITE_ORIGIN,
+  detectContactInstruction,
+  detectDirtyText,
+  detectExplicitIrrelevantText,
+  detectExternalPromotion,
   detectLanguageFromContent,
+  detectLegacyBrand,
+  detectTechnicalWrapperText,
   formatProviderDisplayName,
   generateMetadata,
   getHtmlLangTag,
@@ -25,10 +31,23 @@ import {
   mapNavTabToMetadataPage,
   sanitizeMetaText,
   stripLeadingWatchPrefix,
+  type DirtyTextDetectionResult,
+  type DirtyTextReason,
   type GeneratedSeoMetadata,
 } from '../i18n/helpers.ts';
 
-export { generateMetadata, type GeneratedSeoMetadata };
+export {
+  detectContactInstruction,
+  detectDirtyText,
+  detectExplicitIrrelevantText,
+  detectExternalPromotion,
+  detectLegacyBrand,
+  detectTechnicalWrapperText,
+  generateMetadata,
+  type DirtyTextDetectionResult,
+  type DirtyTextReason,
+  type GeneratedSeoMetadata,
+};
 
 export function getSeoOrigin(): string {
   return DEFAULT_SITE_ORIGIN;
@@ -248,7 +267,7 @@ export function resolveCanonicalDramaSlug(input: {
       return baseSlug;
     }
     const escapedBase = baseSlug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    if (new RegExp(`^${escapedBase}-([2-9]\\d?)$`).test(rawSlug)) {
+    if (new RegExp(`^${escapedBase}-([2-9]|[1-9]\\d{1,2})$`).test(rawSlug)) {
       return rawSlug;
     }
     return baseSlug;
@@ -480,8 +499,521 @@ export function cleanImageCaption(
   return buildDescriptivePosterAlt(title || '', { providerName, isMovie });
 }
 
+export type SynopsisQualityCategory =
+  | 'validSynopsis'
+  | 'shortSynopsis'
+  | 'emptySynopsis'
+  | 'dirtySynopsis'
+  | 'unusableSynopsis';
+
+export interface SynopsisClassificationResult {
+  category: SynopsisQualityCategory;
+  cleaned: string;
+  needsManualReview: boolean;
+  reasons: string[];
+}
+
+const PLACEHOLDER_ONLY_SYNOPSIS_RE =
+  /^(?:<nil>|nil|null|undefined|n\/a|na|none|-+|\.{2,}|coming\s+soon|tba|tbd|no\s+(?:description|synopsis|summary|intro)|belum\s+ada\s+sinopsis|segera\s+hadir)$/i;
+
+export function classifySynopsis(raw: unknown): SynopsisClassificationResult {
+  if (typeof raw !== 'string') {
+    return {
+      category: 'emptySynopsis',
+      cleaned: '',
+      needsManualReview: true,
+      reasons: ['non_string_or_missing'],
+    };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || PLACEHOLDER_ONLY_SYNOPSIS_RE.test(trimmed)) {
+    return {
+      category: 'emptySynopsis',
+      cleaned: '',
+      needsManualReview: true,
+      reasons: ['empty_or_placeholder'],
+    };
+  }
+  const dirtyReport = detectDirtyText(trimmed);
+  const cleaned = cleanSynopsis(trimmed);
+
+  if (!cleaned) {
+    if (dirtyReport.dirty) {
+      return {
+        category: 'dirtySynopsis',
+        cleaned: '',
+        needsManualReview: true,
+        reasons: dirtyReport.reasons,
+      };
+    }
+    return {
+      category: 'unusableSynopsis',
+      cleaned: '',
+      needsManualReview: true,
+      reasons: ['boilerplate_or_unusable_fragment'],
+    };
+  }
+
+  if (cleaned.length < 60) {
+    return {
+      category: 'shortSynopsis',
+      cleaned,
+      needsManualReview: cleaned.length < 25,
+      reasons: dirtyReport.dirty ? ['short_after_sanitize', ...dirtyReport.reasons] : ['below_60_chars'],
+    };
+  }
+
+  return {
+    category: 'validSynopsis',
+    cleaned,
+    needsManualReview: false,
+    reasons: dirtyReport.dirty ? ['sanitized_clean', ...dirtyReport.reasons] : [],
+  };
+}
+
+export function resolveFactualSynopsisFallback(input: {
+  title?: string;
+  rawDescription?: unknown;
+  providerName?: string;
+  tags?: string[];
+  episodeCount?: number;
+  year?: string | number;
+  area?: string;
+  status?: string;
+  isMovie?: boolean;
+  lang?: LanguageCode;
+}): {
+  synopsis: string;
+  source: 'cleaned_raw' | 'factual_fallback';
+  needsManualReview: boolean;
+  classification: SynopsisClassificationResult;
+} {
+  const classification = classifySynopsis(input.rawDescription);
+  if (classification.category === 'validSynopsis') {
+    return {
+      synopsis: classification.cleaned,
+      source: 'cleaned_raw',
+      needsManualReview: false,
+      classification,
+    };
+  }
+
+  const cleanTitle = cleanSeoDescription(input.title || '');
+  const cleanTags = (input.tags || []).map((t) => cleanSeoDescription(t)).filter(Boolean).slice(0, 3);
+  const providerLabel = formatProviderDisplayName(input.providerName);
+  const hasRealProvider = Boolean(providerLabel && providerLabel !== 'All Providers');
+  const epCount =
+    typeof input.episodeCount === 'number' && Number.isFinite(input.episodeCount) && input.episodeCount > 0
+      ? Math.floor(input.episodeCount)
+      : 0;
+  const yearText = input.year ? cleanSeoDescription(String(input.year)) : '';
+  const areaText = cleanSeoDescription(input.area || '');
+  const statusClean = cleanSeoDescription(input.status || '').toLowerCase();
+  const statusLabel =
+    statusClean === 'completed' || statusClean === 'tamat'
+      ? 'Tamat'
+      : statusClean === 'ongoing'
+        ? 'Ongoing'
+        : '';
+
+  const lang: LanguageCode = input.lang ?? 'id';
+  const factualSignals = [hasRealProvider, cleanTags.length > 0, epCount > 0, Boolean(yearText), Boolean(areaText)].filter(Boolean).length;
+
+  if (!cleanTitle || (factualSignals === 0 && !classification.cleaned)) {
+    return {
+      synopsis: classification.cleaned || (cleanTitle ? `${cleanTitle} tersedia di katalog KanoDrama.` : ''),
+      source: 'factual_fallback',
+      needsManualReview: true,
+      classification,
+    };
+  }
+
+  if (lang === 'id') {
+    const facts: string[] = [];
+    if (hasRealProvider) facts.push(`katalog ${providerLabel}`);
+    if (epCount > 0) facts.push(`${epCount} episode`);
+    if (cleanTags.length > 0) facts.push(`genre ${cleanTags.join(', ')}`);
+    if (areaText) facts.push(`asal produksi ${areaText}`);
+    if (yearText) facts.push(`rilis ${yearText}`);
+    if (statusLabel) facts.push(`status ${statusLabel}`);
+    const lead = classification.cleaned ? `${classification.cleaned.replace(/[.!?]+$/, '')}. ` : '';
+    return {
+      synopsis: `${lead}${cleanTitle} adalah ${input.isMovie ? 'film' : 'drama pendek'} yang tercatat dengan ${facts.join(', ')} di KanoDrama.`.trim(),
+      source: 'factual_fallback',
+      needsManualReview: factualSignals < 2 && !classification.cleaned,
+      classification,
+    };
+  }
+
+  const enFacts: string[] = [];
+  if (hasRealProvider) enFacts.push(`from ${providerLabel}`);
+  if (epCount > 0) enFacts.push(`${epCount} episodes`);
+  if (cleanTags.length > 0) enFacts.push(`genres ${cleanTags.join(', ')}`);
+  if (areaText) enFacts.push(`origin ${areaText}`);
+  if (yearText) enFacts.push(`released ${yearText}`);
+  const lead = classification.cleaned ? `${classification.cleaned.replace(/[.!?]+$/, '')}. ` : '';
+  return {
+    synopsis: `${lead}${cleanTitle} is listed with ${enFacts.join(', ')} on KanoDrama.`.trim(),
+    source: 'factual_fallback',
+    needsManualReview: factualSignals < 2 && !classification.cleaned,
+    classification,
+  };
+}
+
+export type PosterUrlCategory =
+  | 'valid'
+  | 'missing'
+  | 'malformed'
+  | 'tokenized'
+  | 'api_proxy'
+  | 'embed'
+  | 'expired'
+  | 'blocked'
+  | 'inaccessible'
+  | 'duplicate_poster';
+
+const POSTER_BLOCKED_PATTERN_RE =
+  /(?:housedrama|house-drama|kano-drama\.xyz|\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+)(?:[:/]|$))/i;
+const POSTER_PROXY_PATTERN_RE =
+  /\/api\/(?:stream|proxy|og|mola|lk21\/proxy|lookseries\/proxy)|api\.molatv\.id/i;
+const POSTER_TOKENIZED_PATTERN_RE =
+  /(?:^|[?&])(token|api_key|apikey|st|auth|secret|cookie|session|access_token|auth_key|wssecret)=/i;
+const POSTER_EMBED_PATTERN_RE = /\/embed(?:\/|$|\?)|[?&]embed=1/i;
+
+export function classifyPosterUrl(
+  rawUrl: unknown,
+  options?: { duplicateCount?: number; statusCode?: number; nowEpochSec?: number }
+): PosterUrlCategory {
+  if (typeof rawUrl !== 'string') return 'missing';
+  const trimmed = rawUrl.trim();
+  if (!trimmed || PLACEHOLDER_ONLY_SYNOPSIS_RE.test(trimmed)) return 'missing';
+  if (trimmed === '/og-image.jpg' || trimmed.endsWith('/og-image.jpg')) return 'missing';
+
+  if (POSTER_PROXY_PATTERN_RE.test(trimmed)) return 'api_proxy';
+  if (POSTER_EMBED_PATTERN_RE.test(trimmed)) return 'embed';
+  if (POSTER_BLOCKED_PATTERN_RE.test(trimmed)) return 'blocked';
+
+  if (
+    trimmed.length <= 4 ||
+    /^(?:data|blob|javascript):/i.test(trimmed) ||
+    /[\s<>\\"]/.test(trimmed)
+  ) {
+    return 'malformed';
+  }
+
+  let normalized = trimmed;
+  if (normalized.startsWith('//')) {
+    normalized = `https:${normalized}`;
+  } else if (normalized.startsWith('/')) {
+    normalized = `${DEFAULT_SITE_ORIGIN}${normalized}`;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(normalized);
+  } catch {
+    return 'malformed';
+  }
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return 'malformed';
+  }
+  if (POSTER_BLOCKED_PATTERN_RE.test(parsed.href)) return 'blocked';
+  if (POSTER_EMBED_PATTERN_RE.test(parsed.pathname + parsed.search)) return 'embed';
+
+  const nowSec = options?.nowEpochSec ?? Math.floor(Date.now() / 1000);
+  const expParam =
+    parsed.searchParams.get('x-expires') ||
+    parsed.searchParams.get('expires') ||
+    parsed.searchParams.get('exp');
+  if (expParam && /^\d{10,13}$/.test(expParam)) {
+    const expSec = expParam.length >= 13 ? Math.floor(Number(expParam) / 1000) : Number(expParam);
+    if (Number.isFinite(expSec) && expSec > 0 && expSec < nowSec - 60) {
+      return 'expired';
+    }
+  }
+  if (options?.statusCode === 410) return 'expired';
+  if (options?.statusCode && options.statusCode >= 400) return 'inaccessible';
+  if (/\/(?:404|not[-_]?found|broken[-_]?image)(?:\.|\/|$)/i.test(parsed.pathname)) {
+    return 'inaccessible';
+  }
+
+  if (POSTER_TOKENIZED_PATTERN_RE.test(parsed.search) || POSTER_TOKENIZED_PATTERN_RE.test(parsed.pathname)) {
+    return 'tokenized';
+  }
+
+  if (options?.duplicateCount && options.duplicateCount > 1) {
+    return 'duplicate_poster';
+  }
+
+  return 'valid';
+}
+
+export type DuplicateTitleCategory =
+  | 'identical_duplicate'
+  | 'distinct_same_title'
+  | 'same_drama_diff_provider'
+  | 'same_drama_diff_slug'
+  | 'title_variant'
+  | 'similar_title';
+
+export interface DuplicateAuditRecordInput {
+  dramaId: string;
+  provider: string;
+  title: string;
+  slug: string;
+  canonicalUrl?: string;
+  chapterCount?: number;
+  description?: string;
+  cover?: string;
+  popularityScore?: number;
+}
+
+export interface DuplicateAuditGroup {
+  duplicateGroupId: string;
+  category: DuplicateTitleCategory;
+  normalizedTitle: string;
+  primaryRecord: DuplicateAuditRecordInput;
+  aliasRecords: DuplicateAuditRecordInput[];
+  selectionReason: string;
+  keptUrl: string;
+  redirectedUrls: string[];
+}
+
+export interface DuplicateClassificationReport {
+  totalGroups: number;
+  excessDuplicates: number;
+  byCategory: Record<DuplicateTitleCategory, number>;
+  groups: DuplicateAuditGroup[];
+}
+
+function stripTitleVariantNoise(rawTitle: string): string {
+  return cleanSeoDescription(rawTitle)
+    .toLowerCase()
+    .replace(/\((?:sub\s*indo|dub\s*indo|indo\s*sub|hd|4k|full\s*episode|season\s*\d+|part\s*\d+|s\d+|\d{4})\)/gi, ' ')
+    .replace(/\[(?:sub\s*indo|dub\s*indo|hd|raw|completed|ongoing)\]/gi, ' ')
+    .replace(/\b(?:season|part|bagian|babak|vol\.?)\s*\d+\b/gi, ' ')
+    .replace(/\b(?:sub\s*indo|dub\s*indo|full\s*episode)\b/gi, ' ')
+    .replace(/[^a-z0-9\u00c0-\u024f\u4e00-\u9fff\uac00-\ud7af]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function scoreRecordRichness(rec: DuplicateAuditRecordInput): number {
+  let score = 0;
+  const cleanedDesc = cleanSynopsis(rec.description || '');
+  if (cleanedDesc.length >= 60) score += 40;
+  else if (cleanedDesc.length > 0) score += 15;
+  if (classifyPosterUrl(rec.cover || '') === 'valid') score += 25;
+  if (typeof rec.chapterCount === 'number' && rec.chapterCount > 0) {
+    score += Math.min(20, Math.floor(rec.chapterCount / 5));
+  }
+  if (typeof rec.popularityScore === 'number' && rec.popularityScore > 0) {
+    score += Math.min(15, Math.log10(rec.popularityScore + 1) * 3);
+  }
+  if (rec.slug && !/-\d+$/.test(rec.slug)) score += 5;
+  return score;
+}
+
+export function classifyDuplicateTitles(
+  records: DuplicateAuditRecordInput[],
+  origin = DEFAULT_SITE_ORIGIN
+): DuplicateClassificationReport {
+  const byCategory: Record<DuplicateTitleCategory, number> = {
+    identical_duplicate: 0,
+    distinct_same_title: 0,
+    same_drama_diff_provider: 0,
+    same_drama_diff_slug: 0,
+    title_variant: 0,
+    similar_title: 0,
+  };
+
+  const toUrl = (r: DuplicateAuditRecordInput) =>
+    r.canonicalUrl ||
+    `${origin.replace(/\/+$/, '')}/${getProviderRouteSlug(r.provider)}/detail/${encodeURIComponent(
+      resolveCanonicalDramaSlug({
+        title: r.title,
+        slug: r.slug,
+        bookId: r.dramaId,
+        provider: r.provider,
+      })
+    )}`;
+
+  const exactBuckets = new Map<string, DuplicateAuditRecordInput[]>();
+  const variantBuckets = new Map<string, DuplicateAuditRecordInput[]>();
+
+  for (const rec of records) {
+    const cleanTitle = (cleanSeoDescription(rec.title) || rec.title || '').trim();
+    const normExact = cleanTitle.toLowerCase().replace(/\s+/g, ' ');
+    if (!normExact) continue;
+    const listExact = exactBuckets.get(normExact) || [];
+    listExact.push(rec);
+    exactBuckets.set(normExact, listExact);
+
+    const normVariant = stripTitleVariantNoise(cleanTitle);
+    if (normVariant && normVariant !== normExact) {
+      const listVar = variantBuckets.get(normVariant) || [];
+      listVar.push(rec);
+      variantBuckets.set(normVariant, listVar);
+    }
+  }
+
+  const groups: DuplicateAuditGroup[] = [];
+  let groupSeq = 0;
+
+  const buildGroup = (
+    category: DuplicateTitleCategory,
+    normalizedTitle: string,
+    members: DuplicateAuditRecordInput[]
+  ) => {
+    groupSeq += 1;
+    const sorted = [...members].sort((a, b) => scoreRecordRichness(b) - scoreRecordRichness(a));
+    const primaryRecord = sorted[0];
+    const aliasRecords = sorted.slice(1);
+    const keptUrl = toUrl(primaryRecord);
+    const redirectedUrls = Array.from(
+      new Set(aliasRecords.map((a) => toUrl(a)).filter((u) => u && u !== keptUrl))
+    );
+    byCategory[category] += aliasRecords.length;
+    groups.push({
+      duplicateGroupId: `dup-grp-${groupSeq}`,
+      category,
+      normalizedTitle,
+      primaryRecord,
+      aliasRecords,
+      selectionReason: 'highest_metadata_poster_episode_popularity_score',
+      keptUrl,
+      redirectedUrls,
+    });
+  };
+
+  const exactClaimedVariantKeys = new Set<string>();
+  for (const [normExact, members] of exactBuckets.entries()) {
+    if (members.length < 2) continue;
+    exactClaimedVariantKeys.add(stripTitleVariantNoise(normExact));
+    const providers = new Set(members.map((m) => m.provider));
+    const urls = new Set(members.map((m) => toUrl(m)));
+    const ids = new Set(members.map((m) => m.dramaId));
+
+    let category: DuplicateTitleCategory;
+    if (urls.size < members.length || ids.size < members.length) {
+      category = 'identical_duplicate';
+    } else if (providers.size > 1) {
+      category = 'same_drama_diff_provider';
+    } else {
+      const chapterCounts = new Set(members.map((m) => m.chapterCount || 0));
+      const descNorms = new Set(
+        members.map((m) => cleanSynopsis(m.description || '').slice(0, 60).toLowerCase()).filter(Boolean)
+      );
+      if (chapterCounts.size === 1 && descNorms.size <= 1) {
+        category = 'same_drama_diff_slug';
+      } else {
+        category = 'distinct_same_title';
+      }
+    }
+    buildGroup(category, normExact, members);
+  }
+
+  for (const [normVariant, varMembers] of variantBuckets.entries()) {
+    const exactMatch = exactBuckets.get(normVariant) || [];
+    const combined = [...exactMatch, ...varMembers];
+    const uniqueKeys = new Set(combined.map((m) => `${m.provider}:${m.dramaId}:${m.slug}`));
+    if (uniqueKeys.size < 2 || exactClaimedVariantKeys.has(normVariant)) continue;
+    const dedupMembers = Array.from(
+      new Map(combined.map((m) => [`${m.provider}:${m.dramaId}:${m.slug}`, m])).values()
+    );
+    if (dedupMembers.length >= 2) {
+      buildGroup('title_variant', normVariant, dedupMembers);
+    }
+  }
+
+  // Fast first-token bucketing to detect similar_title across distinct exact titles
+  const SIMILAR_STOPWORDS = new Set(['the', 'and', 'for', 'dan', 'dari', 'yang', 'with']);
+  const groupedTitleKeys = new Set(groups.map((g) => g.normalizedTitle));
+  const tokenPrefixBuckets = new Map<string, Array<{ norm: string; tokens: Set<string>; rec: DuplicateAuditRecordInput }>>();
+  for (const [normExact, members] of exactBuckets.entries()) {
+    if (groupedTitleKeys.has(normExact)) continue;
+    const tokens = normExact
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 3 && !SIMILAR_STOPWORDS.has(w));
+    if (tokens.length < 3) continue;
+    const anchor = [...tokens].sort((a, b) => b.length - a.length)[0];
+    const list = tokenPrefixBuckets.get(anchor) || [];
+    list.push({ norm: normExact, tokens: new Set(tokens), rec: members[0] });
+    tokenPrefixBuckets.set(anchor, list);
+  }
+
+  const seenSimilarPairs = new Set<string>();
+  for (const bucket of tokenPrefixBuckets.values()) {
+    if (bucket.length < 2 || bucket.length > 40) continue;
+    for (let i = 0; i < bucket.length; i++) {
+      for (let j = i + 1; j < bucket.length; j++) {
+        const a = bucket[i];
+        const b = bucket[j];
+        if (a.norm === b.norm) continue;
+        let overlap = 0;
+        for (const tok of a.tokens) {
+          if (b.tokens.has(tok)) overlap += 1;
+        }
+        const union = a.tokens.size + b.tokens.size - overlap;
+        const jaccard = union > 0 ? overlap / union : 0;
+        if (jaccard >= 0.78 && overlap >= 3) {
+          const pairKey = [a.norm, b.norm].sort().join('||');
+          if (!seenSimilarPairs.has(pairKey)) {
+            seenSimilarPairs.add(pairKey);
+            buildGroup('similar_title', `${a.norm} ~ ${b.norm}`, [a.rec, b.rec]);
+          }
+        }
+      }
+    }
+  }
+
+  const excessDuplicates = groups.reduce((acc, g) => acc + g.aliasRecords.length, 0);
+  return {
+    totalGroups: groups.length,
+    excessDuplicates,
+    byCategory,
+    groups,
+  };
+}
+
+export function detectDuplicateOrWeakMetadata(
+  items: Array<{ url: string; title: string; description: string }>
+): {
+  duplicateTitles: string[];
+  duplicateDescriptions: string[];
+  weakTitles: string[];
+  weakDescriptions: string[];
+} {
+  const titleCounts = new Map<string, number>();
+  const descCounts = new Map<string, number>();
+  const weakTitles: string[] = [];
+  const weakDescriptions: string[] = [];
+
+  for (const item of items) {
+    const t = cleanSeoDescription(item.title || '');
+    const d = cleanSeoDescription(item.description || '');
+    if (!t || t.length < 12) weakTitles.push(item.url);
+    if (!d || d.length < 50 || PLACEHOLDER_ONLY_SYNOPSIS_RE.test(d)) {
+      weakDescriptions.push(item.url);
+    }
+    if (t) titleCounts.set(t.toLowerCase(), (titleCounts.get(t.toLowerCase()) || 0) + 1);
+    if (d) descCounts.set(d.toLowerCase(), (descCounts.get(d.toLowerCase()) || 0) + 1);
+  }
+
+  const duplicateTitles = Array.from(titleCounts.entries())
+    .filter(([, cnt]) => cnt > 1)
+    .map(([val]) => val);
+  const duplicateDescriptions = Array.from(descCounts.entries())
+    .filter(([, cnt]) => cnt > 1)
+    .map(([val]) => val);
+
+  return { duplicateTitles, duplicateDescriptions, weakTitles, weakDescriptions };
+}
+
 export function generateUniqueTitle(
-  drama: Partial<DramaItem> & { title: string },
+  drama: Partial<DramaItem> & { title: string; disambiguator?: string },
   lang?: LanguageCode,
   originUrl: string = DEFAULT_SITE_ORIGIN
 ): string {
@@ -495,9 +1027,13 @@ export function generateUniqueTitle(
     drama.provider === 'LK21' ||
     drama.provider === 'LookSeries';
   const effectiveLang = lang ?? detectLanguageFromContent(drama, 'id');
-  const displayTitle = isMovie
+  const rawDisambiguator = cleanSeoDescription(drama.disambiguator || '');
+  const baseDisplayTitle = isMovie
     ? formatMovieDisplayTitle(cleanTitle, drama.year)
     : cleanTitle;
+  const displayTitle = rawDisambiguator
+    ? `${baseDisplayTitle} (${rawDisambiguator})`
+    : baseDisplayTitle;
   const path = drama.bookId
     ? getDramaPath(drama.bookId, cleanTitle, drama.provider, drama.slug)
     : `/dramaboxv2/detail/${slugifyDramaTitle(cleanTitle)}`;
@@ -515,7 +1051,7 @@ export function generateUniqueTitle(
 }
 
 export function generateUniqueMetaDescription(
-  drama: Partial<DramaItem> & { title: string },
+  drama: Partial<DramaItem> & { title: string; disambiguator?: string },
   lang?: LanguageCode,
   originUrl: string = DEFAULT_SITE_ORIGIN
 ): string {
@@ -529,7 +1065,25 @@ export function generateUniqueMetaDescription(
     drama.provider === 'LK21' ||
     drama.provider === 'LookSeries';
   const effectiveLang = lang ?? detectLanguageFromContent(drama, 'id');
+  const rawDisambiguator = cleanSeoDescription(drama.disambiguator || '');
   const cleanRaw = cleanSynopsis(drama.description);
+  const factualDesc =
+    cleanRaw ||
+    resolveFactualSynopsisFallback({
+      title: cleanTitle,
+      rawDescription: drama.description,
+      providerName: drama.provider,
+      tags: drama.tags,
+      episodeCount: epCount,
+      year: drama.year,
+      area: drama.area,
+      status: drama.status,
+      isMovie,
+      lang: effectiveLang,
+    }).synopsis;
+  const enrichedDesc = rawDisambiguator
+    ? `${factualDesc.replace(/[.!?]+$/, '')} (${rawDisambiguator}).`
+    : factualDesc;
   const path = drama.bookId
     ? getDramaPath(drama.bookId, cleanTitle, drama.provider, drama.slug)
     : `/dramaboxv2/detail/${slugifyDramaTitle(cleanTitle)}`;
@@ -539,16 +1093,7 @@ export function generateUniqueMetaDescription(
     origin: originUrl,
     pathname: path,
     title: isMovie ? formatMovieDisplayTitle(cleanTitle, drama.year) : cleanTitle,
-    description:
-      cleanRaw ||
-      buildDramaFallbackDescription({
-        title: cleanTitle,
-        providerName: drama.provider,
-        episodeCount: epCount,
-        isMovie,
-        lang: effectiveLang,
-        tags: drama.tags || [],
-      }),
+    description: enrichedDesc,
     providerName: drama.provider,
     episodeCount: epCount,
     tags: drama.tags || [],
@@ -758,6 +1303,7 @@ export function buildDescriptivePosterAlt(
   options?: {
     providerName?: string;
     isMovie?: boolean;
+    genres?: string[];
   }
 ): string {
   const sanitized = cleanSeoDescription(title);
@@ -773,12 +1319,17 @@ export function buildDescriptivePosterAlt(
     ? formatProviderDisplayName(options.providerName)
     : '';
   const providerPart = rawProv && rawProv !== 'All Providers' ? ` (${rawProv})` : '';
+  const cleanGenres = (options?.genres || [])
+    .map((g) => cleanSeoDescription(g))
+    .filter(Boolean)
+    .slice(0, 2);
+  const genrePart = cleanGenres.length > 0 ? ` — ${cleanGenres.join(', ')}` : '';
   if (!isGenericPlaceholder && /^poster\b/i.test(cleanTitle)) {
     return cleanTitle.toLowerCase().includes('kanodrama')
       ? cleanTitle
-      : `${cleanTitle}${providerPart} di KanoDrama`;
+      : `${cleanTitle}${providerPart}${genrePart} di KanoDrama`;
   }
-  return `Poster ${mediaLabel} ${cleanTitle}${providerPart} di KanoDrama`;
+  return `Poster ${mediaLabel} ${cleanTitle}${providerPart}${genrePart} di KanoDrama`;
 }
 
 const INDONESIAN_DETAIL_MARKERS_RE =
@@ -1038,10 +1589,10 @@ export function buildUniqueIndonesianDetailSummary(input: {
   }
 
   const guideVariants = [
-    `Di KanoDrama, halaman detail ${cleanTitle} menyajikan informasi alur cerita dalam bahasa Indonesia, daftar urutan episode yang rapi, serta navigasi cepat ke halaman penyedia ${providerDisplay} dan kategori genre terkait. Pemirsa di Indonesia dapat langsung memutar tayangan berkualitas HD lengkap dengan pilihan subtitle bahasa Indonesia (Sub Indo) maupun bahasa Inggris agar setiap dialog dan perkembangan karakter terasa jelas sejak episode perdana.`,
-    `Penonton di Indonesia dapat menelusuri panduan sinopsis ${cleanTitle}, memeriksa jumlah episode yang tersedia, serta menindaklanjuti rekomendasi serial sejenis langsung dari halaman resmi KanoDrama. Seluruh pemutaran mendukung tampilan layar penuh dalam resolusi HD dengan subtitle bahasa Indonesia (Sub Indo) dan bahasa Inggris, ditambah tautan balik ke katalog ${providerDisplay} serta arsip genre terkait untuk memperluas daftar tontonanmu.`,
-    `Halaman detail ${cleanTitle} di KanoDrama membantu penonton Indonesia mengikuti garis besar konflik tanpa merusak kejutan alur aslinya, sekaligus memudahkan lompatan antar-episode secara berurutan. Kamu cukup memilih episode awal di pemutar video HD yang telah dilengkapi dukungan subtitle bahasa Indonesia (Sub Indo) dan Inggris, lalu menjelajahi tautan penyedia ${providerDisplay} serta genre serupa yang terhubung di bawahnya.`,
-    `Melalui KanoDrama, seluruh navigasi episode ${cleanTitle} tersusun praktis agar penonton dapat memahami konteks cerita sebelum memulai maraton dari episode pertama hingga episode penutup. Selain menyediakan streaming HD dengan dukungan subtitle bahasa Indonesia (Sub Indo) dan bahasa Inggris, halaman ini juga menghubungkan kamu ke daftar drama ${providerDisplay} lainnya beserta kategori genre yang paling relevan.`,
+    `Di KanoDrama, halaman detail ${cleanTitle} menyajikan informasi alur cerita dalam bahasa Indonesia, daftar urutan episode yang rapi, serta navigasi cepat ke halaman penyedia ${providerDisplay} dan kategori genre terkait. Pemirsa di Indonesia dapat langsung memutar tayangan berkualitas HD dengan opsi subtitle yang tersedia di pemutar agar setiap dialog dan perkembangan karakter terasa jelas sejak episode perdana.`,
+    `Penonton di Indonesia dapat menelusuri panduan sinopsis ${cleanTitle}, memeriksa jumlah episode yang tersedia, serta menindaklanjuti rekomendasi serial sejenis langsung dari halaman resmi KanoDrama. Pemutaran mendukung tampilan layar penuh dalam resolusi HD dengan pengaturan subtitle sesuai ketersediaan rilis, ditambah tautan balik ke katalog ${providerDisplay} serta arsip genre terkait untuk memperluas daftar tontonanmu.`,
+    `Halaman detail ${cleanTitle} di KanoDrama membantu penonton Indonesia mengikuti garis besar konflik tanpa merusak kejutan alur aslinya, sekaligus memudahkan lompatan antar-episode secara berurutan. Kamu cukup memilih episode awal di pemutar video HD yang dilengkapi pilihan subtitle sesuai materi tayangan, lalu menjelajahi tautan penyedia ${providerDisplay} serta genre serupa yang terhubung di bawahnya.`,
+    `Melalui KanoDrama, seluruh navigasi episode ${cleanTitle} tersusun praktis agar penonton dapat memahami konteks cerita sebelum memulai maraton dari episode pertama hingga episode penutup. Selain menyediakan pemutaran HD dengan kontrol subtitle yang tersedia pada rilis, halaman ini juga menghubungkan kamu ke daftar drama ${providerDisplay} lainnya beserta kategori genre yang paling relevan.`,
   ];
 
   return {
@@ -1052,6 +1603,8 @@ export function buildUniqueIndonesianDetailSummary(input: {
     ],
   };
 }
+
+export const generateSeoSummaryId = buildUniqueIndonesianDetailSummary;
 
 export function buildDramaSeoMetadata(
   drama: DramaItem,

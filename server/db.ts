@@ -3326,7 +3326,7 @@ export async function upsertDramaCatalogBatchInDb(
       const prevIsCleanCollision =
         Boolean(prevCleanSlug) &&
         (prevCleanSlug === effectiveBaseSlug ||
-          new RegExp(`^${escapedBase}-([2-9]\\d?)$`).test(prevCleanSlug));
+          new RegExp(`^${escapedBase}-([2-9]|[1-9]\\d{1,2})$`).test(prevCleanSlug));
 
       // Keep clean title slug by default; only append -2, -3, etc. on genuine title collision
       let candidateSlug = (
@@ -3342,7 +3342,7 @@ export async function upsertDramaCatalogBatchInDb(
         (existingOwner.drama_id !== item.dramaId || existingOwner.provider !== item.provider)
       ) {
         let resolvedCollisionSlug = '';
-        for (let collisionNum = 2; collisionNum <= 99; collisionNum += 1) {
+        for (let collisionNum = 2; collisionNum <= 999; collisionNum += 1) {
           const numberedSlug = `${effectiveBaseSlug.slice(0, 74)}-${collisionNum}`;
           const numCheck = await activePool.query<{ drama_id: string; provider: string }>(
             `SELECT drama_id, provider FROM drama_catalog WHERE LOWER(slug) = $1 LIMIT 1`,

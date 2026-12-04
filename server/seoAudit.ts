@@ -22,15 +22,19 @@ import { getProviderRouteSlug } from '../src/constants/providerLogos.ts';
 import { DEFAULT_SITE_ORIGIN } from '../src/i18n/helpers.ts';
 import {
   cleanSynopsis,
+  classifyDuplicateTitles,
+  classifyPosterUrl,
+  classifySynopsis,
+  detectDirtyText,
+  type DirtyTextReason,
+  type DuplicateAuditGroup,
+  type DuplicateTitleCategory,
   hasStrictLegacyProviderIdSuffix,
+  type PosterUrlCategory,
   resolveCanonicalDramaSlug,
+  resolveFactualSynopsisFallback,
+  type SynopsisQualityCategory,
 } from '../src/utils/seo.ts';
-
-const DIRTY_RAW_PATTERN_RE =
-  /(?:https?:\/\/|t\.me\/|telegram|whatsapp|wa\.me|@[a-z0-9_]{3,}|molatv|wrapped by|wrapper note|debug note|third[-\s]?party\s*api|api\s*endpoint|response\s*code|http\s*status|synced\s*from|klik\s*link|click\s*link|bokepindo|indo18\+|porno|\bxxx\b|housedrama|house-drama|kano-drama\.xyz)/i;
-
-const INVALID_POSTER_URL_RE =
-  /(?:^|[?&/])(token|api_key|apikey|st|auth|secret|cookie|session)=|\/api\/(?:stream|proxy|mola|lk21\/proxy|lookseries\/proxy)|api\.molatv\.id|\/embed(?:\/|$)|\/og-image\.jpg$|^(?:data|blob|javascript):|\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?:[:/]|$)|housedrama|house-drama|kano-drama\.xyz/i;
 
 const LEGACY_ID_SUFFIX_RE =
   /(?:^|-)(?:dram|book|db|ns|ar|ml|rs|sm|gs|fr|dw|fl|vg|fx|dd|ff|sr|vs|ct|md|fd|fs|ts|hs|pd|id)-\d{2,}$|-\d{5,}$/i;
@@ -111,6 +115,21 @@ export interface CatalogSeoAuditReport {
     duplicateCanonicalUrlCount: number;
     invalidOrMissingPosterCount: number;
   };
+  dirtyReasonsBreakdown: {
+    raw: Record<DirtyTextReason, number>;
+    afterSanitize: Record<DirtyTextReason, number>;
+  };
+  synopsisClassification: Record<SynopsisQualityCategory, number> & {
+    needsManualReview: number;
+    factualFallbackReady: number;
+  };
+  duplicateAnalysis: {
+    totalDuplicateGroups: number;
+    excessDuplicateTitles: number;
+    byCategory: Record<DuplicateTitleCategory, number>;
+    sampleGroups: DuplicateAuditGroup[];
+  };
+  posterClassification: Record<PosterUrlCategory, number>;
   sitemapCoverage: {
     activeStaticUrls: number;
     activeDetailUrls: number;
@@ -133,14 +152,8 @@ export interface CatalogSeoAuditReport {
     counts: { submitted: number; queued: number; error: number; total: number };
     blocksWatchUrls: boolean;
   };
-}
-
-function isSafeHttpPoster(url: string): boolean {
-  const clean = url.trim();
-  if (!clean || clean.length <= 4) return false;
-  if (/^(?:<nil>|nil|null|undefined|n\/a|na|none|-)$/i.test(clean)) return false;
-  if (INVALID_POSTER_URL_RE.test(clean)) return false;
-  return /^https?:\/\//i.test(clean) || clean.startsWith('/');
+  unresolvedIssues: string[];
+  priorityRecommendations: string[];
 }
 
 export async function runCatalogSeoAudit(
@@ -302,9 +315,68 @@ export async function runCatalogSeoAudit(
   let shortCleanedSynopsisCount = 0;
   let invalidOrMissingPosterCount = 0;
 
+  const dirtyRawReasons: Record<DirtyTextReason, number> = {
+    external_promotion: 0,
+    technical_wrapper: 0,
+    explicit_irrelevant: 0,
+    legacy_brand: 0,
+    contact_instruction: 0,
+  };
+  const dirtyAfterReasons: Record<DirtyTextReason, number> = {
+    external_promotion: 0,
+    technical_wrapper: 0,
+    explicit_irrelevant: 0,
+    legacy_brand: 0,
+    contact_instruction: 0,
+  };
+  const synopsisClassification: Record<SynopsisQualityCategory, number> & {
+    needsManualReview: number;
+    factualFallbackReady: number;
+  } = {
+    validSynopsis: 0,
+    shortSynopsis: 0,
+    emptySynopsis: 0,
+    dirtySynopsis: 0,
+    unusableSynopsis: 0,
+    needsManualReview: 0,
+    factualFallbackReady: 0,
+  };
+  const posterClassification: Record<PosterUrlCategory, number> = {
+    valid: 0,
+    missing: 0,
+    malformed: 0,
+    tokenized: 0,
+    api_proxy: 0,
+    embed: 0,
+    expired: 0,
+    blocked: 0,
+    inaccessible: 0,
+    duplicate_poster: 0,
+  };
+
   const titleOccurrenceCounts = new Map<string, number>();
   const canonicalUrlCounts = new Map<string, number>();
   const providerCounts = new Map<string, number>();
+  const coverOccurrenceCounts = new Map<string, number>();
+
+  for (const item of mergedCandidates.values()) {
+    const trimmedCover = item.cover.trim();
+    if (trimmedCover) {
+      coverOccurrenceCounts.set(
+        trimmedCover,
+        (coverOccurrenceCounts.get(trimmedCover) || 0) + 1
+      );
+    }
+  }
+  for (const movie of dbMovies) {
+    const trimmedCover = (movie.cover || '').trim();
+    if (trimmedCover) {
+      coverOccurrenceCounts.set(
+        trimmedCover,
+        (coverOccurrenceCounts.get(trimmedCover) || 0) + 1
+      );
+    }
+  }
 
   let missingOrFilteredDramaCandidates = 0;
   const exclusionBreakdown = {
@@ -316,28 +388,75 @@ export async function runCatalogSeoAudit(
     notInWarmSnapshot: 0,
   };
   const sampleExcluded: MissingSitemapSample[] = [];
+  const duplicateInputRecords: Array<{
+    dramaId: string;
+    provider: string;
+    title: string;
+    slug: string;
+    canonicalUrl: string;
+    chapterCount: number;
+    description: string;
+    cover: string;
+  }> = [];
 
   for (const item of mergedCandidates.values()) {
     const rawDesc = item.description.trim();
-    if (rawDesc && DIRTY_RAW_PATTERN_RE.test(rawDesc)) {
-      rawDirtyDescriptionsDetected += 1;
+    if (rawDesc) {
+      const rawDirty = detectDirtyText(rawDesc);
+      if (rawDirty.dirty) {
+        rawDirtyDescriptionsDetected += 1;
+        for (const r of rawDirty.reasons) {
+          dirtyRawReasons[r] += 1;
+        }
+      }
     }
 
-    const cleanedDesc = cleanSynopsis(rawDesc);
-    if (cleanedDesc && DIRTY_RAW_PATTERN_RE.test(cleanedDesc)) {
-      dirtyAfterSanitizeCount += 1;
+    const synClass = classifySynopsis(rawDesc);
+    synopsisClassification[synClass.category] += 1;
+    if (synClass.needsManualReview) {
+      synopsisClassification.needsManualReview += 1;
     }
+
+    const cleanedDesc = synClass.cleaned;
+    if (cleanedDesc) {
+      const afterDirty = detectDirtyText(cleanedDesc);
+      if (afterDirty.dirty) {
+        dirtyAfterSanitizeCount += 1;
+        for (const r of afterDirty.reasons) {
+          dirtyAfterReasons[r] += 1;
+        }
+      }
+    }
+
     if (!cleanedDesc) {
       emptyCleanedSynopsisCount += 1;
     } else if (cleanedDesc.length < 60) {
       shortCleanedSynopsisCount += 1;
     }
 
-    if (!isSafeHttpPoster(item.cover)) {
+    const cleanTitle = cleanSynopsis(item.title) || item.title.trim();
+    if (synClass.category !== 'validSynopsis') {
+      const fallbackCheck = resolveFactualSynopsisFallback({
+        title: cleanTitle,
+        rawDescription: rawDesc,
+        providerName: item.provider,
+        tags: item.genres,
+        episodeCount: item.chapterCount,
+      });
+      if (!fallbackCheck.needsManualReview) {
+        synopsisClassification.factualFallbackReady += 1;
+      }
+    }
+
+    const trimmedCover = item.cover.trim();
+    const posterCat = classifyPosterUrl(trimmedCover, {
+      duplicateCount: trimmedCover ? coverOccurrenceCounts.get(trimmedCover) || 1 : 1,
+    });
+    posterClassification[posterCat] += 1;
+    if (posterCat !== 'valid' && posterCat !== 'duplicate_poster') {
       invalidOrMissingPosterCount += 1;
     }
 
-    const cleanTitle = cleanSynopsis(item.title) || item.title.trim();
     const normTitle = cleanTitle.toLowerCase();
     if (normTitle) {
       titleOccurrenceCounts.set(
@@ -363,6 +482,17 @@ export async function runCatalogSeoAudit(
       canonicalUrl,
       (canonicalUrlCounts.get(canonicalUrl) || 0) + 1
     );
+
+    duplicateInputRecords.push({
+      dramaId: item.dramaId,
+      provider: item.provider,
+      title: cleanTitle || item.title,
+      slug: canonicalSlug,
+      canonicalUrl,
+      chapterCount: item.chapterCount,
+      description: cleanedDesc,
+      cover: trimmedCover,
+    });
 
     const reasons: string[] = [];
     if (!item.cover.trim()) {
@@ -412,14 +542,33 @@ export async function runCatalogSeoAudit(
 
   for (const movie of dbMovies) {
     const rawDesc = (movie.description || '').trim();
-    if (rawDesc && DIRTY_RAW_PATTERN_RE.test(rawDesc)) {
-      rawDirtyDescriptionsDetected += 1;
+    if (rawDesc) {
+      const rawDirty = detectDirtyText(rawDesc);
+      if (rawDirty.dirty) {
+        rawDirtyDescriptionsDetected += 1;
+        for (const r of rawDirty.reasons) {
+          dirtyRawReasons[r] += 1;
+        }
+      }
     }
     const cleanedDesc = cleanSynopsis(rawDesc);
-    if (cleanedDesc && DIRTY_RAW_PATTERN_RE.test(cleanedDesc)) {
-      dirtyAfterSanitizeCount += 1;
+    if (cleanedDesc) {
+      const afterDirty = detectDirtyText(cleanedDesc);
+      if (afterDirty.dirty) {
+        dirtyAfterSanitizeCount += 1;
+        for (const r of afterDirty.reasons) {
+          dirtyAfterReasons[r] += 1;
+        }
+      }
     }
-    if (!isSafeHttpPoster(movie.cover || '')) {
+    const trimmedMovieCover = (movie.cover || '').trim();
+    const moviePosterCat = classifyPosterUrl(trimmedMovieCover, {
+      duplicateCount: trimmedMovieCover
+        ? coverOccurrenceCounts.get(trimmedMovieCover) || 1
+        : 1,
+    });
+    posterClassification[moviePosterCat] += 1;
+    if (moviePosterCat !== 'valid' && moviePosterCat !== 'duplicate_poster') {
       invalidOrMissingPosterCount += 1;
     }
   }
@@ -434,12 +583,47 @@ export async function runCatalogSeoAudit(
     if (cnt > 1) duplicateCanonicalUrlCount += cnt - 1;
   }
 
+  const duplicateReport = classifyDuplicateTitles(duplicateInputRecords, origin);
+
   const providerDistribution = Array.from(providerCounts.entries())
     .map(([provider, count]) => ({ provider, count }))
     .sort((a, b) => b.count - a.count);
 
   const databaseRowsRead =
     auditSource === 'database' ? dbDramas.length + dbMovies.length : 0;
+
+  const unresolvedIssues: string[] = [];
+  const priorityRecommendations: string[] = [];
+  if (dirtyAfterSanitizeCount > 0) {
+    unresolvedIssues.push(`${dirtyAfterSanitizeCount} descriptions still contain dirty markers after sanitization`);
+    priorityRecommendations.push('Run scripts/seo-cleanup-catalog.ts --dry-run / --apply and review remaining dirty markers');
+  }
+  if (duplicateCanonicalUrlCount > 0) {
+    unresolvedIssues.push(`${duplicateCanonicalUrlCount} duplicate canonical detail URL collisions detected`);
+    priorityRecommendations.push('Resolve canonical slug collisions with scripts/seo-cleanup-catalog.ts --apply');
+  }
+  if (emptyCleanedSynopsisCount > 0 || shortCleanedSynopsisCount > 0) {
+    unresolvedIssues.push(
+      `${emptyCleanedSynopsisCount} empty and ${shortCleanedSynopsisCount} short cleaned synopses (${synopsisClassification.factualFallbackReady} factual fallback ready, ${synopsisClassification.needsManualReview} need manual review)`
+    );
+    priorityRecommendations.push('Populate additive Indonesian SEO summaries (seoSummaryId) via scripts/seo-cleanup-catalog.ts --apply');
+  }
+  if (duplicateTitleCount > 0) {
+    unresolvedIssues.push(
+      `${duplicateTitleCount} duplicate exact titles across ${duplicateReport.totalGroups} total duplicate/variant groups`
+    );
+    priorityRecommendations.push('Use duplicateGroupId classification to verify canonical primary vs disambiguated series');
+  }
+  if (invalidOrMissingPosterCount > 0) {
+    unresolvedIssues.push(
+      `${invalidOrMissingPosterCount} invalid/proxy/expired/missing poster URLs (${sitemapValidation.invalidImagesOmitted} omitted from image sitemap)`
+    );
+    priorityRecommendations.push('Re-sync missing/expired/blocked provider covers and unwrap clean /api/proxy CDN poster URLs');
+  }
+  if (!googleStatus.configured) {
+    unresolvedIssues.push('Google Indexing API credentials are not configured');
+    priorityRecommendations.push('Configure Google Indexing API service account credentials to submit canonical URL updates');
+  }
 
   return {
     generatedAtIso: new Date().toISOString(),
@@ -475,6 +659,18 @@ export async function runCatalogSeoAudit(
       duplicateCanonicalUrlCount,
       invalidOrMissingPosterCount,
     },
+    dirtyReasonsBreakdown: {
+      raw: dirtyRawReasons,
+      afterSanitize: dirtyAfterReasons,
+    },
+    synopsisClassification,
+    duplicateAnalysis: {
+      totalDuplicateGroups: duplicateReport.totalGroups,
+      excessDuplicateTitles: duplicateReport.excessDuplicates,
+      byCategory: duplicateReport.byCategory,
+      sampleGroups: duplicateReport.groups.slice(0, 25),
+    },
+    posterClassification,
     sitemapCoverage: {
       activeStaticUrls: builtSitemap.staticLocs.length,
       activeDetailUrls: builtSitemap.detailLocs.length,
@@ -490,6 +686,8 @@ export async function runCatalogSeoAudit(
       counts: googleStatus.counts,
       blocksWatchUrls: true,
     },
+    unresolvedIssues,
+    priorityRecommendations,
   };
 }
 

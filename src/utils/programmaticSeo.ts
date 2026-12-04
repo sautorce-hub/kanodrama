@@ -508,7 +508,7 @@ function buildDynamicFaqs(
         },
         {
           q: `Apakah serial genre ${topicTitle} dilengkapi subtitle Indonesia?`,
-          a: `Ya. KanoDrama menyediakan subtitle Bahasa Indonesia (Sub Indo), Inggris, dan multibahasa otomatis untuk setiap judul genre ${topicTitle} yang tersedia.`,
+          a: `Ya. KanoDrama menyediakan subtitle Bahasa Indonesia (Sub Indo) serta pilihan subtitle multibahasa di pemutar sesuai ketersediaan trek pada setiap judul genre ${topicTitle}.`,
         },
         {
           q: `Bisakah menyaring genre ${topicTitle} berdasarkan status Tamat atau Rating?`,
@@ -526,7 +526,7 @@ function buildDynamicFaqs(
         },
         {
           q: `Are ${topicTitle} genre series updated with English and Indonesian subtitles?`,
-          a: `Yes. KanoDrama supports multi-language subtitles (including English, Indonesian, Mandarin, and Vietnamese) across available ${topicTitle} genre releases.`,
+          a: `Yes. KanoDrama supports multi-language subtitles (including English, Indonesian, Mandarin, and Vietnamese) whenever supplied by the source release for ${topicTitle} titles.`,
         },
         {
           q: `Can I filter ${topicTitle} genre titles by completed seasons or top ratings?`,

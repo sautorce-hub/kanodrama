@@ -63,7 +63,19 @@ async function main() {
         `Synopsis/Metadata  : rawDirtyDetected=${report.quality.rawDirtyDescriptionsDetected}, dirtyAfterSanitize=${report.quality.dirtyAfterSanitizeCount}, emptyCleaned=${report.quality.emptyCleanedSynopsisCount}, shortCleaned=${report.quality.shortCleanedSynopsisCount}`
       );
       console.log(
+        `Dirty reasons      : raw=${JSON.stringify(report.dirtyReasonsBreakdown.raw)}, after=${JSON.stringify(report.dirtyReasonsBreakdown.afterSanitize)}`
+      );
+      console.log(
+        `Synopsis classes   : valid=${report.synopsisClassification.validSynopsis}, short=${report.synopsisClassification.shortSynopsis}, empty=${report.synopsisClassification.emptySynopsis}, dirty=${report.synopsisClassification.dirtySynopsis}, unusable=${report.synopsisClassification.unusableSynopsis}, factualFallbackReady=${report.synopsisClassification.factualFallbackReady}, needsManualReview=${report.synopsisClassification.needsManualReview}`
+      );
+      console.log(
         `Duplicates/Images  : duplicateTitles=${report.quality.duplicateTitleCount}, duplicateCanonicalUrls=${report.quality.duplicateCanonicalUrlCount}, invalidOrMissingPosters=${report.quality.invalidOrMissingPosterCount}`
+      );
+      console.log(
+        `Duplicate analysis : groups=${report.duplicateAnalysis.totalDuplicateGroups}, excess=${report.duplicateAnalysis.excessDuplicateTitles}, byCategory=${JSON.stringify(report.duplicateAnalysis.byCategory)}`
+      );
+      console.log(
+        `Poster classes     : ${JSON.stringify(report.posterClassification)}`
       );
       console.log(
         `Sitemap validation : valid=${report.sitemapValidation.valid}, xmlValid=${report.sitemapValidation.xmlValid}, coverageValid=${report.sitemapValidation.coverageValid}, staticUrls=${report.sitemapValidation.staticUrls}, detailUrls=${report.sitemapValidation.detailUrls}, duplicatesRemoved=${report.sitemapValidation.duplicatesRemoved}, invalidImagesOmitted=${report.sitemapValidation.invalidImagesOmitted}, missingCaptions=${report.sitemapValidation.missingCaptionCount}, watchLeaks=${report.sitemapValidation.watchUrlLeaks}, queryLeaks=${report.sitemapValidation.queryStringLeaks}, legacyBrandLeaks=${report.sitemapValidation.legacyBrandLeaks}`
@@ -82,6 +94,12 @@ async function main() {
             .join(', ')}`
         );
       }
+      if (report.unresolvedIssues.length > 0) {
+        console.log(`Unresolved Issues  : ${report.unresolvedIssues.join(' | ')}`);
+      }
+      if (report.priorityRecommendations.length > 0) {
+        console.log(`Recommendations    : ${report.priorityRecommendations.join(' | ')}`);
+      }
       if (report.sitemapValidation.errors.length > 0) {
         console.error('Sitemap Validation Errors:', report.sitemapValidation.errors);
       }
@@ -89,7 +107,13 @@ async function main() {
 
     const hasEmptyDetailBug =
       report.counts.dbDramas > 0 && report.sitemapValidation.detailUrls === 0;
-    if (!report.sitemapValidation.valid || hasEmptyDetailBug) {
+    const hasCanonicalDuplicates = report.quality.duplicateCanonicalUrlCount > 0;
+    if (
+      report.cacheFallbackUsed ||
+      !report.sitemapValidation.valid ||
+      hasEmptyDetailBug ||
+      hasCanonicalDuplicates
+    ) {
       process.exitCode = 1;
     }
   } catch (err) {
