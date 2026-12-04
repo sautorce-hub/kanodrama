@@ -1,7 +1,10 @@
 import {
-  isDatabaseEnabled,
+  type DatabaseStatus,
   listCatalogForSitemapFromDb,
   listMoviesForSitemapFromDb,
+  sanitizeDbErrorMessage,
+  type SitemapCatalogDbRow,
+  verifyDatabaseConnection,
 } from './db.ts';
 import {
   getGoogleIndexingStatus,
@@ -12,8 +15,7 @@ import {
   peekCachedHomeDataForSsr,
 } from './homeCache.ts';
 import {
-  getCachedSitemapUrlSnapshot,
-  getSitemapValidationReport,
+  buildSitemapSnapshotFromCatalog,
   type SitemapValidationReport,
 } from './sitemapService.ts';
 import { getProviderRouteSlug } from '../src/constants/providerLogos.ts';
@@ -28,10 +30,45 @@ const DIRTY_RAW_PATTERN_RE =
   /(?:https?:\/\/|t\.me\/|telegram|whatsapp|wa\.me|@[a-z0-9_]{3,}|molatv|wrapped by|wrapper note|debug note|third[-\s]?party\s*api|api\s*endpoint|response\s*code|http\s*status|synced\s*from|klik\s*link|click\s*link|bokepindo|indo18\+|porno|\bxxx\b|housedrama|house-drama|kano-drama\.xyz)/i;
 
 const INVALID_POSTER_URL_RE =
-  /(?:^|[?&/])(token|api_key|apikey|st|auth|secret|cookie|session)=|\/api\/(?:stream|proxy|mola|lk21\/proxy|lookseries\/proxy)|api\.molatv\.id|\/embed(?:\/|$)/i;
+  /(?:^|[?&/])(token|api_key|apikey|st|auth|secret|cookie|session)=|\/api\/(?:stream|proxy|mola|lk21\/proxy|lookseries\/proxy)|api\.molatv\.id|\/embed(?:\/|$)|\/og-image\.jpg$|^(?:data|blob|javascript):|\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?:[:/]|$)|housedrama|house-drama|kano-drama\.xyz/i;
 
 const LEGACY_ID_SUFFIX_RE =
   /(?:^|-)(?:dram|book|db|ns|ar|ml|rs|sm|gs|fr|dw|fl|vg|fx|dd|ff|sr|vs|ct|md|fd|fs|ts|hs|pd|id)-\d{2,}$|-\d{5,}$/i;
+
+export type AuditSourceMode = 'database' | 'cache';
+export type EffectiveAuditSource = 'database' | 'cache' | 'hybrid';
+
+export interface RunCatalogSeoAuditOptions {
+  source?: AuditSourceMode;
+  allowCacheFallback?: boolean;
+}
+
+export class SeoAuditDatabaseError extends Error {
+  public readonly code:
+    | 'DATABASE_UNAVAILABLE'
+    | 'SCHEMA_UNAVAILABLE'
+    | 'DATABASE_QUERY_FAILED';
+  public readonly statusCode = 500;
+  public readonly databaseEnabled = false;
+  public readonly connectionVerified: boolean;
+  public readonly schemaVerified: boolean;
+  public readonly fallbackUsed = false;
+
+  constructor(
+    code:
+      | 'DATABASE_UNAVAILABLE'
+      | 'SCHEMA_UNAVAILABLE'
+      | 'DATABASE_QUERY_FAILED',
+    message: string,
+    status?: Partial<DatabaseStatus>
+  ) {
+    super(sanitizeDbErrorMessage(message));
+    this.name = 'SeoAuditDatabaseError';
+    this.code = code;
+    this.connectionVerified = Boolean(status?.connectionVerified);
+    this.schemaVerified = Boolean(status?.schemaVerified);
+  }
+}
 
 export interface MissingSitemapSample {
   title: string;
@@ -43,13 +80,27 @@ export interface MissingSitemapSample {
 export interface CatalogSeoAuditReport {
   generatedAtIso: string;
   origin: string;
+  auditSource: EffectiveAuditSource;
+  source: EffectiveAuditSource;
   databaseEnabled: boolean;
+  connectionVerified: boolean;
+  schemaVerified: boolean;
+  cacheFallbackUsed: boolean;
+  fallbackUsed: boolean;
+  dataSourceVerification: {
+    databaseRowsRead: number;
+    databaseQueriesSucceeded: boolean;
+    cacheFallbackUsed: boolean;
+    sitemapGeneratedFromDatabase: boolean;
+  };
   counts: {
     dbDramas: number;
     dbMovies: number;
     cachedDramas: number;
     uniqueCandidateDramas: number;
     homeCacheUniqueTitles: number;
+    staticUrls: number;
+    detailUrls: number;
   };
   quality: {
     rawDirtyDescriptionsDetected: number;
@@ -87,35 +138,74 @@ export interface CatalogSeoAuditReport {
 function isSafeHttpPoster(url: string): boolean {
   const clean = url.trim();
   if (!clean || clean.length <= 4) return false;
+  if (/^(?:<nil>|nil|null|undefined|n\/a|na|none|-)$/i.test(clean)) return false;
   if (INVALID_POSTER_URL_RE.test(clean)) return false;
   return /^https?:\/\//i.test(clean) || clean.startsWith('/');
 }
 
 export async function runCatalogSeoAudit(
-  originInput?: string
+  originInput?: string,
+  options?: RunCatalogSeoAuditOptions
 ): Promise<CatalogSeoAuditReport> {
   const origin = resolveSiteOrigin(originInput || DEFAULT_SITE_ORIGIN);
-  const dbEnabled = isDatabaseEnabled();
+  const requestedSource: AuditSourceMode = options?.source ?? 'database';
+  const allowCacheFallback = options?.allowCacheFallback ?? false;
 
-  const [dbDramas, dbMovies, cachedCatalog, homeSnapshot, googleStatus] =
-    await Promise.all([
-      dbEnabled ? listCatalogForSitemapFromDb(500_000).catch(() => []) : Promise.resolve([]),
-      dbEnabled ? listMoviesForSitemapFromDb(500_000).catch(() => []) : Promise.resolve([]),
-      getCachedDramasForSitemap(500_000).catch(() => ({
-        dramas: [],
-        tags: [],
-        providers: [],
-        dbCatalogStatus: 'disabled' as const,
-      })),
-      Promise.resolve(peekCachedHomeDataForSsr()),
-      getGoogleIndexingStatus(origin).catch(() => ({
-        configured: false,
-        clientEmailHint: null,
-        siteOrigin: origin,
-        counts: { submitted: 0, queued: 0, error: 0, total: 0 },
-        recentLogs: [],
-      })),
-    ]);
+  const dbStatus = await verifyDatabaseConnection({ allowSchemaCreation: false });
+
+  let auditSource: EffectiveAuditSource = requestedSource;
+  let cacheFallbackUsed = false;
+
+  if (requestedSource === 'database' && !dbStatus.enabled) {
+    if (!allowCacheFallback) {
+      const errorCode =
+        dbStatus.connectionVerified && !dbStatus.schemaVerified
+          ? 'SCHEMA_UNAVAILABLE'
+          : 'DATABASE_UNAVAILABLE';
+      throw new SeoAuditDatabaseError(
+        errorCode,
+        dbStatus.reason || 'Database verification failed',
+        dbStatus
+      );
+    }
+    auditSource = 'cache';
+    cacheFallbackUsed = true;
+  }
+
+  let dbDramas: SitemapCatalogDbRow[] = [];
+  let dbMovies: Awaited<ReturnType<typeof listMoviesForSitemapFromDb>> = [];
+
+  if (auditSource === 'database') {
+    try {
+      [dbDramas, dbMovies] = await Promise.all([
+        listCatalogForSitemapFromDb(500_000, { strict: true }),
+        listMoviesForSitemapFromDb(500_000, { strict: true }),
+      ]);
+    } catch (err) {
+      throw new SeoAuditDatabaseError(
+        'DATABASE_QUERY_FAILED',
+        sanitizeDbErrorMessage(err),
+        dbStatus
+      );
+    }
+  }
+
+  const [cachedCatalog, homeSnapshot, googleStatus] = await Promise.all([
+    getCachedDramasForSitemap(500_000).catch(() => ({
+      dramas: [],
+      tags: [],
+      providers: [],
+      dbCatalogStatus: 'disabled' as const,
+    })),
+    peekCachedHomeDataForSsr().catch(() => null),
+    getGoogleIndexingStatus(origin).catch(() => ({
+      configured: false,
+      clientEmailHint: null,
+      siteOrigin: origin,
+      counts: { submitted: 0, queued: 0, error: 0, total: 0 },
+      recentLogs: [],
+    })),
+  ]);
 
   const homeUniqueKeys = new Set<string>();
   if (homeSnapshot) {
@@ -136,7 +226,6 @@ export async function runCatalogSeoAudit(
     }
   }
 
-  // Merge DB dramas and cached dramas read-only without dropping diagnostic inspection fields
   const mergedCandidates = new Map<
     string,
     {
@@ -147,43 +236,65 @@ export async function runCatalogSeoAudit(
       description: string;
       cover: string;
       chapterCount: number;
+      genres: string[];
+      updatedAt: number;
     }
   >();
 
-  for (const row of dbDramas) {
-    const key = `${row.provider}:${row.dramaId}`;
-    mergedCandidates.set(key, {
-      dramaId: row.dramaId,
-      provider: row.provider,
-      title: row.title || '',
-      slug: row.slug || '',
-      description: row.description || '',
-      cover: row.cover || '',
-      chapterCount: Number(row.chapterCount) || 0,
-    });
-  }
-
-  for (const item of cachedCatalog.dramas) {
-    const key = `${item.provider}:${item.bookId}`;
-    const existing = mergedCandidates.get(key);
-    if (!existing) {
+  if (auditSource === 'database') {
+    for (const row of dbDramas) {
+      const key = `${row.provider}:${row.dramaId}`;
       mergedCandidates.set(key, {
-        dramaId: item.bookId,
-        provider: item.provider,
-        title: item.title || '',
-        slug: item.slug || '',
-        description: item.description || '',
-        cover: item.cover || '',
-        chapterCount: Number(item.chapterCount) || 0,
+        dramaId: row.dramaId,
+        provider: row.provider,
+        title: row.title || '',
+        slug: row.slug || '',
+        description: row.description || '',
+        cover: row.cover || '',
+        chapterCount: Number(row.chapterCount) || 0,
+        genres: Array.isArray(row.genres) ? row.genres : [],
+        updatedAt: row.updatedAt,
       });
-    } else if (!existing.description && item.description) {
-      existing.description = item.description;
+    }
+  } else {
+    for (const item of cachedCatalog.dramas) {
+      const key = `${item.provider}:${item.bookId}`;
+      if (!mergedCandidates.has(key)) {
+        mergedCandidates.set(key, {
+          dramaId: item.bookId,
+          provider: item.provider,
+          title: item.title || '',
+          slug: item.slug || '',
+          description: item.description || '',
+          cover: item.cover || '',
+          chapterCount: Number(item.chapterCount) || 0,
+          genres: [],
+          updatedAt: item.updatedAt,
+        });
+      }
     }
   }
 
-  const sitemapSnapshot = getCachedSitemapUrlSnapshot(DEFAULT_SITE_ORIGIN);
-  const sitemapValidation = getSitemapValidationReport(DEFAULT_SITE_ORIGIN);
-  const activeDetailSet = new Set(sitemapSnapshot.detailLocs);
+  const builtSitemap =
+    auditSource === 'database'
+      ? buildSitemapSnapshotFromCatalog({
+          siteOrigin: origin,
+          dramas: dbDramas,
+          movies: dbMovies,
+          storeInCache: true,
+          expectedDbDramaCount: dbDramas.length,
+        })
+      : buildSitemapSnapshotFromCatalog({
+          siteOrigin: origin,
+          dramas: cachedCatalog.dramas,
+          movies: [],
+          extraTags: cachedCatalog.tags,
+          storeInCache: false,
+          expectedDbDramaCount: 0,
+        });
+
+  const sitemapValidation = builtSitemap.validation;
+  const activeDetailSet = new Set(builtSitemap.detailLocs);
 
   let rawDirtyDescriptionsDetected = 0;
   let dirtyAfterSanitizeCount = 0;
@@ -327,16 +438,33 @@ export async function runCatalogSeoAudit(
     .map(([provider, count]) => ({ provider, count }))
     .sort((a, b) => b.count - a.count);
 
+  const databaseRowsRead =
+    auditSource === 'database' ? dbDramas.length + dbMovies.length : 0;
+
   return {
     generatedAtIso: new Date().toISOString(),
     origin,
-    databaseEnabled: dbEnabled,
+    auditSource,
+    source: auditSource,
+    databaseEnabled: dbStatus.enabled,
+    connectionVerified: dbStatus.connectionVerified,
+    schemaVerified: dbStatus.schemaVerified,
+    cacheFallbackUsed,
+    fallbackUsed: cacheFallbackUsed,
+    dataSourceVerification: {
+      databaseRowsRead,
+      databaseQueriesSucceeded: auditSource === 'database',
+      cacheFallbackUsed,
+      sitemapGeneratedFromDatabase: auditSource === 'database',
+    },
     counts: {
       dbDramas: dbDramas.length,
       dbMovies: dbMovies.length,
       cachedDramas: cachedCatalog.dramas.length,
       uniqueCandidateDramas: mergedCandidates.size,
       homeCacheUniqueTitles: homeUniqueKeys.size,
+      staticUrls: builtSitemap.staticLocs.length,
+      detailUrls: builtSitemap.detailLocs.length,
     },
     quality: {
       rawDirtyDescriptionsDetected,
@@ -348,8 +476,8 @@ export async function runCatalogSeoAudit(
       invalidOrMissingPosterCount,
     },
     sitemapCoverage: {
-      activeStaticUrls: sitemapSnapshot.staticLocs.length,
-      activeDetailUrls: sitemapSnapshot.detailLocs.length,
+      activeStaticUrls: builtSitemap.staticLocs.length,
+      activeDetailUrls: builtSitemap.detailLocs.length,
       missingOrFilteredDramaCandidates,
       exclusionBreakdown,
       sampleExcluded,
@@ -364,3 +492,4 @@ export async function runCatalogSeoAudit(
     },
   };
 }
+

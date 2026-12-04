@@ -62,6 +62,7 @@ import {
   registerEmailAccountInDb,
   removeActiveVisitorSessionInDb,
   resolveDramaBySlugFromDb,
+  sanitizeDbErrorMessage,
   startWatchSessionInDb,
   syncUserWithStatusInDb,
   toggleFavoriteInDb,
@@ -104,7 +105,7 @@ import {
   clearSitemapServiceCache,
   registerSitemapRoutes,
 } from './server/sitemapService.ts';
-import { runCatalogSeoAudit } from './server/seoAudit.ts';
+import { runCatalogSeoAudit, SeoAuditDatabaseError } from './server/seoAudit.ts';
 import {
   getLk21Detail,
   getLk21Episodes,
@@ -9410,24 +9411,32 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
     }
   });
 
-  app.get('/api/seo/audit-report', async (req: Request, res: Response) => {
+  app.get('/api/seo/audit-report', async (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     try {
-      const warm = app.locals.warmSitemapCache as
-        | (() => Promise<unknown>)
-        | undefined;
-      if (warm) {
-        await warm().catch(() => null);
-      }
-      const report = await runCatalogSeoAudit(DEFAULT_SITE_ORIGIN);
-      res.setHeader('Cache-Control', 'no-store');
+      const report = await runCatalogSeoAudit(DEFAULT_SITE_ORIGIN, {
+        source: 'database',
+        allowCacheFallback: false,
+      });
       res.json({ ok: true, ...report });
     } catch (err) {
+      const errorCode =
+        err instanceof SeoAuditDatabaseError ? err.code : 'DATABASE_UNAVAILABLE';
+      const connectionVerified =
+        err instanceof SeoAuditDatabaseError ? err.connectionVerified : false;
+      const schemaVerified =
+        err instanceof SeoAuditDatabaseError ? err.schemaVerified : false;
       res.status(500).json({
         ok: false,
-        error:
-          err instanceof Error
-            ? err.message
-            : 'Failed to generate catalog SEO audit report',
+        source: 'database',
+        auditSource: 'database',
+        databaseEnabled: false,
+        connectionVerified,
+        schemaVerified,
+        fallbackUsed: false,
+        cacheFallbackUsed: false,
+        errorCode,
+        error: sanitizeDbErrorMessage(err),
       });
     }
   });

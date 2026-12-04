@@ -99,6 +99,8 @@ export interface SitemapBuildStats {
 
 export interface SitemapValidationReport {
   valid: boolean;
+  xmlValid: boolean;
+  coverageValid: boolean;
   schemaVersion: number;
   builtAtIso: string;
   indexChildCount: number;
@@ -157,14 +159,81 @@ export function clearSitemapServiceCache(): void {
   sitemapBuildInFlight.clear();
 }
 
-export function getSitemapValidationReport(
-  siteOrigin = DEFAULT_SITE_ORIGIN
+const LOCAL_INVALID_SLUG_SET = new Set([
+  'series',
+  'watch-drama',
+  'hd-movie',
+  'unknown',
+  'null',
+  'undefined',
+  'none',
+  'error',
+  '404',
+]);
+
+function defaultCleanText(val: unknown, fallback = ''): string {
+  if (typeof val !== 'string') return fallback;
+  const trimmed = val.trim();
+  if (
+    !trimmed ||
+    trimmed === '<nil>' ||
+    trimmed.toLowerCase() === 'null' ||
+    trimmed.toLowerCase() === 'undefined'
+  ) {
+    return fallback;
+  }
+  return trimmed;
+}
+
+function defaultEscapeXml(val: string): string {
+  return String(val || '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uFFFE\uFFFF]/g, ' ')
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF]/g, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function defaultSlugifyTitle(title: string): string {
+  const slug = String(title || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+  return slug || 'series';
+}
+
+function defaultIsValidSitemapSlug(slug: string | undefined | null): boolean {
+  const clean = String(slug || '').trim().toLowerCase();
+  if (!clean || LOCAL_INVALID_SLUG_SET.has(clean)) return false;
+  if (/[\s/?#\\<>%"'`]/.test(clean)) return false;
+  if (LEGACY_SITEMAP_BLOCK_RE.test(clean)) return false;
+  return true;
+}
+
+const DEFAULT_SITEMAP_TEXT_DEPS: Pick<
+  SitemapServiceDeps,
+  'cleanText' | 'slugifyTitle' | 'escapeXml' | 'isValidSitemapSlug'
+> = {
+  cleanText: defaultCleanText,
+  slugifyTitle: defaultSlugifyTitle,
+  escapeXml: defaultEscapeXml,
+  isValidSitemapSlug: defaultIsValidSitemapSlug,
+};
+
+export function validateSitemapRecord(
+  record: SitemapCacheRecord | null | undefined,
+  options?: { expectedDbDramaCount?: number }
 ): SitemapValidationReport {
-  const record =
-    lastHealthySitemapCache.get(siteOrigin) || sitemapCache.get(siteOrigin);
   if (!record) {
     return {
-      valid: true,
+      valid: false,
+      xmlValid: false,
+      coverageValid: false,
       schemaVersion: SITEMAP_CACHE_SCHEMA_VERSION,
       builtAtIso: STATIC_ROUTES_REVISION_DATE,
       indexChildCount: SITEMAP_MAX_DRAMA_FILES + 1,
@@ -181,11 +250,12 @@ export function getSitemapValidationReport(
       watchUrlLeaks: 0,
       queryStringLeaks: 0,
       legacyBrandLeaks: 0,
-      errors: [],
+      errors: ['Sitemap snapshot has not been built'],
     };
   }
 
-  const errors: string[] = [];
+  const xmlErrors: string[] = [];
+  const coverageErrors: string[] = [];
   const allEntries = [...record.staticEntries, ...record.detailEntries];
   const seen = new Set<string>();
   let dupCount = 0;
@@ -198,7 +268,9 @@ export function getSitemapValidationReport(
     if (seen.has(entry.loc)) dupCount += 1;
     seen.add(entry.loc);
     if (/\/watch\/|\?ep=/i.test(entry.loc)) watchUrlLeaks += 1;
-    if (/\?/.test(entry.loc)) queryStringLeaks += 1;
+    if (/\?/.test(entry.loc) || SECRET_OR_INTERNAL_URL_RE.test(entry.loc)) {
+      queryStringLeaks += 1;
+    }
     if (LEGACY_SITEMAP_BLOCK_RE.test(entry.loc)) legacyBrandLeaks += 1;
     if (entry.image?.loc) {
       if (!entry.image.caption || !entry.image.caption.trim()) {
@@ -228,19 +300,33 @@ export function getSitemapValidationReport(
   }
 
   if (maxPartUrls > SITEMAP_GOOGLE_PROTOCOL_MAX_URLS) {
-    errors.push(`Part URL count ${maxPartUrls} exceeds Google 50,000 limit`);
+    xmlErrors.push(`Part URL count ${maxPartUrls} exceeds Google 50,000 limit`);
   }
   if (maxPartXmlBytes > 50 * 1024 * 1024) {
-    errors.push(`Part XML size ${maxPartXmlBytes} bytes exceeds 50 MB limit`);
+    xmlErrors.push(`Part XML size ${maxPartXmlBytes} bytes exceeds 50 MB limit`);
   }
-  if (dupCount > 0) errors.push(`${dupCount} duplicate <loc> entries found`);
-  if (watchUrlLeaks > 0) errors.push(`${watchUrlLeaks} /watch/ URL leaks found`);
-  if (queryStringLeaks > 0) errors.push(`${queryStringLeaks} query string URLs found`);
-  if (legacyBrandLeaks > 0) errors.push(`${legacyBrandLeaks} legacy brand references found`);
-  if (missingCaptionCount > 0) errors.push(`${missingCaptionCount} images missing clean caption`);
+  if (dupCount > 0) xmlErrors.push(`${dupCount} duplicate <loc> entries found`);
+  if (watchUrlLeaks > 0) xmlErrors.push(`${watchUrlLeaks} /watch/ URL leaks found`);
+  if (queryStringLeaks > 0) xmlErrors.push(`${queryStringLeaks} query string or token URLs found`);
+  if (legacyBrandLeaks > 0) xmlErrors.push(`${legacyBrandLeaks} legacy brand references found`);
+  if (missingCaptionCount > 0) xmlErrors.push(`${missingCaptionCount} images missing clean caption`);
+
+  const expectedDbDramaCount = Math.max(0, options?.expectedDbDramaCount ?? 0);
+  if (record.staticEntries.length === 0) {
+    coverageErrors.push('Sitemap static URLs are empty.');
+  }
+  if (expectedDbDramaCount > 0 && record.detailEntries.length === 0) {
+    coverageErrors.push('Database contains catalog rows but sitemap detail URLs are empty.');
+  }
+
+  const errors = [...xmlErrors, ...coverageErrors];
+  const xmlValid = xmlErrors.length === 0;
+  const coverageValid = coverageErrors.length === 0;
 
   return {
     valid: errors.length === 0,
+    xmlValid,
+    coverageValid,
     schemaVersion: record.schemaVersion,
     builtAtIso: record.builtAtIso,
     indexChildCount: SITEMAP_MAX_DRAMA_FILES + 1,
@@ -259,6 +345,15 @@ export function getSitemapValidationReport(
     legacyBrandLeaks,
     errors,
   };
+}
+
+export function getSitemapValidationReport(
+  siteOrigin = DEFAULT_SITE_ORIGIN,
+  options?: { expectedDbDramaCount?: number }
+): SitemapValidationReport {
+  const record =
+    lastHealthySitemapCache.get(siteOrigin) || sitemapCache.get(siteOrigin);
+  return validateSitemapRecord(record, options);
 }
 
 export function getCachedSitemapUrlSnapshot(
@@ -810,6 +905,316 @@ function buildLegacySitemapPartXmlString(
   escapeXml: (val: string) => string
 ): string {
   return buildStaticUrlsetXmlString(partEntries, escapeXml);
+}
+
+export interface BuildSitemapFromCatalogInput {
+  siteOrigin?: string;
+  dramas: Array<{
+    title: string;
+    slug?: string;
+    dramaId?: string;
+    bookId?: string;
+    provider: ProviderName | string;
+    cover?: string;
+    description?: string;
+    chapterCount?: number;
+    genres?: string[];
+    updatedAt?: number | string;
+  }>;
+  movies?: Array<{
+    slug: string;
+    title: string;
+    cover: string;
+    description?: string;
+    updatedAt?: number | string;
+  }>;
+  extraTags?: string[];
+  storeInCache?: boolean;
+  expectedDbDramaCount?: number;
+}
+
+export function buildSitemapSnapshotFromCatalog(
+  input: BuildSitemapFromCatalogInput
+): {
+  staticLocs: string[];
+  detailLocs: string[];
+  validation: SitemapValidationReport;
+} {
+  const siteOrigin = input.siteOrigin || DEFAULT_SITE_ORIGIN;
+  const { cleanText, escapeXml, isValidSitemapSlug } = DEFAULT_SITEMAP_TEXT_DEPS;
+
+  const extraTagSet = new Set<string>(input.extraTags || []);
+  for (const d of input.dramas) {
+    if (!Array.isArray(d.genres)) continue;
+    for (const g of d.genres) {
+      const cleanTag = cleanText(g);
+      if (cleanTag && cleanTag.length <= 32 && !LEGACY_SITEMAP_BLOCK_RE.test(cleanTag)) {
+        extraTagSet.add(cleanTag);
+      }
+    }
+  }
+
+  const staticEntries = buildCoreStaticSitemapEntries(
+    siteOrigin,
+    Array.from(extraTagSet),
+    DEFAULT_SITEMAP_TEXT_DEPS
+  );
+
+  const seenDetailUrls = new Set<string>();
+  const detailEntries: SitemapUrlEntry[] = [];
+  const legacyEntries: SitemapUrlEntry[] = staticEntries.map((s) => ({
+    loc: s.loc,
+    changefreq: s.changefreq,
+    priority: s.priority,
+    lastmod: s.lastmod,
+  }));
+  const seenLegacy = new Set<string>(legacyEntries.map((e) => e.loc));
+  const buildStats: SitemapBuildStats = {
+    duplicatesRemoved: 0,
+    invalidUrlsFiltered: 0,
+    invalidImagesOmitted: 0,
+    fallbackCaptionsUsed: 0,
+  };
+
+  let dramaIdx = 0;
+  for (const row of input.dramas) {
+    const rawId = cleanText(row.dramaId ?? row.bookId);
+    const cleanTitle = cleanSynopsis(cleanText(row.title)) || cleanText(row.title);
+    const cleanSlug = resolveCanonicalDramaSlug({
+      title: cleanTitle,
+      slug: cleanText(row.slug),
+      bookId: rawId,
+      provider: row.provider,
+    });
+    const epCount = Math.max(0, Math.floor(Number(row.chapterCount) || 0));
+    const effectiveRawCover = cleanText(row.cover);
+    if (
+      !cleanTitle ||
+      cleanTitle.length < 2 ||
+      !isValidSitemapSlug(cleanSlug) ||
+      hasStrictLegacyProviderIdSuffix(cleanSlug) ||
+      LEGACY_ID_SUFFIX_SLUG_RE.test(cleanSlug) ||
+      epCount < 1 ||
+      !effectiveRawCover
+    ) {
+      buildStats.invalidUrlsFiltered += 1;
+      dramaIdx++;
+      continue;
+    }
+
+    const provSlug = getProviderRouteSlug(row.provider as ProviderName);
+    if (!isValidSitemapSlug(provSlug) || provSlug === 'lk21' || provSlug === 'lookseries') {
+      buildStats.invalidUrlsFiltered += 1;
+      dramaIdx++;
+      continue;
+    }
+
+    const encodedSlug = encodeURIComponent(cleanSlug);
+    const detailLoc = sanitizeSitemapLoc(
+      `${siteOrigin}/${provSlug}/detail/${encodedSlug}`,
+      siteOrigin
+    );
+    if (!detailLoc) {
+      buildStats.invalidUrlsFiltered += 1;
+      dramaIdx++;
+      continue;
+    }
+    if (seenDetailUrls.has(detailLoc)) {
+      buildStats.duplicatesRemoved += 1;
+      dramaIdx++;
+      continue;
+    }
+    seenDetailUrls.add(detailLoc);
+
+    const parsedUpdatedMs = parseSitemapTimestampMs(row.updatedAt);
+    const lastmod =
+      parsedUpdatedMs !== null
+        ? formatSitemapWibIso(parsedUpdatedMs, '') || undefined
+        : undefined;
+    const legacyDateLastmod =
+      parsedUpdatedMs !== null
+        ? formatSitemapLastmod(parsedUpdatedMs, '') || undefined
+        : undefined;
+    const googleImageLoc = resolveGooglebotImageLoc(effectiveRawCover);
+    const rawDesc = cleanSynopsis(cleanText(row.description));
+    const fullDesc = isRealVideoDescription(rawDesc, cleanTitle) ? rawDesc : '';
+    const safeImageTitle = cleanSynopsis(cleanTitle) || cleanTitle;
+    const isSafeImage = Boolean(googleImageLoc && googleImageLoc.length > 4);
+    if (!isSafeImage) {
+      buildStats.invalidImagesOmitted += 1;
+    } else if (!fullDesc) {
+      buildStats.fallbackCaptionsUsed += 1;
+    }
+    const captionDesc = isSafeImage
+      ? cleanImageCaption(fullDesc, cleanTitle, String(row.provider), false)
+      : '';
+    const priority = dramaIdx < 150 ? '0.9' : '0.8';
+
+    detailEntries.push({
+      loc: detailLoc,
+      changefreq: 'daily',
+      priority,
+      ...(lastmod ? { lastmod } : {}),
+      image:
+        isSafeImage && googleImageLoc
+          ? {
+              loc: googleImageLoc,
+              title: safeImageTitle,
+              caption: captionDesc,
+            }
+          : undefined,
+    });
+
+    if (!seenLegacy.has(detailLoc)) {
+      seenLegacy.add(detailLoc);
+      legacyEntries.push({
+        loc: detailLoc,
+        changefreq: 'daily',
+        priority,
+        ...(legacyDateLastmod ? { lastmod: legacyDateLastmod } : {}),
+      });
+    }
+    dramaIdx++;
+  }
+
+  let movieIdx = 0;
+  for (const m of input.movies || []) {
+    const cleanTitle = cleanSynopsis(cleanText(m.title)) || cleanText(m.title);
+    const cleanSlug = cleanText(m.slug).toLowerCase();
+    if (
+      !cleanTitle ||
+      cleanTitle.length < 2 ||
+      !isValidSitemapSlug(cleanSlug) ||
+      isMovieMarkedUnavailable(cleanSlug) ||
+      !cleanText(m.cover)
+    ) {
+      buildStats.invalidUrlsFiltered += 1;
+      movieIdx++;
+      continue;
+    }
+    const encodedSlug = encodeURIComponent(cleanSlug);
+    const detailLoc = sanitizeSitemapLoc(
+      `${siteOrigin}/movie/detail/${encodedSlug}`,
+      siteOrigin
+    );
+    if (!detailLoc) {
+      buildStats.invalidUrlsFiltered += 1;
+      movieIdx++;
+      continue;
+    }
+    if (seenDetailUrls.has(detailLoc)) {
+      buildStats.duplicatesRemoved += 1;
+      movieIdx++;
+      continue;
+    }
+    seenDetailUrls.add(detailLoc);
+
+    const parsedUpdatedMs = parseSitemapTimestampMs(m.updatedAt);
+    const lastmod =
+      parsedUpdatedMs !== null
+        ? formatSitemapWibIso(parsedUpdatedMs, '') || undefined
+        : undefined;
+    const legacyDateLastmod =
+      parsedUpdatedMs !== null
+        ? formatSitemapLastmod(parsedUpdatedMs, '') || undefined
+        : undefined;
+    const googleImageLoc = resolveGooglebotImageLoc(m.cover);
+    const rawDesc = cleanSynopsis(cleanText(m.description));
+    const fullDesc = isRealVideoDescription(rawDesc, cleanTitle) ? rawDesc : '';
+    const safeImageTitle = cleanSynopsis(cleanTitle) || cleanTitle;
+    const isSafeImage = Boolean(googleImageLoc && googleImageLoc.length > 4);
+    if (!isSafeImage) {
+      buildStats.invalidImagesOmitted += 1;
+    } else if (!fullDesc) {
+      buildStats.fallbackCaptionsUsed += 1;
+    }
+    const captionDesc = isSafeImage
+      ? cleanImageCaption(
+          fullDesc,
+          cleanTitle,
+          /^ls-/i.test(cleanSlug) ? 'LookSeries' : 'LK21',
+          true
+        )
+      : '';
+    const priority = movieIdx < 50 ? '0.9' : '0.85';
+
+    detailEntries.push({
+      loc: detailLoc,
+      changefreq: 'daily',
+      priority,
+      ...(lastmod ? { lastmod } : {}),
+      image:
+        isSafeImage && googleImageLoc
+          ? {
+              loc: googleImageLoc,
+              title: safeImageTitle,
+              caption: captionDesc,
+            }
+          : undefined,
+    });
+
+    if (!seenLegacy.has(detailLoc)) {
+      seenLegacy.add(detailLoc);
+      legacyEntries.push({
+        loc: detailLoc,
+        changefreq: 'daily',
+        priority,
+        ...(legacyDateLastmod ? { lastmod: legacyDateLastmod } : {}),
+      });
+    }
+    movieIdx++;
+  }
+
+  const { batchSize, totalParts } = computeDramaSitemapPagination(detailEntries.length);
+  const builtAt = Date.now();
+  const dramaPartXmls = new Map<number, string>();
+  for (let p = 1; p <= SITEMAP_MAX_DRAMA_FILES; p++) {
+    const { start, end } = getDramaSitemapSliceBounds(
+      detailEntries.length,
+      p,
+      SITEMAP_MAX_DRAMA_FILES
+    );
+    const slice = detailEntries.slice(start, end);
+    if (slice.length > 0) {
+      dramaPartXmls.set(p, buildDetailRichUrlsetXmlString(slice, escapeXml));
+    }
+  }
+
+  const record: SitemapCacheRecord = {
+    expiresAt: builtAt + SITEMAP_CACHE_TTL_MS,
+    staleUntil: builtAt + SITEMAP_STALE_TTL_MS,
+    version: getSitemapCatalogVersion(),
+    schemaVersion: SITEMAP_CACHE_SCHEMA_VERSION,
+    batchSize,
+    builtAtIso: STATIC_ROUTES_REVISION_DATE,
+    degraded: false,
+    staticEntries,
+    detailEntries,
+    totalDramaParts: totalParts,
+    legacyEntries,
+    stats: buildStats,
+    dramaPartXmls,
+    legacyPartXmls: new Map(),
+  };
+  record.indexXml = buildCompactIndexXmlString(record, siteOrigin, escapeXml);
+  record.staticXml = buildStaticUrlsetXmlString(staticEntries, escapeXml);
+
+  if (input.storeInCache !== false) {
+    sitemapCache.set(siteOrigin, record);
+    if (detailEntries.length > 0) {
+      lastHealthySitemapCache.set(siteOrigin, record);
+    } else {
+      lastHealthySitemapCache.delete(siteOrigin);
+    }
+  }
+
+  return {
+    staticLocs: staticEntries.map((e) => e.loc),
+    detailLocs: detailEntries.map((e) => e.loc),
+    validation: validateSitemapRecord(record, {
+      expectedDbDramaCount: input.expectedDbDramaCount,
+    }),
+  };
 }
 
 async function withSitemapTimeout<T>(

@@ -20,10 +20,35 @@ import {
   slugifyDramaTitle,
 } from '../src/utils/seo.ts';
 
+export { getDatabaseUrl };
+
 let pool: Pool | null = null;
+let poolConnectionString: string | null = null;
 let schemaReadyPromise: Promise<boolean> | null = null;
 let dbAvailable = false;
+let connectionVerified = false;
+let schemaVerified = false;
+let lastDbFailureReason: string | null = null;
 let sitemapCatalogVersion = 1;
+
+export interface DatabaseStatus {
+  enabled: boolean;
+  source: 'database' | 'none';
+  connectionVerified: boolean;
+  schemaVerified: boolean;
+  fallbackUsed: boolean;
+  reason: string | null;
+}
+
+export function sanitizeDbErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || 'Database error');
+  const redacted = raw
+    .replace(/postgres(?:ql)?:\/\/[^\s'"`]+/gi, '[REDACTED_DB_URL]')
+    .replace(/\b(password|pass|pwd|token|secret|api_key|apikey)\s*=\s*[^\s;&'"`]+/gi, '$1=[REDACTED]')
+    .replace(/:\S+@/g, ':[REDACTED]@')
+    .trim();
+  return redacted || 'Database error';
+}
 
 export function getSitemapCatalogVersion(): number {
   return sitemapCatalogVersion;
@@ -195,40 +220,213 @@ export function _setDbPoolForTest(customPool: Pool | null): void {
   testPoolOverride = customPool;
   if (customPool) {
     dbAvailable = true;
+    connectionVerified = true;
+    schemaVerified = true;
+    lastDbFailureReason = null;
     schemaReadyPromise = null;
   } else {
     dbAvailable = false;
+    connectionVerified = false;
+    schemaVerified = false;
+    lastDbFailureReason = null;
     schemaReadyPromise = null;
   }
 }
 
 export function getPool(): Pool | null {
   if (testPoolOverride) return testPoolOverride;
-  if (pool) return pool;
   const conn = getDatabaseUrl();
-  if (!conn) return null;
+  if (!conn) {
+    if (pool) {
+      void pool.end().catch(() => {});
+      pool = null;
+      poolConnectionString = null;
+    }
+    return null;
+  }
+  if (pool && poolConnectionString === conn) return pool;
+
+  if (pool && poolConnectionString !== conn) {
+    void pool.end().catch(() => {});
+    pool = null;
+    poolConnectionString = null;
+    dbAvailable = false;
+    connectionVerified = false;
+    schemaVerified = false;
+  }
 
   try {
     pool = new Pool(buildPoolConfig(conn));
+    poolConnectionString = conn;
     pool.on('error', (err) => {
       console.warn(
         '[PostgreSQL] Idle client pool error:',
-        err instanceof Error ? err.message : String(err)
+        sanitizeDbErrorMessage(err)
       );
     });
     return pool;
   } catch (err) {
-    console.warn(
-      '[PostgreSQL] Pool creation failed:',
-      err instanceof Error ? err.message : String(err)
-    );
+    lastDbFailureReason = `Pool creation failed: ${sanitizeDbErrorMessage(err)}`;
+    console.warn('[PostgreSQL] Pool creation failed:', sanitizeDbErrorMessage(err));
     pool = null;
+    poolConnectionString = null;
     return null;
   }
 }
 
+export function getDatabasePool(): Pool | null {
+  return getPool();
+}
+
 export function isDatabaseEnabled(): boolean {
-  return Boolean(testPoolOverride || getDatabaseUrl()) && dbAvailable;
+  return (
+    Boolean(testPoolOverride || getDatabaseUrl()) &&
+    dbAvailable &&
+    connectionVerified &&
+    schemaVerified
+  );
+}
+
+export function getDatabaseStatus(): DatabaseStatus {
+  const hasConfig = Boolean(testPoolOverride || getDatabaseUrl());
+  if (isDatabaseEnabled()) {
+    return {
+      enabled: true,
+      source: 'database',
+      connectionVerified: true,
+      schemaVerified: true,
+      fallbackUsed: false,
+      reason: null,
+    };
+  }
+  return {
+    enabled: false,
+    source: 'none',
+    connectionVerified,
+    schemaVerified,
+    fallbackUsed: false,
+    reason: !hasConfig
+      ? 'DATABASE_URL is missing'
+      : lastDbFailureReason || 'Database connection has not been verified',
+  };
+}
+
+async function verifyRequiredSchemaReadOnly(
+  runQuery: <T extends QueryResultRow = QueryResultRow>(
+    sql: string,
+    params?: unknown[]
+  ) => Promise<QueryResult<T>>
+): Promise<void> {
+  if (!testPoolOverride) {
+    const regRes = await runQuery<{
+      drama_catalog: string | null;
+      movies: string | null;
+    }>(
+      `SELECT to_regclass('public.drama_catalog') AS drama_catalog, to_regclass('public.movies') AS movies`
+    );
+    const row = regRes.rows?.[0];
+    if (!row?.drama_catalog || !row?.movies) {
+      throw new Error(
+        `Required database tables missing (drama_catalog=${Boolean(row?.drama_catalog)}, movies=${Boolean(row?.movies)})`
+      );
+    }
+  }
+  await runQuery(
+    `SELECT drama_id, provider, slug, title, description, cover, chapter_count, genres, updated_at FROM drama_catalog LIMIT 0`
+  );
+  await runQuery(
+    `SELECT slug, title, synopsis, cover, cover_hz, poster, movie_type, genres, updated_at, is_available, detail_verified FROM movies LIMIT 0`
+  );
+}
+
+export async function verifyDatabaseConnection(options?: {
+  allowSchemaCreation?: boolean;
+}): Promise<DatabaseStatus> {
+  const hasConfig = Boolean(testPoolOverride || getDatabaseUrl());
+  if (!hasConfig) {
+    dbAvailable = false;
+    connectionVerified = false;
+    schemaVerified = false;
+    lastDbFailureReason = 'DATABASE_URL is missing';
+    return getDatabaseStatus();
+  }
+
+  const activePool = getDatabasePool();
+  if (!activePool) {
+    dbAvailable = false;
+    connectionVerified = false;
+    schemaVerified = false;
+    lastDbFailureReason = lastDbFailureReason || 'Database pool initialization failed';
+    return getDatabaseStatus();
+  }
+
+  let client: PoolClient | null = null;
+  let step: 'connect' | 'ping' | 'schema' = 'connect';
+  try {
+    const hasConnect = typeof activePool.connect === 'function';
+    if (hasConnect) {
+      client = await activePool.connect();
+    }
+    const runQuery = <T extends QueryResultRow = QueryResultRow>(
+      sql: string,
+      params: unknown[] = []
+    ): Promise<QueryResult<T>> =>
+      client
+        ? client.query<T>(sql, params)
+        : activePool.query<T>(sql, params);
+
+    step = 'ping';
+    const pingRes = await runQuery<{ ok?: number }>('SELECT 1 AS ok');
+    if (!pingRes || !Array.isArray(pingRes.rows) || pingRes.rows.length === 0) {
+      throw new Error('SELECT 1 verification returned empty result');
+    }
+    connectionVerified = true;
+
+    step = 'schema';
+    if (options?.allowSchemaCreation && !testPoolOverride) {
+      for (const stmt of SCHEMA_STATEMENTS) {
+        await runQuery(stmt);
+      }
+    }
+    await verifyRequiredSchemaReadOnly(runQuery);
+
+    schemaVerified = true;
+    dbAvailable = true;
+    lastDbFailureReason = null;
+    return {
+      enabled: true,
+      source: 'database',
+      connectionVerified: true,
+      schemaVerified: true,
+      fallbackUsed: false,
+      reason: null,
+    };
+  } catch (err) {
+    const safeMsg = sanitizeDbErrorMessage(err);
+    dbAvailable = false;
+    if (step === 'schema') {
+      schemaVerified = false;
+      lastDbFailureReason = `Schema verification failed: ${safeMsg}`;
+    } else {
+      connectionVerified = false;
+      schemaVerified = false;
+      lastDbFailureReason = `Database connection failed: ${safeMsg}`;
+    }
+    return {
+      enabled: false,
+      source: 'none',
+      connectionVerified,
+      schemaVerified,
+      fallbackUsed: false,
+      reason: lastDbFailureReason,
+    };
+  } finally {
+    try {
+      client?.release();
+    } catch {
+      // Ignore release errors on broken connections
+    }
+  }
 }
 
 async function requirePointsDbPool(): Promise<Pool> {
@@ -265,15 +463,40 @@ export async function dbQuery<T extends QueryResultRow = QueryResultRow>(
       }
       if (isTransientPoolError(err)) {
         dbAvailable = false;
+        connectionVerified = false;
       }
-      console.warn(
-        '[PostgreSQL] Query error:',
-        err instanceof Error ? err.message : String(err)
-      );
+      console.warn('[PostgreSQL] Query error:', sanitizeDbErrorMessage(err));
       return null;
     }
   }
   return null;
+}
+
+async function dbQueryStrict<T extends QueryResultRow = QueryResultRow>(
+  sql: string,
+  params: unknown[] = [],
+  contextLabel = 'query'
+): Promise<QueryResult<T>> {
+  const status = await verifyDatabaseConnection({ allowSchemaCreation: false });
+  if (!status.enabled) {
+    throw new Error(status.reason || 'Database is not available');
+  }
+  const activePool = getDatabasePool();
+  if (!activePool) {
+    throw new Error('Database pool is unavailable');
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await activePool.query<T>(sql, params);
+    } catch (err) {
+      if (attempt === 0 && isTransientPoolError(err)) {
+        await new Promise((r) => setTimeout(r, 140));
+        continue;
+      }
+      throw new Error(`${contextLabel} failed: ${sanitizeDbErrorMessage(err)}`);
+    }
+  }
+  throw new Error(`${contextLabel} failed`);
 }
 
 const SCHEMA_STATEMENTS: string[] = [
@@ -833,40 +1056,43 @@ const SCHEMA_STATEMENTS: string[] = [
 export async function ensureDatabaseReady(): Promise<boolean> {
   if (testPoolOverride) {
     dbAvailable = true;
+    connectionVerified = true;
+    schemaVerified = true;
+    lastDbFailureReason = null;
     return true;
   }
   const activePool = getPool();
   if (!activePool) {
     dbAvailable = false;
+    connectionVerified = false;
+    schemaVerified = false;
     return false;
   }
-  if (dbAvailable) return true;
+  if (isDatabaseEnabled()) return true;
   if (schemaReadyPromise) return schemaReadyPromise;
 
   schemaReadyPromise = (async () => {
-    let client: PoolClient | null = null;
     try {
-      client = await activePool.connect();
-      await client.query('SELECT 1');
-      for (const stmt of SCHEMA_STATEMENTS) {
-        await client.query(stmt);
+      const status = await verifyDatabaseConnection({ allowSchemaCreation: true });
+      if (status.enabled) {
+        console.log('[PostgreSQL] Connected and schema + indexes verified.');
+        return true;
       }
-      dbAvailable = true;
-      console.log('[PostgreSQL] Connected and schema + indexes verified.');
-      return true;
-    } catch (err) {
-      dbAvailable = false;
       console.warn(
         '[PostgreSQL] Initialization failed:',
-        err instanceof Error ? err.message : String(err)
+        status.reason || 'Database verification failed'
+      );
+      return false;
+    } catch (err) {
+      dbAvailable = false;
+      connectionVerified = false;
+      schemaVerified = false;
+      console.warn(
+        '[PostgreSQL] Initialization failed:',
+        sanitizeDbErrorMessage(err)
       );
       return false;
     } finally {
-      try {
-        client?.release();
-      } catch {
-        // Ignore release error on broken client
-      }
       schemaReadyPromise = null;
     }
   })();
@@ -3496,25 +3722,15 @@ export interface SitemapCatalogDbRow {
   updatedAt: number;
 }
 
-export async function listCatalogForSitemapResultFromDb(limit = 500000): Promise<{
+export async function listCatalogForSitemapResultFromDb(
+  limit = 500000,
+  options?: { strict?: boolean }
+): Promise<{
   ok: boolean;
   rows: SitemapCatalogDbRow[];
 }> {
   const safeLimit = Math.min(1_000_000, Math.max(1, Math.floor(limit)));
-  const res = await dbQuery<{
-    slug: string;
-    drama_id: string;
-    provider: string;
-    title: string;
-    description: string;
-    cover: string;
-    chapter_count: number;
-    genres: string[];
-    drama_json?: Record<string, unknown> | null;
-    drama_json_ts?: string | null;
-    updated_at: Date;
-  }>(
-    `SELECT slug, drama_id, provider, title, description, cover, chapter_count, genres, updated_at,
+  const sql = `SELECT slug, drama_id, provider, title, description, cover, chapter_count, genres, updated_at,
             COALESCE(
               NULLIF(drama_json->>'publishTime', ''),
               NULLIF(drama_json->>'publishedAt', ''),
@@ -3533,9 +3749,23 @@ export async function listCatalogForSitemapResultFromDb(limit = 500000): Promise
        AND COALESCE(chapter_count, 0) >= 1
        AND (COALESCE(TRIM(cover), '') <> '' OR COALESCE(TRIM(description), '') <> '')
      ORDER BY popularity_score DESC, updated_at DESC
-     LIMIT $1`,
-    [safeLimit]
-  );
+     LIMIT $1`;
+  type CatalogQueryRow = {
+    slug: string;
+    drama_id: string;
+    provider: string;
+    title: string;
+    description: string;
+    cover: string;
+    chapter_count: number;
+    genres: string[];
+    drama_json?: Record<string, unknown> | null;
+    drama_json_ts?: string | null;
+    updated_at: Date;
+  };
+  const res = options?.strict
+    ? await dbQueryStrict<CatalogQueryRow>(sql, [safeLimit], 'listCatalogForSitemapFromDb')
+    : await dbQuery<CatalogQueryRow>(sql, [safeLimit]);
   if (!res) return { ok: false, rows: [] };
   const invalidSlugs = new Set(['watch-drama', 'series', 'drama', 'short-drama', 'unknown', 'null', 'undefined']);
   const parseCandidateTs = (raw: unknown): number | null => {
@@ -3604,9 +3834,10 @@ export async function listCatalogForSitemapResultFromDb(limit = 500000): Promise
 }
 
 export async function listCatalogForSitemapFromDb(
-  limit = 2000
+  limit = 2000,
+  options?: { strict?: boolean }
 ): Promise<SitemapCatalogDbRow[]> {
-  const { rows } = await listCatalogForSitemapResultFromDb(limit);
+  const { rows } = await listCatalogForSitemapResultFromDb(limit, options);
   return rows;
 }
 
@@ -4370,7 +4601,10 @@ export async function findMovieEpisodeByVidOrSlugFromDb(
   };
 }
 
-export async function listMoviesForSitemapFromDb(limit = 2000): Promise<
+export async function listMoviesForSitemapFromDb(
+  limit = 2000,
+  options?: { strict?: boolean }
+): Promise<
   Array<{
     slug: string;
     title: string;
@@ -4382,19 +4616,7 @@ export async function listMoviesForSitemapFromDb(limit = 2000): Promise<
   }>
 > {
   const safeLimit = Math.min(1_000_000, Math.max(1, Math.floor(limit)));
-  const res = await dbQuery<{
-    slug: string;
-    title: string;
-    synopsis?: string;
-    description?: string;
-    cover: string;
-    cover_hz: string;
-    poster: string;
-    movie_type: string;
-    genres: string[];
-    updated_at: Date;
-  }>(
-    `SELECT slug, title, synopsis, cover, cover_hz, poster, movie_type, genres, updated_at
+  const sql = `SELECT slug, title, synopsis, cover, cover_hz, poster, movie_type, genres, updated_at
      FROM movies
      WHERE is_available = TRUE
        AND COALESCE(TRIM(slug), '') <> ''
@@ -4412,9 +4634,22 @@ export async function listMoviesForSitemapFromDb(limit = 2000): Promise<
          OR providers_json <> '[]'::jsonb
        )
      ORDER BY detail_verified DESC, popularity_score DESC, updated_at DESC
-     LIMIT $1`,
-    [safeLimit]
-  );
+     LIMIT $1`;
+  type MovieQueryRow = {
+    slug: string;
+    title: string;
+    synopsis?: string;
+    description?: string;
+    cover: string;
+    cover_hz: string;
+    poster: string;
+    movie_type: string;
+    genres: string[];
+    updated_at: Date;
+  };
+  const res = options?.strict
+    ? await dbQueryStrict<MovieQueryRow>(sql, [safeLimit], 'listMoviesForSitemapFromDb')
+    : await dbQuery<MovieQueryRow>(sql, [safeLimit]);
   if (!res) return [];
   const invalidSlugs = new Set(['hd-movie', 'movie', 'unknown', 'null', 'undefined']);
   return res.rows

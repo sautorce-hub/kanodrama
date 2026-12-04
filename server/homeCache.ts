@@ -1565,16 +1565,16 @@ async function buildHomePayloadFromUpstream(
 }
 
 function hasAnyItems(p: {
-  heroSpotlights: CachedDramaItem[];
-  trendingTop: CachedDramaItem[];
-  hotReleases: CachedDramaItem[];
-  catalogGrid: CachedDramaItem[];
+  heroSpotlights?: CachedDramaItem[];
+  trendingTop?: CachedDramaItem[];
+  hotReleases?: CachedDramaItem[];
+  catalogGrid?: CachedDramaItem[];
 }): boolean {
   return (
-    p.heroSpotlights.length > 0 ||
-    p.trendingTop.length > 0 ||
-    p.hotReleases.length > 0 ||
-    p.catalogGrid.length > 0
+    (Array.isArray(p?.heroSpotlights) && p.heroSpotlights.length > 0) ||
+    (Array.isArray(p?.trendingTop) && p.trendingTop.length > 0) ||
+    (Array.isArray(p?.hotReleases) && p.hotReleases.length > 0) ||
+    (Array.isArray(p?.catalogGrid) && p.catalogGrid.length > 0)
   );
 }
 
