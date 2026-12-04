@@ -13,6 +13,7 @@ import {
   isPgSslRequired,
   resolveAccountLevelStatus,
 } from './config.ts';
+import { getProviderRouteSlug } from '../src/constants/providerLogos.ts';
 import {
   extractLegacySlugLookupCandidates,
   isCanonicalProviderDisambiguatedSlug,
@@ -3323,11 +3324,15 @@ export async function upsertDramaCatalogBatchInDb(
               provider: item.provider,
             });
       const escapedBase = effectiveBaseSlug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const truncatedBase = effectiveBaseSlug.slice(0, 74).replace(/-+$/g, '');
+      const escapedTruncBase = truncatedBase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const prevCleanSlug = String(prevRow?.slug || '').trim().toLowerCase();
       const prevIsCleanCollision =
         Boolean(prevCleanSlug) &&
         (prevCleanSlug === effectiveBaseSlug ||
           new RegExp(`^${escapedBase}-([2-9]|[1-9]\\d{1,2})$`).test(prevCleanSlug) ||
+          (truncatedBase.length >= 8 &&
+            new RegExp(`^${escapedTruncBase}-([2-9]|[1-9]\\d{1,2})$`).test(prevCleanSlug)) ||
           isCanonicalProviderDisambiguatedSlug(prevCleanSlug, item.provider));
 
       // Keep clean title slug by default; only append disambiguation on genuine title collision
@@ -3345,7 +3350,7 @@ export async function upsertDramaCatalogBatchInDb(
       ) {
         let resolvedCollisionSlug = '';
         for (let collisionNum = 2; collisionNum <= 999; collisionNum += 1) {
-          const numberedSlug = `${effectiveBaseSlug.slice(0, 74)}-${collisionNum}`;
+          const numberedSlug = `${truncatedBase || effectiveBaseSlug.slice(0, 74)}-${collisionNum}`;
           const numCheck = await activePool.query<{ drama_id: string; provider: string }>(
             `SELECT drama_id, provider FROM drama_catalog WHERE LOWER(slug) = $1 LIMIT 1`,
             [numberedSlug]
@@ -3360,8 +3365,13 @@ export async function upsertDramaCatalogBatchInDb(
           }
         }
         if (!resolvedCollisionSlug) {
-          const fallbackHash = item.dramaId.toLowerCase().replace(/[^a-z0-9]/g, '').slice(-6) || 'alt';
-          resolvedCollisionSlug = `${effectiveBaseSlug.slice(0, 70)}-${fallbackHash}`;
+          const provSlug = getProviderRouteSlug(item.provider);
+          const rawToken = item.dramaId.toLowerCase().replace(/[^a-z0-9]/g, '');
+          const fallbackToken = (rawToken.slice(-8) || 'alt').padStart(2, '0');
+          const suffix = `-${provSlug}-${fallbackToken}`;
+          const maxBase = Math.max(8, Math.min(72, 110 - suffix.length));
+          const prefixBase = effectiveBaseSlug.slice(0, maxBase).replace(/-+$/g, '') || 'series';
+          resolvedCollisionSlug = `${prefixBase}${suffix}`;
         }
         candidateSlug = resolvedCollisionSlug;
       }
@@ -3378,12 +3388,16 @@ export async function upsertDramaCatalogBatchInDb(
         !prevCleanSlug.startsWith('__cleanup_tmp_')
           ? Array.from(new Set([...existingPrevSlugs, prevCleanSlug])).slice(-20)
           : existingPrevSlugs;
+      const verifiedRating =
+        typeof item.rating === 'number' && Number.isFinite(item.rating) && item.rating > 0
+          ? Number(Math.min(5, Math.max(0.1, item.rating)).toFixed(2))
+          : undefined;
       const dramaWithSlug = {
         ...item.dramaJson,
         slug: candidateSlug,
         ...(mergedPrevSlugs.length > 0 ? { previousSlugs: mergedPrevSlugs } : {}),
         status: item.status,
-        rating: item.rating,
+        ...(verifiedRating !== undefined ? { rating: verifiedRating } : {}),
       };
 
       const upsertRes = await activePool.query<{
@@ -3405,11 +3419,11 @@ export async function upsertDramaCatalogBatchInDb(
            genres = CASE WHEN cardinality(EXCLUDED.genres) > 0 THEN EXCLUDED.genres ELSE drama_catalog.genres END,
            status = EXCLUDED.status,
            popularity_score = GREATEST(drama_catalog.popularity_score, EXCLUDED.popularity_score),
-           rating = EXCLUDED.rating,
+           rating = CASE WHEN EXCLUDED.rating > 0 THEN EXCLUDED.rating ELSE drama_catalog.rating END,
            play_count = COALESCE(EXCLUDED.play_count, drama_catalog.play_count),
            is_vip = EXCLUDED.is_vip,
            drama_json = jsonb_set(
-             EXCLUDED.drama_json,
+             COALESCE(drama_catalog.drama_json, '{}'::jsonb) || EXCLUDED.drama_json,
              '{slug}',
              to_jsonb(EXCLUDED.slug),
              true
@@ -3427,7 +3441,7 @@ export async function upsertDramaCatalogBatchInDb(
           item.genres,
           item.status,
           Math.max(0, Math.floor(item.popularityScore)),
-          Math.min(5, Math.max(3.5, Number(item.rating) || 4.8)),
+          verifiedRating ?? 0,
           item.playCount ? item.playCount.slice(0, 64) : null,
           item.isVip,
           JSON.stringify(dramaWithSlug),
@@ -3755,11 +3769,14 @@ export async function filterCatalogFromDb(input: {
         bookId,
         provider,
       });
+      const numericRating = Number(r.rating);
       return {
         ...json,
         slug: canonicalSlug,
         status: r.status,
-        rating: Number(r.rating) || 4.8,
+        ...(Number.isFinite(numericRating) && numericRating > 0
+          ? { rating: numericRating }
+          : {}),
       };
     }),
     total,

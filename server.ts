@@ -158,7 +158,9 @@ import {
   cleanImageCaption,
   cleanSeoDescription,
   cleanSynopsis,
+  detectDirtyText,
   hasStrictLegacyProviderIdSuffix,
+  hasVerifiedSubIndoLabel,
   isPredominantlyEnglishDramaMetadata,
   resolveCanonicalDramaSlug,
   resolveDramaSeoDescriptionFields,
@@ -219,9 +221,49 @@ interface SsrDrama {
   year?: string | number;
   area?: string;
   director?: string;
+  duration?: string;
+  seoSummaryId?: string;
+  seoDisambiguator?: string;
+  hasSubIndo?: boolean;
+  rating?: number;
   isVip: boolean;
   provider: SsrProviderName;
   updatedAt?: number | string;
+}
+
+function extractVerifiedSsrFields(cached: Record<string, unknown>): {
+  status?: string;
+  year?: string | number;
+  area?: string;
+  director?: string;
+  duration?: string;
+  seoSummaryId?: string;
+  seoDisambiguator?: string;
+  hasSubIndo?: boolean;
+  rating?: number;
+} {
+  const yearVal = cached.year ?? cached.releaseYear ?? cached.release_year;
+  const rawSummary = typeof cached.seoSummaryId === 'string' ? cached.seoSummaryId.trim() : '';
+  const seoSummaryId =
+    rawSummary && !detectDirtyText(rawSummary).dirty ? rawSummary : undefined;
+  const rawRating = typeof cached.rating === 'number' ? cached.rating : undefined;
+  return {
+    status: cleanText(cached.status) || undefined,
+    year:
+      typeof yearVal === 'number' || typeof yearVal === 'string'
+        ? yearVal
+        : undefined,
+    area: cleanText(cached.area ?? cached.country) || undefined,
+    director: cleanText(cached.director) || undefined,
+    duration: cleanText(cached.duration) || undefined,
+    seoSummaryId,
+    seoDisambiguator: cleanText(cached.seoDisambiguator) || undefined,
+    hasSubIndo: typeof cached.hasSubIndo === 'boolean' ? cached.hasSubIndo : undefined,
+    rating:
+      rawRating !== undefined && Number.isFinite(rawRating) && rawRating > 0
+        ? rawRating
+        : undefined,
+  };
 }
 
 interface SsrEpisode {
@@ -2658,17 +2700,42 @@ function injectDramaSeoIntoHtml(
       lang: effectiveLang,
       tags: drama.tags,
     });
+  const disambiguator = cleanSeoDescription(drama.seoDisambiguator || '');
+  const titleWithDisambig =
+    disambiguator &&
+    !drama.title.toLowerCase().includes(disambiguator.toLowerCase())
+      ? `${drama.title} (${disambiguator})`
+      : drama.title;
   const normalizedDrama: SsrDrama = {
     ...drama,
     slug,
     description: seriesDescription,
+    ...(typeof drama.rating === 'number' && drama.rating > 0
+      ? { rating: drama.rating }
+      : { rating: undefined }),
   };
   const ogImage = toAbsoluteImageUrl(drama.cover || DEFAULT_OG_IMAGE_PATH, brandOrigin);
   const providerDisplay = formatProviderDisplayName(drama.provider);
+  const explicitNoSubIndo = drama.hasSubIndo === false;
+  const hasVerifiedSub =
+    typeof drama.hasSubIndo === 'boolean'
+      ? drama.hasSubIndo
+      : hasVerifiedSubIndoLabel({
+          tags: drama.tags,
+          title: drama.title,
+        });
   const keywordsList = [
     drama.title,
-    isId ? `Nonton ${drama.title} Sub Indo` : `Watch ${drama.title} HD online`,
-    isId ? `Streaming Drama ${drama.title}` : `Nonton ${drama.title} Sub Indo`,
+    isId
+      ? explicitNoSubIndo
+        ? `Nonton ${drama.title} HD`
+        : `Nonton ${drama.title} Sub Indo`
+      : `Watch ${drama.title} HD online`,
+    isId
+      ? `Streaming Drama ${drama.title}`
+      : explicitNoSubIndo
+        ? `${drama.title} Full Series`
+        : `Nonton ${drama.title} Sub Indo`,
     isId ? `Sinopsis ${drama.title}` : `${drama.title} Synopsis`,
     isId ? `${drama.title} Episode Lengkap` : `${drama.title} Full Episodes`,
     isId ? `Watch ${drama.title} Online` : `Watch ${drama.title} Full Series`,
@@ -2689,7 +2756,7 @@ function injectDramaSeoIntoHtml(
     lang: effectiveLang,
     origin: brandOrigin,
     pathname: pageCanonicalPath,
-    title: drama.title,
+    title: titleWithDisambig,
     description:
       isWatchRoute || safeEp > 1 ? episodeDescription : seriesDescription,
     providerName: drama.provider,
@@ -2697,6 +2764,8 @@ function injectDramaSeoIntoHtml(
     episodeNumber: isWatchRoute || safeEp > 1 ? safeEp : undefined,
     episodeTitle: isWatchRoute || safeEp > 1 ? activeEpisode?.title : undefined,
     tags: drama.tags,
+    hasVerifiedSubIndo:
+      typeof drama.hasSubIndo === 'boolean' ? drama.hasSubIndo : undefined,
     keywords: keywordsList,
     image: ogImage,
   });
@@ -3033,19 +3102,27 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
     providerName: drama.provider,
     isMovie: false,
   });
-  const needsIdContextSummary = isPredominantlyEnglishDramaMetadata({
-    title: drama.title,
-    description: cleanSeoDescription(cleanText(drama.description)),
-    tags: drama.tags,
-    protagonist: drama.protagonist,
-    area: drama.area,
-  });
-  const idContextSummary = needsIdContextSummary
+  const cleanedRawSynopsis = cleanSeoDescription(cleanText(drama.description));
+  const persistedIdSummary =
+    typeof drama.seoSummaryId === 'string' &&
+    drama.seoSummaryId.trim().length > 0 &&
+    !detectDirtyText(drama.seoSummaryId).dirty
+      ? drama.seoSummaryId.trim()
+      : '';
+  const needsIdContextSummary =
+    isPredominantlyEnglishDramaMetadata({
+      title: drama.title,
+      description: cleanedRawSynopsis,
+      tags: drama.tags,
+      protagonist: drama.protagonist,
+      area: drama.area,
+    }) || (!cleanedRawSynopsis && Boolean(persistedIdSummary));
+  const generatedIdSummary = needsIdContextSummary
     ? buildUniqueIndonesianDetailSummary({
         title: drama.title,
         slug,
         providerName: drama.provider,
-        description: cleanSeoDescription(cleanText(drama.description)),
+        description: cleanedRawSynopsis,
         genres: drama.tags,
         episodeCount: epCount,
         status: drama.status,
@@ -3059,7 +3136,21 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
               .filter(Boolean)
           : undefined,
         isMovie: false,
+        hasVerifiedSubIndo: drama.hasSubIndo,
       })
+    : null;
+  const idContextSummary = needsIdContextSummary
+    ? persistedIdSummary
+      ? {
+          heading:
+            generatedIdSummary?.heading ||
+            `Ringkasan & Info Drama ${drama.title}`,
+          paragraphs: persistedIdSummary
+            .split(/\n{2,}/)
+            .map((p) => p.trim())
+            .filter(Boolean),
+        }
+      : generatedIdSummary
     : null;
   const ssrIdSummaryHtml = idContextSummary
     ? `<section class="kd-id-summary" aria-label="Ringkasan Bahasa Indonesia"><h2>${escapeHtmlAttr(
@@ -3095,12 +3186,26 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
           .join('')}</ul></section>`
       : '';
 
+  const ssrMetaDuration = cleanText(drama.duration) || dLabels.epDuration;
+  const ssrSubLabel = explicitNoSubIndo
+    ? ''
+    : hasVerifiedSub && isId
+      ? 'Sub Indo'
+      : dLabels.subs;
+  const ssrMetaLine = [
+    `<a href="${brandOrigin}/provider/${provSlug}">${escapeHtmlAttr(drama.provider)}</a>`,
+    `${epCount} ${escapeHtmlAttr(dLabels.episodesUnit)}`,
+    ...(drama.status ? [escapeHtmlAttr(drama.status)] : []),
+    escapeHtmlAttr(ssrMetaDuration),
+    ...(ssrSubLabel ? [escapeHtmlAttr(ssrSubLabel)] : []),
+  ].join(' · ');
+
   const ssrDramaRootHtml = `<main class="max-w-5xl mx-auto px-4 py-8 text-[#FAFAFA]">
     <nav aria-label="Breadcrumb"><a href="${brandOrigin}/">${escapeHtmlAttr(dLabels.home)}</a> / <a href="${brandOrigin}/provider/${provSlug}">${escapeHtmlAttr(drama.provider)}</a> / <span>${escapeHtmlAttr(drama.title)}</span></nav>
     <article itemscope itemtype="https://schema.org/TVSeries">
       <img itemprop="image" src="${escapeHtmlAttr(ogImageUrl)}" alt="${escapeHtmlAttr(dramaPosterAlt)}" width="360" height="540" />
       <h1 itemprop="name">${escapeHtmlAttr(drama.title)}</h1>
-      <p><a href="${brandOrigin}/provider/${provSlug}">${escapeHtmlAttr(drama.provider)}</a> · ${epCount} ${escapeHtmlAttr(dLabels.episodesUnit)} · ${escapeHtmlAttr(dLabels.epDuration)} · ${escapeHtmlAttr(dLabels.subs)}</p>
+      <p>${ssrMetaLine}</p>
       ${drama.protagonist ? `<p>${escapeHtmlAttr(dLabels.cast)}: ${escapeHtmlAttr(drama.protagonist)}</p>` : ''}
       ${ssrTagLinks ? `<p>${escapeHtmlAttr(dLabels.genres)}: ${ssrTagLinks}</p>` : ''}
       <h2>${escapeHtmlAttr(dLabels.synopsisHeading)}</h2>
@@ -10888,33 +10993,43 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
               Boolean(dbResolved.slug) &&
               isValidSitemapSlug(dbResolved.slug) &&
               !hasStrictLegacyProviderIdSuffix(dbResolved.slug);
-            const cachedYearVal = cached.year ?? cached.releaseYear ?? cached.release_year;
+            const cachedExtra = extractVerifiedSsrFields(cached);
             const cachedRawDesc = cleanText(
               cached.description ??
                 cached.introduction ??
                 cached.intro ??
                 cached.summary
             );
+            const cachedCleanCover = cleanText(cached.cover ?? cached.coverWap);
             resolvedDrama = live.drama
               ? {
                   ...live.drama,
                   slug: dbResolved.slug,
                   authoritativeSlug: hasCleanDbSlug,
-                  status: live.drama.status ?? (cleanText(cached.status) || undefined),
-                  year:
-                    live.drama.year ??
-                    (typeof cachedYearVal === 'number' || typeof cachedYearVal === 'string'
-                      ? cachedYearVal
-                      : undefined),
-                  area: live.drama.area ?? (cleanText(cached.area ?? cached.country) || undefined),
-                  director: live.drama.director ?? (cleanText(cached.director) || undefined),
+                  cover:
+                    (!live.drama.cover || /\/api\/proxy\b/i.test(live.drama.cover)) &&
+                    cachedCleanCover
+                      ? cachedCleanCover
+                      : live.drama.cover,
+                  status: live.drama.status ?? cachedExtra.status,
+                  year: live.drama.year ?? cachedExtra.year,
+                  area: live.drama.area ?? cachedExtra.area,
+                  director: live.drama.director ?? cachedExtra.director,
+                  duration: live.drama.duration ?? cachedExtra.duration,
+                  seoSummaryId: cachedExtra.seoSummaryId,
+                  seoDisambiguator: cachedExtra.seoDisambiguator,
+                  hasSubIndo: cachedExtra.hasSubIndo,
+                  rating:
+                    typeof live.drama.rating === 'number' && live.drama.rating > 0
+                      ? live.drama.rating
+                      : cachedExtra.rating,
                 }
               : {
                   bookId: dbResolved.dramaId,
                   title: cleanText(cached.title ?? cached.bookName ?? cached.name),
                   slug: dbResolved.slug,
                   authoritativeSlug: hasCleanDbSlug,
-                  cover: cleanText(cached.cover ?? cached.coverWap),
+                  cover: cachedCleanCover,
                   description: cleanSynopsis(cachedRawDesc),
                   chapterCount: Number(cached.chapterCount) || 1,
                   tags: Array.isArray(cached.tags)
@@ -10922,13 +11037,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                     : [],
                   playCount: cleanText(cached.playCount) || undefined,
                   protagonist: cleanText(cached.protagonist) || undefined,
-                  status: cleanText(cached.status) || undefined,
-                  year:
-                    typeof cachedYearVal === 'number' || typeof cachedYearVal === 'string'
-                      ? cachedYearVal
-                      : undefined,
-                  area: cleanText(cached.area ?? cached.country) || undefined,
-                  director: cleanText(cached.director) || undefined,
+                  ...cachedExtra,
                   isVip: Boolean(cached.isVip),
                   provider: dbProv,
                   updatedAt:

@@ -438,14 +438,24 @@ export function resolveCanonicalDramaSlug(input: {
       return baseSlug;
     }
     const escapedBase = baseSlug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    if (new RegExp(`^${escapedBase}-([2-9]|[1-9]\\d{1,2})$`).test(rawSlug)) {
+    const truncatedBase = baseSlug.slice(0, 74).replace(/-+$/g, '');
+    const escapedTruncBase = truncatedBase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (
+      new RegExp(`^${escapedBase}-([2-9]|[1-9]\\d{1,2})$`).test(rawSlug) ||
+      (truncatedBase.length >= 8 &&
+        new RegExp(`^${escapedTruncBase}-([2-9]|[1-9]\\d{1,2})$`).test(rawSlug))
+    ) {
       return rawSlug;
     }
     const disambig = parseCanonicalProviderDisambiguatedSlug(rawSlug, input.provider);
     if (
       disambig &&
       (disambig.basePart === baseSlug ||
-        (disambig.basePart.length >= 16 && baseSlug.startsWith(disambig.basePart)))
+        disambig.basePart === 'series' ||
+        (disambig.basePart.length >= 16 && baseSlug.startsWith(disambig.basePart)) ||
+        (rawSlug.length >= 85 &&
+          disambig.basePart.length >= 6 &&
+          baseSlug.startsWith(disambig.basePart)))
     ) {
       return rawSlug;
     }
@@ -1194,6 +1204,26 @@ export function detectDuplicateOrWeakMetadata(
   return { duplicateTitles, duplicateDescriptions, weakTitles, weakDescriptions };
 }
 
+export function hasVerifiedSubIndoLabel(drama: {
+  hasSubIndo?: boolean;
+  title?: string;
+  tags?: string[];
+}): boolean {
+  if (typeof drama.hasSubIndo === 'boolean') return drama.hasSubIndo;
+  const cleanTitle = cleanSeoDescription(drama.title || '');
+  if (
+    /\b(?:sub\s*indo|subtitle\s*indonesia|indo\s*sub|dub\s*indo|dubbing\s*indonesia)\b/i.test(
+      cleanTitle
+    )
+  ) {
+    return true;
+  }
+  const tagStr = (drama.tags || []).join(' ');
+  return /\b(?:sub\s*indo|subtitle\s*indonesia|indo\s*sub|dub\s*indo|dubbing\s*indonesia|dubbed\s*indonesia)\b/i.test(
+    tagStr
+  );
+}
+
 export function generateUniqueTitle(
   drama: Partial<DramaItem> & { title: string; disambiguator?: string },
   lang?: LanguageCode,
@@ -1209,13 +1239,17 @@ export function generateUniqueTitle(
     drama.provider === 'LK21' ||
     drama.provider === 'LookSeries';
   const effectiveLang = lang ?? detectLanguageFromContent(drama, 'id');
-  const rawDisambiguator = cleanSeoDescription(drama.disambiguator || '');
+  const rawDisambiguator = cleanSeoDescription(
+    drama.disambiguator || drama.seoDisambiguator || ''
+  );
   const baseDisplayTitle = isMovie
     ? formatMovieDisplayTitle(cleanTitle, drama.year)
     : cleanTitle;
-  const displayTitle = rawDisambiguator
-    ? `${baseDisplayTitle} (${rawDisambiguator})`
-    : baseDisplayTitle;
+  const displayTitle =
+    rawDisambiguator &&
+    !baseDisplayTitle.toLowerCase().includes(rawDisambiguator.toLowerCase())
+      ? `${baseDisplayTitle} (${rawDisambiguator})`
+      : baseDisplayTitle;
   const path = drama.bookId
     ? getDramaPath(drama.bookId, cleanTitle, drama.provider, drama.slug)
     : `/dramaboxv2/detail/${slugifyDramaTitle(cleanTitle)}`;
@@ -1228,6 +1262,7 @@ export function generateUniqueTitle(
     providerName: drama.provider,
     episodeCount: epCount,
     tags: drama.tags || [],
+    hasVerifiedSubIndo: hasVerifiedSubIndoLabel(drama),
   });
   return meta.title;
 }
@@ -1247,7 +1282,9 @@ export function generateUniqueMetaDescription(
     drama.provider === 'LK21' ||
     drama.provider === 'LookSeries';
   const effectiveLang = lang ?? detectLanguageFromContent(drama, 'id');
-  const rawDisambiguator = cleanSeoDescription(drama.disambiguator || '');
+  const rawDisambiguator = cleanSeoDescription(
+    drama.disambiguator || drama.seoDisambiguator || ''
+  );
   const cleanRaw = cleanSynopsis(drama.description);
   const factualDesc =
     cleanRaw ||
@@ -1263,9 +1300,7 @@ export function generateUniqueMetaDescription(
       isMovie,
       lang: effectiveLang,
     }).synopsis;
-  const enrichedDesc = rawDisambiguator
-    ? `${factualDesc.replace(/[.!?]+$/, '')} (${rawDisambiguator}).`
-    : factualDesc;
+  const disambigTag = rawDisambiguator ? ` (${rawDisambiguator})` : '';
   const path = drama.bookId
     ? getDramaPath(drama.bookId, cleanTitle, drama.provider, drama.slug)
     : `/dramaboxv2/detail/${slugifyDramaTitle(cleanTitle)}`;
@@ -1275,11 +1310,25 @@ export function generateUniqueMetaDescription(
     origin: originUrl,
     pathname: path,
     title: isMovie ? formatMovieDisplayTitle(cleanTitle, drama.year) : cleanTitle,
-    description: enrichedDesc,
+    description: factualDesc,
     providerName: drama.provider,
     episodeCount: epCount,
     tags: drama.tags || [],
+    hasVerifiedSubIndo: hasVerifiedSubIndoLabel(drama),
   });
+  if (
+    disambigTag &&
+    !meta.description.toLowerCase().includes(rawDisambiguator.toLowerCase())
+  ) {
+    const budget = Math.max(40, 159 - disambigTag.length);
+    let base = meta.description.replace(/[.!?]+$/, '');
+    if (base.length > budget) {
+      const slice = base.slice(0, budget);
+      const cutAt = slice.lastIndexOf(' ');
+      base = (cutAt >= 30 ? slice.slice(0, cutAt) : slice).replace(/[,:;.\-–—\s]+$/, '');
+    }
+    return `${base}${disambigTag}.`;
+  }
   return meta.description;
 }
 
@@ -1680,6 +1729,7 @@ export function buildUniqueIndonesianDetailSummary(input: {
   director?: string;
   cast?: string[];
   isMovie?: boolean;
+  hasVerifiedSubIndo?: boolean;
 }): { heading: string; paragraphs: string[] } {
   const cleanTitle = cleanSeoDescription(input.title) || 'Judul Pilihan';
   const cleanSourceDesc = cleanSeoDescription(input.description);
@@ -1707,7 +1757,7 @@ export function buildUniqueIndonesianDetailSummary(input: {
       ? 'berstatus tamat sehingga seluruh rangkaian konfliknya dapat diikuti secara maraton sampai tuntas'
       : cleanStatus === 'ongoing'
         ? 'berstatus ongoing dengan pembaruan episode lanjutan yang terus bertambah secara berkala'
-        : 'dirancang agar pemirsa bisa menikmati ketegangan konflik di setiap pergantian babak';
+        : 'dirancang agar pemirsa bisa menikmati ketegangan konflik di setiap pergantian babak secara terstruktur';
   const yearText = input.year ? String(input.year).trim() : '';
   const areaText = cleanSeoDescription(input.area || '');
   const directorText = cleanSeoDescription(input.director || '');
@@ -1747,7 +1797,7 @@ export function buildUniqueIndonesianDetailSummary(input: {
   const originSentence =
     originFactParts.length > 0
       ? ` Tayangan ini tercatat ${originFactParts.join(', ')} dengan pengemasan visual modern.`
-      : ' Setiap pergantian adegannya menjaga tempo cerita tetap rapat bagi penggemar serial pendek.';
+      : ' Setiap pergantian adegannya menjaga tempo cerita tetap rapat serta fokus pada perkembangan karakter utama bagi penggemar serial pendek.';
   const castSentence =
     castList.length > 0
       ? ` Deretan pemeran utama yang turut memperkuat karakterisasi cerita meliputi ${formatIndonesianList(castList)}.`
@@ -1761,7 +1811,7 @@ export function buildUniqueIndonesianDetailSummary(input: {
   } else if (variant === 1) {
     introParagraph = `Bagi penonton setia katalog ${providerDisplay}, ${cleanTitle} menghadirkan suguhan cerita${
       genrePhrase ? ` bernuansa ${genrePhrase}` : ' dramatis'
-    } yang berpusat pada ${premiseCue}. Serial ini ${episodeFact}, dan saat ini ${statusPhrase}.${originSentence}${castSentence}`;
+    } yang berpusat pada ${premiseCue}. Serial ini ${episodeFact}, dan disajikan dengan alur ${statusPhrase}.${originSentence}${castSentence}`;
   } else if (variant === 2) {
     introParagraph = `Dihadirkan melalui layanan ${providerDisplay}, ${cleanTitle}${
       genrePhrase ? ` menonjolkan perpaduan tema ${genrePhrase}` : ' menawarkan ketegangan cerita'
@@ -1770,11 +1820,15 @@ export function buildUniqueIndonesianDetailSummary(input: {
     introParagraph = `Jika kamu mencari tontonan ${genrePhrase ? `bertema ${genrePhrase}` : 'drama pendek'} dari penyedia ${providerDisplay}, ${cleanTitle} layak masuk daftar simak karena menyoroti ${premiseCue}. Penayangannya ${episodeFact} dan ${statusPhrase}.${originSentence}${castSentence}`;
   }
 
+  const subPhrase =
+    input.hasVerifiedSubIndo === false
+      ? 'pemutaran video berkualitas HD yang nyaman di layar ponsel maupun desktop'
+      : 'pemutaran video berkualitas HD dengan pilihan subtitle di pemutar sesuai ketersediaan rilis';
   const guideVariants = [
-    `Di KanoDrama, halaman detail ${cleanTitle} menyajikan informasi alur cerita dalam bahasa Indonesia, daftar urutan episode yang rapi, serta navigasi cepat ke halaman penyedia ${providerDisplay} dan kategori genre terkait. Pemirsa di Indonesia dapat langsung memutar tayangan berkualitas HD dengan opsi subtitle yang tersedia di pemutar agar setiap dialog dan perkembangan karakter terasa jelas sejak episode perdana.`,
-    `Penonton di Indonesia dapat menelusuri panduan sinopsis ${cleanTitle}, memeriksa jumlah episode yang tersedia, serta menindaklanjuti rekomendasi serial sejenis langsung dari halaman resmi KanoDrama. Pemutaran mendukung tampilan layar penuh dalam resolusi HD dengan pengaturan subtitle sesuai ketersediaan rilis, ditambah tautan balik ke katalog ${providerDisplay} serta arsip genre terkait untuk memperluas daftar tontonanmu.`,
-    `Halaman detail ${cleanTitle} di KanoDrama membantu penonton Indonesia mengikuti garis besar konflik tanpa merusak kejutan alur aslinya, sekaligus memudahkan lompatan antar-episode secara berurutan. Kamu cukup memilih episode awal di pemutar video HD yang dilengkapi pilihan subtitle sesuai materi tayangan, lalu menjelajahi tautan penyedia ${providerDisplay} serta genre serupa yang terhubung di bawahnya.`,
-    `Melalui KanoDrama, seluruh navigasi episode ${cleanTitle} tersusun praktis agar penonton dapat memahami konteks cerita sebelum memulai maraton dari episode pertama hingga episode penutup. Selain menyediakan pemutaran HD dengan kontrol subtitle yang tersedia pada rilis, halaman ini juga menghubungkan kamu ke daftar drama ${providerDisplay} lainnya beserta kategori genre yang paling relevan.`,
+    `Di KanoDrama, halaman detail ${cleanTitle} menyajikan informasi alur cerita dalam bahasa Indonesia, daftar urutan episode yang rapi, serta navigasi cepat ke halaman penyedia ${providerDisplay} dan kategori genre terkait. Pemirsa di Indonesia dapat langsung menikmati ${subPhrase} agar setiap dialog dan perkembangan karakter terasa jelas sejak episode perdana.`,
+    `Penonton di Indonesia dapat menelusuri panduan sinopsis ${cleanTitle}, memeriksa jumlah episode yang tersedia, serta menindaklanjuti rekomendasi serial sejenis langsung dari halaman resmi KanoDrama. Layanan pemutaran mendukung tampilan layar penuh lewat ${subPhrase}, ditambah tautan balik ke katalog ${providerDisplay} serta arsip genre terkait untuk memperluas daftar tontonanmu.`,
+    `Halaman detail ${cleanTitle} di KanoDrama membantu penonton Indonesia mengikuti garis besar konflik tanpa merusak kejutan alur aslinya, sekaligus memudahkan lompatan antar-episode secara berurutan. Kamu cukup memilih episode awal dengan ${subPhrase}, lalu menjelajahi tautan penyedia ${providerDisplay} serta genre serupa yang terhubung di bawahnya.`,
+    `Melalui KanoDrama, seluruh navigasi episode ${cleanTitle} tersusun praktis agar penonton dapat memahami konteks cerita sebelum memulai maraton dari episode pertama hingga bagian akhir tayangan. Selain menghadirkan ${subPhrase}, halaman ini juga menghubungkan kamu ke daftar drama ${providerDisplay} lainnya beserta kategori genre yang paling relevan.`,
   ];
 
   return {
@@ -1811,9 +1865,14 @@ export function buildDramaSeoMetadata(
       lang: effectiveLang,
       tags: drama.tags,
     });
-  const displayTitle = isMovie
+  const disambig = cleanSeoDescription(drama.seoDisambiguator || '');
+  const baseDisplayTitle = isMovie
     ? formatMovieDisplayTitle(drama.title, drama.year)
     : drama.title;
+  const displayTitle =
+    disambig && !baseDisplayTitle.toLowerCase().includes(disambig.toLowerCase())
+      ? `${baseDisplayTitle} (${disambig})`
+      : baseDisplayTitle;
   const meta = generateMetadata({
     page: isMovie ? 'movie' : 'drama',
     lang: effectiveLang,
@@ -1824,11 +1883,20 @@ export function buildDramaSeoMetadata(
     providerName: drama.provider,
     episodeCount: epCount,
     tags: drama.tags,
+    hasVerifiedSubIndo: typeof drama.hasSubIndo === 'boolean' ? drama.hasSubIndo : undefined,
     image: toAbsoluteOgImage(drama.cover, cleanOrigin),
     keywords: [
       drama.title,
-      effectiveLang === 'id' ? `Nonton ${drama.title} Sub Indo` : `Watch ${drama.title} HD online`,
-      effectiveLang === 'id' ? `Watch ${drama.title} Online` : `Nonton ${drama.title} Sub Indo`,
+      effectiveLang === 'id'
+        ? drama.hasSubIndo === false
+          ? `Nonton ${drama.title} HD`
+          : `Nonton ${drama.title} Sub Indo`
+        : `Watch ${drama.title} HD online`,
+      effectiveLang === 'id'
+        ? `Watch ${drama.title} Online`
+        : drama.hasSubIndo === false
+          ? `Nonton ${drama.title} HD`
+          : `Nonton ${drama.title} Sub Indo`,
       'KanoDrama',
       formatProviderDisplayName(drama.provider),
       ...drama.tags,
@@ -2567,9 +2635,14 @@ export function syncDramaDocumentSeo(
       lang: effectiveLang,
       tags: drama.tags,
     });
-  const displayTitle = isMovie
+  const disambig = cleanSeoDescription(drama.seoDisambiguator || '');
+  const baseDisplayTitle = isMovie
     ? formatMovieDisplayTitle(drama.title, drama.year)
     : drama.title;
+  const displayTitle =
+    disambig && !baseDisplayTitle.toLowerCase().includes(disambig.toLowerCase())
+      ? `${baseDisplayTitle} (${disambig})`
+      : baseDisplayTitle;
   const meta = generateMetadata({
     page: isMovie ? 'movie' : 'drama',
     lang: effectiveLang,
@@ -2582,11 +2655,20 @@ export function syncDramaDocumentSeo(
     episodeNumber: activeEp > 1 ? activeEp : undefined,
     episodeTitle: activeEp > 1 ? activeEpTitle : undefined,
     tags: drama.tags,
+    hasVerifiedSubIndo: typeof drama.hasSubIndo === 'boolean' ? drama.hasSubIndo : undefined,
     image: toAbsoluteOgImage(drama.cover, origin),
     keywords: [
       drama.title,
-      effectiveLang === 'id' ? `Nonton ${drama.title} Sub Indo` : `Watch ${drama.title} HD online`,
-      effectiveLang === 'id' ? `Watch ${drama.title} Online` : `Nonton ${drama.title} Sub Indo`,
+      effectiveLang === 'id'
+        ? drama.hasSubIndo === false
+          ? `Nonton ${drama.title} HD`
+          : `Nonton ${drama.title} Sub Indo`
+        : `Watch ${drama.title} HD online`,
+      effectiveLang === 'id'
+        ? `Watch ${drama.title} Online`
+        : drama.hasSubIndo === false
+          ? `Nonton ${drama.title} HD`
+          : `Nonton ${drama.title} Sub Indo`,
       'KanoDrama',
       formatProviderDisplayName(drama.provider),
       ...drama.tags,
@@ -2646,9 +2728,14 @@ export function syncEpisodePlayerSeo(
     lang: effectiveLang,
     tags: drama.tags,
   });
-  const displayTitle = isMovie
+  const disambig = cleanSeoDescription(drama.seoDisambiguator || '');
+  const baseDisplayTitle = isMovie
     ? formatMovieDisplayTitle(drama.title, drama.year)
     : drama.title;
+  const displayTitle =
+    disambig && !baseDisplayTitle.toLowerCase().includes(disambig.toLowerCase())
+      ? `${baseDisplayTitle} (${disambig})`
+      : baseDisplayTitle;
   const meta = generateMetadata({
     page: isMovie ? 'movie' : 'drama',
     lang: effectiveLang,
@@ -2661,11 +2748,20 @@ export function syncEpisodePlayerSeo(
     episodeNumber: isMovie && epCount <= 1 && safeEpisodeNumber <= 1 ? undefined : safeEpisodeNumber,
     episodeTitle: activeEp?.title,
     tags: drama.tags,
+    hasVerifiedSubIndo: typeof drama.hasSubIndo === 'boolean' ? drama.hasSubIndo : undefined,
     image: toAbsoluteOgImage(drama.cover, origin),
     keywords: [
       drama.title,
-      effectiveLang === 'id' ? `Nonton ${drama.title} Sub Indo` : `Watch ${drama.title} HD online`,
-      effectiveLang === 'id' ? `Watch ${drama.title} Online` : `Nonton ${drama.title} Sub Indo`,
+      effectiveLang === 'id'
+        ? drama.hasSubIndo === false
+          ? `Nonton ${drama.title} HD`
+          : `Nonton ${drama.title} Sub Indo`
+        : `Watch ${drama.title} HD online`,
+      effectiveLang === 'id'
+        ? `Watch ${drama.title} Online`
+        : drama.hasSubIndo === false
+          ? `Nonton ${drama.title} HD`
+          : `Nonton ${drama.title} Sub Indo`,
       'KanoDrama',
       formatProviderDisplayName(drama.provider),
       ...drama.tags,

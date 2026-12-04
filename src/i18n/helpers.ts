@@ -565,6 +565,7 @@ export interface LocalizedMetadataInput {
   tags?: string[];
   keywords?: string[];
   image?: string;
+  hasVerifiedSubIndo?: boolean;
 }
 
 export interface OpenGraphImageMeta {
@@ -1433,16 +1434,16 @@ const EXPLICIT_NSFW_SENTENCE_RE =
   /\b(?:bokep|bokepindo|indo18\+|porno(?:grafi)?|porn(?:ography)?|xxx|nsfw|hentai|jav|hardcore\s+sex|explicit\s+sex|anal\s+sex|oral\s+sex|blowjob|handjob|masturbat(?:e|ion|ing)|open\s*bo|vcs|colmek|ngentot|memek|kontol|toket|bugil|telanjang\s+bulat|adegan\s+(?:seks|porno|ranjang|vulgar)\s+eksplisit|18\+\s*(?:porn|xxx|adult|dewasa))\b/i;
 
 const EXTERNAL_PROMO_DETECT_RE =
-  /(?:https?:\/\/|www\.[^\s/$.?#].\S*|t\.me\/|telegram\.me\/|wa\.me\/|chat\.whatsapp\.com|discord\.gg|bit\.ly\/|tinyurl\.com\/|linktr\.ee\/|s\.id\/|\b(?:telegram|whatsapp)\b|\b(?:join|ikuti|gabung|follow|subscribe|kunjungi)\s+(?:us\s+on\s+|kami\s+di\s+|our\s+|di\s+)?(?:channel|grup|group|discord|instagram|ig|tiktok|admin|bio)\b)/i;
+  /(?:https?:\/\/|www\.[^\s/$.?#].\S*|\bt\.me(?:\/\S*)?|\btelegram\.me(?:\/\S*)?|\bwa\.me(?:\/\S*)?|chat\.whatsapp\.com|discord\.gg|\b(?:bit\.ly|tinyurl\.com|linktr\.ee|s\.id)\/\S*|\b(?:telegram|whatsapp)\b|\b(?:join|ikuti|gabung|follow|subscribe|kunjungi)\s+(?:us\s+on\s+|kami\s+di\s+|our\s+|di\s+)?(?:channel|grup|group|discord|instagram|ig|tiktok|admin|bio)\b)/i;
 
 const TECHNICAL_WRAPPER_DETECT_RE =
-  /(?:\bmolatv\b|\bmola\s+tv\b|api\.?molatv\.id|wrapped\s+by|wrapper\s+note|debug\s+note|third[-\s]?party\s*api|upstream\s*(?:api|note|feed)|api\s*endpoint|response\s*code|http\s*status|synced\s*from|scraped\s*(?:from|by)|fetched\s*from|re-?upload(?:\s+by)?|uploaded\s*by|auto[- ]?translated|machine[- ]?translated|terjemahan\s+otomatis|\$(?:provider|title|genre|tag|episode)\b|\b(?:api|feed|data|wrapper)\s*source\s*[:\-–—]|\b(?:provider|upstream|wrapper|debug)\s*note\s*[:\-–—])/i;
+  /(?:\bmolatv\b|\bmola\s+tv\b|api\.?molatv\.id|wrapped\s+by|wrapper\s*note|debug\s*note|third[-\s]?party\s*api|upstream\s*(?:api|note|feed)|api\s*endpoint|response\s*code|http\s*(?:status|code)|status\s*code(?:\s*[:=]?\s*\d{3})?|json\s*payload|synced\s*from|scraped\s*(?:from|by)|fetched\s*from|re-?upload(?:\s+by)?|uploaded\s*by|auto[- ]?translated|machine[- ]?translated|terjemahan\s+otomatis|\$(?:provider|title|genre|tag|episode)\b|\b(?:api|feed|data|wrapper)\s*source\s*[:\-–—]|\b(?:provider|upstream|wrapper|debug)\s*note\s*[:\-–—])/i;
 
 const LEGACY_BRAND_DETECT_RE =
   /\b(?:housedrama|house[\s-]+drama|house-drama\.web\.id|house-drama\.xyz|kano-drama\.xyz|molatv)\b|\bmola\s+tv\b/i;
 
 const CONTACT_INSTRUCTION_DETECT_RE =
-  /(?:(?:^|[\s(,;:/[\-])@[a-z0-9_.]{3,}\b|\b[\w.+-]+@[\w-]+\.[\w.-]+\b|\b(?:klik\s*link|click\s*link|link\s+in\s+bio|dm\s+(?:admin|kami|us)|chat\s+(?:admin|wa|whatsapp)|hubungi\s+(?:kami|admin)|contact\s+(?:admin|us)|wa\.me\/|t\.me\/)\b|\b(?:telegram|whatsapp|wa|ig|instagram|tiktok|discord|line)\s*[:=]\s*\S+)/i;
+  /(?:(?:^|[\s(,;:/[\-])@[a-z0-9_.]{3,}\b|\b[\w.+-]+@[\w-]+\.[\w.-]+\b|\b(?:klik\s*link|click\s*link|link\s+in\s+bio|dm\s+(?:admin|kami|us)|chat\s+(?:admin|wa|whatsapp)|hubungi\s+(?:kami|admin)|contact\s+(?:admin|us)|wa\.me|t\.me)\b|\b(?:telegram|whatsapp|wa|ig|instagram|tiktok|discord|line|telp|cp)\b\s*(?:[:=\-]\s*(?:\+?\d[\d\s\-().]{6,}|[@#]?\S+)|\s+(?:\+?\d[\d\s\-().]{6,}|@[\w.]+))|\+62[\d\s\-]{7,}|\b08\d{8,12}\b)/i;
 
 export function detectExternalPromotion(raw?: string | null): boolean {
   if (typeof raw !== 'string' || !raw.trim()) return false;
@@ -1505,7 +1506,7 @@ export function detectDirtyText(raw?: string | null): DirtyTextDetectionResult {
 }
 
 const SOURCE_NOTE_CLAUSE_RE =
-  /(?:^|[\s(|;•—-])(?:source|sumber|api\s*source|feed\s*source|data\s*source|provider\s*note|upstream\s*note|wrapper\s*note|debug\s*note|catatan\s*(?:admin|api|feed|sumber|teknis)?|uploaded\s*by|re-?upload(?:\s+by)?|credit\s*(?:to|by)?|scraped\s*(?:from|by)|fetched\s*from|synced\s*from|wrapped\s*by|third[-\s]?party\s*api|api\s*endpoint|response\s*code|http\s*status)(?:\s*[:\-–—]\s*|\s+)[^.!?\n]+[.!?]?/gi;
+  /(?:^|[\s(|;•—-])(?:source|sumber|api\s*source|feed\s*source|data\s*source|provider\s*note|upstream\s*note|wrapper\s*note|debug\s*note|catatan\s*(?:admin|api|feed|sumber|teknis)?|uploaded\s*by|re-?upload(?:\s+by)?|credit\s*(?:to|by)?|scraped\s*(?:from|by)|fetched\s*from|synced\s*from|wrapped\s*by|third[-\s]?party\s*api|api\s*endpoint|response\s*code|http\s*(?:status|code)|status\s*code)(?:\s*[:\-–—=]\s*|\s+)[^.!?\n]+[.!?]?/gi;
 
 const PROMO_CONTACT_CLAUSE_RE =
   /(?:^|[\s(|;•—-])(?:(?:join|ikuti|gabung|follow|subscribe|hubungi|chat|dm|kontak|contact|order|promo|iklan|kunjungi|update|info|selengkapnya|tonton|nonton|klik\s+link|click\s+link|link\s+in\s+bio)\b[^.!?\n]*\b(?:telegram|t\.me|whatsapp|wa\.me|wa|discord|instagram|ig|tiktok|channel|grup|group|admin|bio|link)\b[^.!?\n]*[.!?]?|(?:klik\s*link|click\s*link|link\s+in\s+bio)\b[^.!?\n]*[.!?]?)/gi;
@@ -1515,7 +1516,11 @@ function decodeBasicHtmlEntities(text: string): string {
     .replace(/&nbsp;/gi, ' ')
     .replace(/&amp;/gi, '&')
     .replace(/&quot;/gi, '"')
-    .replace(/&#0*39;|&apos;/gi, "'")
+    .replace(/&#0*39;|&apos;|&rsquo;|&lsquo;/gi, "'")
+    .replace(/&ldquo;|&rdquo;/gi, '"')
+    .replace(/&mdash;/gi, '—')
+    .replace(/&ndash;/gi, '–')
+    .replace(/&hellip;/gi, '...')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&#(\d+);/g, (_, dec) => {
@@ -1534,9 +1539,9 @@ function decodeBasicHtmlEntities(text: string): string {
 
 function splitAndCleanDirtyClauseSegments(text: string): string {
   const dirtyTokenInFragmentRe =
-    /(?:https?:\/\/|t\.me\/|telegram|whatsapp|wa\.me|\bmolatv\b|\bmola\s+tv\b|api\.?molatv\.id|wrapper\s*note|debug\s*note|wrapped\s+by|synced\s+from|scraped\s+(?:from|by)|fetched\s+from|third[-\s]?party\s*api|api\s*endpoint|response\s*code|http\s*status|klik\s*link|click\s*link|link\s+in\s+bio|bokep|porno|porn|\bxxx\b|nsfw|indo18\+|housedrama|house[\s-]+drama|kano-drama\.xyz)/i;
+    /(?:https?:\/\/|\bt\.me\b|telegram|\bwhatsapp\b|\bwa\.me\b|\bmolatv\b|\bmola\s+tv\b|api\.?molatv\.id|wrapper\s*note|debug\s*note|wrapped\s+by|synced\s+from|scraped\s+(?:from|by)|fetched\s+from|third[-\s]?party\s*api|api\s*endpoint|response\s*code|http\s*(?:status|code)|status\s*code|klik\s*link|click\s*link|link\s+in\s+bio|bokep|porno|porn|\bxxx\b|nsfw|indo18\+|housedrama|house[\s-]+drama|kano-drama\.xyz|\+62[\d\s\-]{7,}|\b08\d{8,12}\b)/i;
   const dirtyLeadClauseRe =
-    /^(?:join|ikuti|gabung|follow|subscribe|hubungi|chat|dm|kontak|contact|promo|iklan|kunjungi|klik\s*link|click\s*link|link\s+in\s+bio|channel|grup|telegram|whatsapp|wrapper|debug|source|sumber|synced|wrapped|uploaded|credit|scraped|fetched|third[-\s]?party|api\s*endpoint|response\s*code|http\s*status|molatv|mola\s+tv|housedrama|house[\s-]+drama)\b/i;
+    /^(?:join|ikuti|gabung|follow|subscribe|hubungi|chat|dm|kontak|contact|promo|iklan|kunjungi|klik\s*link|click\s*link|link\s+in\s+bio|channel|grup|telegram|whatsapp|wrapper|debug|source|sumber|synced|wrapped|uploaded|credit|scraped|fetched|third[-\s]?party|api\s*endpoint|response\s*code|http\s*(?:status|code)|status\s*code|molatv|mola\s+tv|housedrama|house[\s-]+drama)\b/i;
 
   const rawClauses = text
     .split(/(?:\r?\n+|\s*[|•]\s*|\s*[—–]\s+|;\s+)/)
@@ -1579,21 +1584,28 @@ export function sanitizeMetaText(raw?: string | null): string {
     .replace(/(?:\(|\[)\s*(?:auto[- ]?translated|machine[- ]?translated|terjemahan\s+otomatis|spoiler|raw\s+feed|test\s+data|debug[^)\]]*|wrapper[^)\]]*|synced[^)\]]*|wrapped[^)\]]*|via\s+(?:api|feed|wrapper|molatv|dramabox|netshort|reelshort|melolo|velolo)[^)\]]*|source\s*:[^)\]]*|sumber\s*:[^)\]]*|api\s*:[^)\]]*|telegram[^)\]]*|whatsapp[^)\]]*|@[^)\]]+)\s*(?:\)|\])/gi, ' ')
     .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/\bwww\.[^\s/$.?#].\S*/gi, ' ')
-    .replace(/\b(?:t\.me|telegram\.me|wa\.me|chat\.whatsapp\.com|discord\.gg|bit\.ly|tinyurl\.com|linktr\.ee|s\.id)\/\S*/gi, ' ')
+    .replace(/\b(?:t\.me|telegram\.me|wa\.me|chat\.whatsapp\.com|discord\.gg|line\.me|bit\.ly|tinyurl\.com|linktr\.ee|s\.id)(?:\/\S*)?\b/gi, ' ')
     .replace(SOURCE_NOTE_CLAUSE_RE, ' ')
     .replace(PROMO_CONTACT_CLAUSE_RE, ' ')
     .replace(/\b(?:via|from|powered\s+by|wrapped\s+by|synced\s+from|scraped\s+(?:from|by)|fetched\s+from)\s+(?:api\.?molatv\.id|molatv(?:\s+api)?|mola\s+tv|upstream\s+(?:api|feed)|third[-\s]?party\s*api|wrapper)\b[^.!?\n]*[.!?]?/gi, ' ')
-    .replace(/\b(?:telegram|whatsapp|wa|ig|instagram|tiktok|discord|line)\s*[:=]\s*[^\s,;]+(?:\s+[@#]?[^\s,;]+){0,2}/gi, ' ')
+    .replace(/\b(?:telegram|whatsapp|wa|ig|instagram|tiktok|discord|line|telp|cp)\b\s*(?:[:=\-]\s*(?:\+?\d[\d\s\-().]{6,}|[@#]?[^\s,;]+(?:\s+[@#]?[^\s,;]+){0,2})|\s+(?:\+?\d[\d\s\-().]{6,}|@[a-zA-Z0-9_.]{2,}))/gi, ' ')
+    .replace(/\+62[\d\s\-]{7,}|\b08\d{8,12}\b/g, ' ')
     .replace(/\b[\w.+-]+@[\w-]+\.[\w.-]+\b/g, ' ')
     .replace(/(?:^|[\s(,;:/[\-])@[a-zA-Z0-9_.]{2,}\b/g, ' ')
     .replace(/\b(?:HouseDrama|House[\s-]+Drama|house-drama)(?:\.[a-z0-9-]+)+\b|\b(?:HouseDrama|House[\s-]+Drama|kano-drama\.xyz|molatv|mola\s+tv|api\.?molatv\.id)\b/gi, ' ')
-    .replace(/\b(?:third[-\s]?party\s*api|api\s*endpoint|response\s*code(?:\s*[:=]?\s*\d+)?|http\s*status(?:\s*[:=]?\s*\d+)?|wrapper\s+note|debug\s+note|wrapped\s+by|synced\s+from|auto[- ]?translated|machine[- ]?translated|terjemahan\s+otomatis)\b/gi, ' ')
+    .replace(/\b(?:third[-\s]?party\s*api|api\s*endpoint|response\s*code(?:\s*[:=]?\s*\d+)?|http\s*(?:status|code)(?:\s*[:=]?\s*\d+)?|status\s*code(?:\s*[:=]?\s*\d+)?|json\s*payload|wrapper\s+note|debug\s+note|wrapped\s+by|synced\s+from|auto[- ]?translated|machine[- ]?translated|terjemahan\s+otomatis)\b/gi, ' ')
     .replace(/\b(?:telegram|whatsapp)\b/gi, ' ')
     .replace(/\b(?:klik\s*link|click\s*link|link\s+in\s+bio)\b/gi, ' ')
     .replace(/\b(?:rating|skor|penilaian)\s*[:\-]?\s*\d+(?:[.,]\d+)?\s*(?:\/\s*(?:5|10))?\s*★?/gi, ' ')
     .replace(/★+\s*\d+(?:[.,]\d+)?(?:\s*\/\s*(?:5|10))?|\b\d+(?:[.,]\d+)?\s*\/\s*5\s*★/gi, ' ')
     .replace(/(?:[\u{1F300}-\u{1FAFF}\u2600-\u27BF][\uFE0F\u200D]*){2,}/gu, ' ')
     .replace(/\(\s*\)|\[\s*\]/g, ' ');
+
+  // Remove excessive scattered emojis when >2 appear across a single text field
+  const emojiMatches = text.match(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF][\uFE0F\u200D]*/gu);
+  if (emojiMatches && emojiMatches.length > 2) {
+    text = text.replace(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF][\uFE0F\u200D]*/gu, ' ');
+  }
 
   const seenSentences = new Set<string>();
   const sentences = text
@@ -1728,9 +1740,10 @@ function buildDramaDetailTitle(
   dramaTitle: string,
   epCount: number,
   topGenres: string[],
-  hasSubIndo: boolean
+  hasSubIndo: boolean,
+  allowDefaultSubIndo = true
 ): string {
-  const subIndoTail = hasSubIndo ? '' : ' Sub Indo';
+  const subIndoTail = hasSubIndo || !allowDefaultSubIndo ? '' : ' Sub Indo';
   const epFullId = epCount > 1 ? ` (${epCount} Episode)` : '';
   const epShortId = epCount > 1 ? ` (${epCount} Ep)` : '';
   const epFullEn = epCount > 1 ? ` (${epCount} Eps)` : '';
@@ -1843,11 +1856,12 @@ function buildDramaDetailDescription(
   topGenres: string[],
   providerLabel: string,
   rawDesc: string | undefined,
-  hasSubIndo: boolean
+  hasSubIndo: boolean,
+  allowDefaultSubIndo = true
 ): string {
   const cleanRaw = sanitizeMetaText(rawDesc);
   const genreStr = topGenres.slice(0, 2).join(', ');
-  const subIndoTag = hasSubIndo ? '' : ' Sub Indo';
+  const subIndoTag = hasSubIndo || !allowDefaultSubIndo ? '' : ' Sub Indo';
   const providerPhraseId = providerLabel ? ` di ${providerLabel}` : '';
   const providerPhraseEn = providerLabel ? ` from ${providerLabel}` : '';
 
@@ -1913,8 +1927,10 @@ function buildDramaDetailDescription(
   const fallbackParen =
     fallbackParenParts.length > 0 ? ` (${fallbackParenParts.join(', ')})` : '';
 
+  const idSubPhrase =
+    allowDefaultSubIndo || hasSubIndo ? ' Sub Indo' : '';
   const fallbackMap: Record<LanguageCode, string> = {
-    id: `${dramaTitle}${fallbackParen} — Nonton drama pendek Sub Indo full episode online HD${providerPhraseId} gratis tanpa iklan di KanoDrama.`,
+    id: `${dramaTitle}${fallbackParen} — Nonton drama pendek${idSubPhrase} full episode online HD${providerPhraseId} gratis tanpa iklan di KanoDrama.`,
     en: `${dramaTitle}${fallbackParen} — Watch short drama full episodes online ad-free HD${providerPhraseEn} with subtitles on KanoDrama.`,
     cn: `${dramaTitle}${fallbackParen} — 在 KanoDrama 免费无广告高清观看${providerLabel ? `${providerLabel} ` : ''}热门短剧全集与剧情简介。`,
     vi: `${dramaTitle}${fallbackParen} — Xem phim ngắn trọn bộ Vietsub HD miễn phí không quảng cáo trên KanoDrama.`,
@@ -2027,10 +2043,15 @@ export function generateMetadata(
   let ogType: GeneratedSeoMetadata['openGraph']['type'] = 'website';
 
   const providerLabel = formatProviderDisplayName(input.providerName);
+  const allowDefaultSubIndo = input.hasVerifiedSubIndo !== false;
   const watchSuffixMap: Record<LanguageCode, string> = {
     id: providerLabel
-      ? `Streaming ${providerLabel} HD sub Indo gratis tanpa iklan di KanoDrama.`
-      : 'Nonton gratis sub Indo HD tanpa iklan di KanoDrama.',
+      ? allowDefaultSubIndo
+        ? `Streaming ${providerLabel} HD sub Indo gratis tanpa iklan di KanoDrama.`
+        : `Streaming ${providerLabel} HD gratis tanpa iklan di KanoDrama.`
+      : allowDefaultSubIndo
+        ? 'Nonton gratis sub Indo HD tanpa iklan di KanoDrama.'
+        : 'Nonton gratis HD tanpa iklan di KanoDrama.',
     en: providerLabel
       ? `Stream ${providerLabel} ad-free in crisp HD with subs on KanoDrama.`
       : 'Watch ad-free in crisp HD with subtitles on KanoDrama.',
@@ -2050,8 +2071,10 @@ export function generateMetadata(
     const dramaTitle =
       stripLeadingWatchPrefix(input.title || '') || 'Short Drama';
     const epCount = Math.max(1, input.episodeCount || 1);
-    const hasSubIndo = hasSubOrDubIndoLabel(dramaTitle);
-    const subIndoTag = hasSubIndo ? '' : ' Sub Indo';
+    const hasSubIndo =
+      input.hasVerifiedSubIndo === true || hasSubOrDubIndoLabel(dramaTitle);
+    const subIndoTag =
+      hasSubIndo || input.hasVerifiedSubIndo === false ? '' : ' Sub Indo';
     const epTitleClean = sanitizeMetaText(input.episodeTitle);
     const epTitleTag =
       epTitleClean &&
@@ -2126,7 +2149,8 @@ export function generateMetadata(
         dramaTitle,
         epCount,
         topGenres,
-        hasSubIndo
+        hasSubIndo,
+        allowDefaultSubIndo
       );
       description = buildDramaDetailDescription(
         lang,
@@ -2135,7 +2159,8 @@ export function generateMetadata(
         topGenres,
         providerLabel,
         input.description,
-        hasSubIndo
+        hasSubIndo,
+        allowDefaultSubIndo
       );
     }
   } else if (input.page === 'movie') {
@@ -2145,8 +2170,10 @@ export function generateMetadata(
     const epsTag = epCount > 1 ? ` (${epCount} Eps)` : '';
     const epNum = input.episodeNumber && input.episodeNumber >= 1 ? input.episodeNumber : 0;
     const isEpisodicWatch = epNum > 1 || (epCount > 1 && epNum >= 1);
-    const hasSubIndo = hasSubOrDubIndoLabel(movieTitle);
-    const subIndoTag = hasSubIndo ? '' : ' Sub Indo';
+    const hasSubIndo =
+      input.hasVerifiedSubIndo === true || hasSubOrDubIndoLabel(movieTitle);
+    const subIndoTag =
+      hasSubIndo || input.hasVerifiedSubIndo === false ? '' : ' Sub Indo';
     const providerPhraseId = providerLabel ? ` (${providerLabel})` : '';
     const providerPhraseEn = providerLabel ? ` via ${providerLabel}` : '';
     ogType = isEpisodicWatch ? 'video.episode' : 'video.movie';
@@ -2384,45 +2411,65 @@ export function generateMetadata(
         .slice(0, 6);
 
       const localizedCore: Record<LanguageCode, string[]> = {
-        id: [
-          `${baseTitle} Sub Indo`,
-          `Nonton ${baseTitle} Online`,
-          `${baseTitle} Full Episode`,
-          `${baseTitle} Episode Lengkap`,
-          `Streaming Drama ${baseTitle}`,
-          `Sinopsis ${baseTitle}`,
-          ...(input.page === 'movie'
-            ? [
-                `Nonton Film ${baseTitle} Sub Indo`,
-                'Streaming Film HD Gratis',
-                'Watch Full Movie Online HD',
-              ]
-            : [
-                'Nonton Drama Pendek Sub Indo',
-                'Streaming Drama Sub Indo',
-                'Short Drama Sub Indo',
-                'Watch Short Drama Online',
-                'Drama China Sub Indo',
-              ]),
-          'Nonton Gratis Tanpa Iklan',
-        ],
+        id: allowDefaultSubIndo
+          ? [
+              `${baseTitle} Sub Indo`,
+              `Nonton ${baseTitle} Online`,
+              `${baseTitle} Full Episode`,
+              `${baseTitle} Episode Lengkap`,
+              `Streaming Drama ${baseTitle}`,
+              `Sinopsis ${baseTitle}`,
+              ...(input.page === 'movie'
+                ? [
+                    `Nonton Film ${baseTitle} Sub Indo`,
+                    'Streaming Film HD Gratis',
+                    'Watch Full Movie Online HD',
+                  ]
+                : [
+                    'Nonton Drama Pendek Sub Indo',
+                    'Streaming Drama Sub Indo',
+                    'Short Drama Sub Indo',
+                    'Watch Short Drama Online',
+                    'Drama China Sub Indo',
+                  ]),
+              'Nonton Gratis Tanpa Iklan',
+            ]
+          : [
+              `Nonton ${baseTitle} Online`,
+              `${baseTitle} Full Episode`,
+              `${baseTitle} Episode Lengkap`,
+              `Streaming Drama ${baseTitle}`,
+              `Sinopsis ${baseTitle}`,
+              ...(input.page === 'movie'
+                ? [
+                    `Nonton Film ${baseTitle} HD`,
+                    'Streaming Film HD Gratis',
+                    'Watch Full Movie Online HD',
+                  ]
+                : [
+                    'Nonton Drama Pendek HD',
+                    'Streaming Drama HD',
+                    'Watch Short Drama Online',
+                  ]),
+              'Nonton Gratis Tanpa Iklan',
+            ],
         en: [
           `${baseTitle} Short Drama`,
           `Watch ${baseTitle} Online`,
           `Watch ${baseTitle} Full Episodes`,
-          `${baseTitle} Sub Indo`,
+          ...(allowDefaultSubIndo ? [`${baseTitle} Sub Indo`] : []),
           `${baseTitle} Synopsis`,
-          `${baseTitle} HD Subtitles`,
+          `${baseTitle} HD`,
           ...(input.page === 'movie'
             ? [
                 `Watch ${baseTitle} Full Movie HD`,
                 'Free Asian Movies HD',
-                'Nonton Film Sub Indo HD',
+                ...(allowDefaultSubIndo ? ['Nonton Film Sub Indo HD'] : ['Streaming Film HD']),
               ]
             : [
                 'Watch Short Drama Online',
                 'Short Drama Full Episode',
-                'Drama Pendek Sub Indo',
+                ...(allowDefaultSubIndo ? ['Drama Pendek Sub Indo'] : ['Drama Pendek HD']),
                 'Nonton Drama Pendek Online',
                 'Chinese Short Drama HD',
                 'Asian Mini Series Online',
@@ -2497,7 +2544,9 @@ export function generateMetadata(
                 ? `${baseTitle} ${epCount} Episode`
                 : `${baseTitle} ${epCount} Episodes`,
               lang === 'id'
-                ? `${baseTitle} Full ${epCount} Episode Sub Indo`
+                ? allowDefaultSubIndo
+                  ? `${baseTitle} Full ${epCount} Episode Sub Indo`
+                  : `${baseTitle} Full ${epCount} Episode HD`
                 : `${baseTitle} All ${epCount} Episodes`,
             ]
           : []),
@@ -2506,14 +2555,18 @@ export function generateMetadata(
               providerLabel,
               `${baseTitle} ${providerLabel}`,
               lang === 'id'
-                ? `Nonton ${providerLabel} Sub Indo`
+                ? allowDefaultSubIndo
+                  ? `Nonton ${providerLabel} Sub Indo`
+                  : `Nonton ${providerLabel} HD`
                 : `Watch ${providerLabel} Dramas`,
             ]
           : []),
         ...cleanTags,
         ...cleanTags.slice(0, 3).map((tg) =>
           lang === 'id'
-            ? `Drama Pendek ${tg} Sub Indo`
+            ? allowDefaultSubIndo
+              ? `Drama Pendek ${tg} Sub Indo`
+              : `Drama Pendek ${tg} HD`
             : `${tg} Short Drama`
         ),
         ...cleanTags.slice(0, 2).map((tg) => `${baseTitle} ${tg}`),

@@ -193,6 +193,10 @@ export interface DramaItem {
   trendBadge?: 'HOT' | 'TRENDING';
   updatedAt?: number | string;
   previewStreamUrl?: string;
+  seoSummaryId?: string;
+  seoDisambiguator?: string;
+  hasSubIndo?: boolean;
+  duplicateGroupId?: string;
 }
 
 export interface MovieItem {

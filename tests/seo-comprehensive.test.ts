@@ -28,8 +28,14 @@ import {
   resolveCanonicalDramaSlug,
   resolveFactualSynopsisFallback,
 } from '../src/utils/seo.ts';
+import { generateMetadata } from '../src/i18n/helpers.ts';
 import { resolveGooglebotImageLoc, buildSitemapSnapshotFromCatalog } from '../server/sitemapService.ts';
-import { _setDbPoolForTest, resolveDramaBySlugFromDb } from '../server/db.ts';
+import {
+  _setDbPoolForTest,
+  filterCatalogFromDb,
+  resolveDramaBySlugFromDb,
+  upsertDramaCatalogBatchInDb,
+} from '../server/db.ts';
 import { runCatalogSeoAudit } from '../server/seoAudit.ts';
 import {
   applySlugPlan,
@@ -860,3 +866,301 @@ test('C9. Preflight validation rejects invalid plans and transactional rollback 
   assert.equal(dbState[0].slug, 'old-a');
   assert.equal(dbState[1].slug, 'old-b');
 });
+
+test('C10. Hardened dirty-text sanitization cleans bare t.me/wa.me, phones, HTTP status/JSON payload, HTML entities, and emoji spam without harming normal text', () => {
+  const dirty =
+    '&ldquo;Api asmara di kota tua&rdquo; &mdash; Hubungi WA 081234567890 atau t.me/drama_gratis. HTTP status 502 json payload &hellip; 🔥🔥🔥🔥';
+  const cleaned = cleanSynopsis(dirty);
+  assert.ok(cleaned.includes('Api asmara di kota tua'), `Expected preserved Indonesian word "Api", got: ${cleaned}`);
+  assert.doesNotMatch(
+    cleaned,
+    /081234567890|t\.me|HTTP status|json payload|&ldquo;|&mdash;|&hellip;|🔥/i
+  );
+
+  // Also ensure "Watch full episodes" and "across the line" are never mangled by contact word-boundary rules
+  const normal = cleanSynopsis('Watch full episodes across the line of duty in HD.');
+  assert.equal(normal, 'Watch full episodes across the line of duty in HD.');
+});
+
+test('C11. Verified-only Sub Indo, disambiguated titles/descriptions, and zero synthetic 4.8 ratings in DB writes/reads', async (t) => {
+  const unverifiedDrama = {
+    title: 'Bayangan Senja',
+    provider: 'DramaBoxV2' as const,
+    chapterCount: 42,
+    tags: ['Drama'],
+    description: 'Kisah pewaris tersembunyi yang menuntut keadilan di perusahaan keluarganya.',
+    hasSubIndo: false,
+    seoDisambiguator: 'DramaBox V2 2026',
+  };
+  const titleNoSub = generateUniqueTitle(unverifiedDrama, 'id');
+  const descNoSub = generateUniqueMetaDescription(unverifiedDrama, 'id');
+  const metaNoSub = generateMetadata({
+    page: 'drama',
+    lang: 'id',
+    pathname: '/dramaboxv2/detail/bayangan-senja',
+    title: unverifiedDrama.title,
+    description: unverifiedDrama.description,
+    providerName: unverifiedDrama.provider,
+    episodeCount: 42,
+    tags: unverifiedDrama.tags,
+    hasVerifiedSubIndo: false,
+  });
+  assert.doesNotMatch(titleNoSub, /Sub Indo/i);
+  assert.doesNotMatch(descNoSub, /Sub Indo/i);
+  assert.doesNotMatch(metaNoSub.title, /Sub Indo/i);
+  assert.doesNotMatch(metaNoSub.description, /Sub Indo/i);
+  assert.match(descNoSub, /DramaBox V2 2026/);
+
+  // DB batch upsert must NOT inject synthetic 4.8 rating and must preserve existing cleanup JSON fields via ||
+  let insertedParams: unknown[] = [];
+  let upsertSql = '';
+  const mockPool: any = {
+    query: async (sql: string, params: unknown[] = []) => {
+      if (
+        /CREATE TABLE|CREATE INDEX|ALTER TABLE/i.test(sql) ||
+        /^SELECT\s+1(?:\s|;|$)/i.test(sql.trim())
+      ) {
+        return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      }
+      if (/SELECT chapter_count, slug FROM drama_catalog/i.test(sql)) {
+        return { rows: [], rowCount: 0 };
+      }
+      if (/INSERT INTO drama_catalog/i.test(sql)) {
+        upsertSql = sql;
+        insertedParams = params;
+        return { rows: [], rowCount: 1 };
+      }
+      if (/COUNT\(\*\)\s+OVER\(\)::text\s+AS\s+total_count/i.test(sql)) {
+        return {
+          rows: [
+            {
+              slug: 'bayangan-senja',
+              status: 'Ongoing',
+              rating: 0,
+              total_count: '1',
+              drama_json: {
+                bookId: 'bs-1',
+                title: 'Bayangan Senja',
+                provider: 'DramaBoxV2',
+                slug: 'bayangan-senja',
+                cover: 'https://cdn.public-drama.live/bs1.jpg',
+                chapterCount: 42,
+              },
+            },
+          ],
+          rowCount: 1,
+        };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+
+  _setDbPoolForTest(mockPool);
+  t.after(() => _setDbPoolForTest(null));
+
+  await upsertDramaCatalogBatchInDb([
+    {
+      dramaId: 'bs-1',
+      provider: 'DramaBoxV2',
+      title: 'Bayangan Senja',
+      slug: 'bayangan-senja',
+      description: 'Kisah pewaris tersembunyi yang menuntut keadilan di perusahaan keluarganya.',
+      cover: 'https://cdn.public-drama.live/bs1.jpg',
+      chapterCount: 42,
+      genres: ['Drama'],
+      status: 'Ongoing',
+      popularityScore: 100,
+      rating: 0,
+      isVip: false,
+      dramaJson: { bookId: 'bs-1', title: 'Bayangan Senja', provider: 'DramaBoxV2' },
+    },
+  ]);
+
+  assert.match(upsertSql, /COALESCE\(drama_catalog\.drama_json,\s*'\{\}'::jsonb\)\s*\|\|\s*EXCLUDED\.drama_json/i);
+  const savedRating = insertedParams[10];
+  const jsonParam = JSON.parse(String(insertedParams[13])) as Record<string, unknown>;
+  assert.equal(savedRating, 0);
+  assert.equal(jsonParam.rating, undefined);
+
+  const filtered = await filterCatalogFromDb({ limit: 10, offset: 0 });
+  assert.equal(filtered.items.length, 1);
+  assert.equal(filtered.items[0].rating, undefined);
+});
+
+test('C12. Truncated canonical provider-disambiguated slugs and series-* slugs survive resolveCanonicalDramaSlug without collapsing', () => {
+  const longBase =
+    'pengusaha-muda-berbakat-yang-kembali-dari-luar-negeri-untuk-membalas-pengkhianatan-keluarga';
+  const expectedSlug = `${longBase.slice(0, 56)}-dramaboxv2-x998811`;
+  assert.ok(expectedSlug.length <= 96);
+
+  const resolved = resolveCanonicalDramaSlug({
+    title: 'Pengusaha Muda Berbakat Yang Kembali Dari Luar Negeri Untuk Membalas Pengkhianatan Keluarga',
+    slug: expectedSlug,
+    bookId: 'x998811',
+    provider: 'DramaBoxV2',
+  });
+  assert.equal(resolved, expectedSlug);
+
+  // Numbered collision > 76 chars also stays intact
+  const numberedSlug = `${longBase.slice(0, 74)}-2`;
+  assert.equal(
+    resolveCanonicalDramaSlug({
+      title: 'Pengusaha Muda Berbakat Yang Kembali Dari Luar Negeri Untuk Membalas Pengkhianatan Keluarga',
+      slug: numberedSlug,
+      bookId: 'x998812',
+      provider: 'DramaBoxV2',
+    }),
+    numberedSlug
+  );
+
+  // Non-Latin titles yielding 'series' base slug preserve canonical provider-disambiguated suffix
+  assert.equal(
+    resolveCanonicalDramaSlug({
+      title: '霸道总裁的替身新娘',
+      slug: 'series-dramaboxv2-cn1001',
+      bookId: 'cn1001',
+      provider: 'DramaBoxV2',
+    }),
+    'series-dramaboxv2-cn1001'
+  );
+});
+
+test('C13. Deterministic slug disambiguation, atomic --limit swap closure, rawCoverBackup, and sparse manual-review suppression', () => {
+  // buildDisambiguatedSlug must be 100% deterministic across calls
+  const sampleRec = {
+    dramaId: 'id-77',
+    provider: 'DramaBoxV2',
+    slug: 'judul-panjang',
+    title: 'Judul Panjang',
+    chapterCount: 20,
+    dramaJson: {},
+  };
+  const s1 = buildDisambiguatedSlug(sampleRec, new Set(['judul-panjang']));
+  const s2 = buildDisambiguatedSlug(sampleRec, new Set(['judul-panjang']));
+  assert.equal(s1, s2);
+  assert.ok(s1.startsWith('judul-panjang-dramaboxv2-'));
+
+  // Atomic --limit must include swap partner even when limit=1
+  const swapRows = [
+    {
+      dramaId: 'sw-a',
+      provider: 'DramaBoxV2',
+      slug: 'swap-beta',
+      title: 'Swap Alpha',
+      description: '',
+      cover: 'https://kano-drama.live/api/proxy?url=https%3A%2F%2Fcdn.public-drama.live%2Fposter-a.jpg',
+      chapterCount: 30,
+      genres: [],
+      popularityScore: 100,
+      dramaJson: { bookId: 'sw-a', title: 'Swap Alpha' },
+    },
+    {
+      dramaId: 'sw-b',
+      provider: 'DramaBoxV2',
+      slug: 'swap-alpha',
+      title: 'Swap Beta',
+      description: 'Kisah Swap Beta yang lengkap dan penuh intrik bisnis keluarga modern Indonesia.',
+      cover: 'https://cdn.public-drama.live/poster-b.jpg',
+      chapterCount: 35,
+      genres: ['Drama'],
+      popularityScore: 90,
+      dramaJson: { bookId: 'sw-b', title: 'Swap Beta', seoSummaryId: 'ringkasan '.repeat(25) },
+    },
+  ];
+  const limitedPlan = planCatalogSeoCleanup(swapRows, { limit: 1 });
+  assert.equal(validateSlugPlan(limitedPlan).valid, true);
+  assert.equal(limitedPlan.updates.length, 2);
+
+  // Verify rawCoverBackup + previousPosterStatus saved on api_proxy unwrap
+  const updA = limitedPlan.updates.find((u) => u.dramaId === 'sw-a');
+  assert.ok(updA);
+  assert.equal(updA!.after.cover, 'https://cdn.public-drama.live/poster-a.jpg');
+  assert.equal(updA!.nextDramaJson.previousPosterStatus, 'api_proxy');
+  assert.ok(String(updA!.nextDramaJson.rawCoverBackup || '').includes('/api/proxy'));
+  // Verify truly sparse row (0 genres, chapterCount=0) marks manual review & omits fabricated seoSummaryId
+  const sparsePlan = planCatalogSeoCleanup([
+    {
+      dramaId: 'sp-1',
+      provider: 'DramaBoxV2',
+      slug: 'judul-kosong-dramaboxv2-sp1',
+      title: 'Judul Kosong',
+      description: '',
+      cover: '',
+      chapterCount: 0,
+      genres: [],
+      popularityScore: 10,
+      dramaJson: { bookId: 'sp-1', title: 'Judul Kosong', seoSummaryId: 'stale template '.repeat(20) },
+    },
+  ]);
+  const spUpd = sparsePlan.updates[0];
+  assert.ok(spUpd);
+  assert.equal(spUpd.after.needsManualReview, true);
+  assert.equal(spUpd.nextDramaJson.seoSummaryId, undefined);
+});
+
+test('C14. distinct_same_title and title_variant are NEVER merged into redirectTarget/primaryCanonicalUrl', () => {
+  const plan = planCatalogSeoCleanup([
+    {
+      dramaId: 'dst-1',
+      provider: 'DramaBoxV2',
+      slug: 'takdir-cinta',
+      title: 'Takdir Cinta',
+      description: 'Kisah dokter bedah yang menyelamatkan pasien misterius di rumah sakit kota.',
+      cover: 'https://cdn.public-drama.live/dst-1.jpg',
+      chapterCount: 40,
+      genres: ['Medical'],
+      popularityScore: 200,
+      dramaJson: { bookId: 'dst-1', title: 'Takdir Cinta', year: '2025' },
+    },
+    {
+      dramaId: 'dst-2',
+      provider: 'DramaBoxV2',
+      slug: 'takdir-cinta-dramaboxv2-dst2',
+      title: 'Takdir Cinta',
+      description: 'Petualangan pendekar pedang mencari kitab naga di puncak gunung bersalju.',
+      cover: 'https://cdn.public-drama.live/dst-2.jpg',
+      chapterCount: 85,
+      genres: ['Wuxia'],
+      popularityScore: 150,
+      dramaJson: { bookId: 'dst-2', title: 'Takdir Cinta', year: '2026' },
+    },
+    {
+      dramaId: 'tv-1',
+      provider: 'NetShort',
+      slug: 'janji-malam',
+      title: 'Janji Malam',
+      description: 'Drama keluarga tentang dua saudara kembar yang terpisah sejak kecil.',
+      cover: 'https://cdn.public-drama.live/tv-1.jpg',
+      chapterCount: 50,
+      genres: ['Family'],
+      popularityScore: 180,
+      dramaJson: { bookId: 'tv-1', title: 'Janji Malam', year: '2025' },
+    },
+    {
+      dramaId: 'tv-2',
+      provider: 'NetShort',
+      slug: 'janji-malam-season-2',
+      title: 'Janji Malam (Season 2)',
+      description: 'Kelanjutan kisah dua saudara kembar mengungkap warisan ayah mereka.',
+      cover: 'https://cdn.public-drama.live/tv-2.jpg',
+      chapterCount: 60,
+      genres: ['Family'],
+      popularityScore: 140,
+      dramaJson: { bookId: 'tv-2', title: 'Janji Malam (Season 2)', year: '2026' },
+    },
+  ]);
+
+  const dst2Upd = plan.updates.find((u) => u.dramaId === 'dst-2');
+  assert.ok(dst2Upd, 'Expected disambiguator metadata update on distinct_same_title secondary row');
+  assert.equal(dst2Upd!.nextDramaJson.duplicateCategory, 'distinct_same_title');
+  assert.equal(dst2Upd!.nextDramaJson.primaryCanonicalUrl, undefined);
+  assert.equal(dst2Upd!.nextDramaJson.redirectTarget, undefined);
+  assert.ok(typeof dst2Upd!.nextDramaJson.seoDisambiguator === 'string' && dst2Upd!.nextDramaJson.seoDisambiguator.length > 0);
+
+  const tv2Upd = plan.updates.find((u) => u.dramaId === 'tv-2');
+  assert.ok(tv2Upd, 'Expected disambiguator metadata update on title_variant row');
+  assert.equal(tv2Upd!.nextDramaJson.duplicateCategory, 'title_variant');
+  assert.equal(tv2Upd!.nextDramaJson.primaryCanonicalUrl, undefined);
+  assert.equal(tv2Upd!.nextDramaJson.redirectTarget, undefined);
+});
+

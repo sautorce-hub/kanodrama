@@ -4,7 +4,10 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { config as loadEnv } from 'dotenv';
 import { getProviderRouteSlug } from '../src/constants/providerLogos.ts';
-import { DEFAULT_SITE_ORIGIN } from '../src/i18n/helpers.ts';
+import {
+  formatProviderDisplayName,
+  DEFAULT_SITE_ORIGIN,
+} from '../src/i18n/helpers.ts';
 import {
   cleanSynopsis,
   classifyDuplicateTitles,
@@ -14,6 +17,7 @@ import {
   generateSeoSummaryId,
   getStableDramaIdentity,
   hasStrictLegacyProviderIdSuffix,
+  hasVerifiedSubIndoLabel,
   isCanonicalProviderDisambiguatedSlug,
   isLikelyIdSuffixTail,
   isPredominantlyEnglishDramaMetadata,
@@ -21,6 +25,7 @@ import {
   RESERVED_DRAMA_SLUGS,
   resolveCanonicalDramaSlug,
   resolveFactualSynopsisFallback,
+  type DuplicateTitleCategory,
 } from '../src/utils/seo.ts';
 import { resolveGooglebotImageLoc } from '../server/sitemapService.ts';
 
@@ -285,7 +290,7 @@ export function buildDisambiguatedSlug(
     return hashedCandidate;
   }
 
-  for (let seq = 2; seq <= 9999; seq += 1) {
+  for (let seq = 2; seq <= 25000; seq += 1) {
     const seqCandidate = makeCandidate(`${identity.stableId.slice(0, 14)}${shortHash}x${seq}`);
     if (isFree(seqCandidate)) {
       return seqCandidate;
@@ -294,7 +299,7 @@ export function buildDisambiguatedSlug(
 
   const finalHash = crypto
     .createHash('sha256')
-    .update(`${record.provider}\0${record.dramaId}\0${Date.now()}\0${occupiedSlugsLower.size}`)
+    .update(`${record.provider}\0${record.dramaId}\0${identity.identityKey}\0${occupiedSlugsLower.size}`)
     .digest('hex')
     .slice(0, 12);
   return makeCandidate(finalHash);
@@ -640,10 +645,16 @@ export function planCatalogSeoCleanup(
   }
 
   const dupReport = classifyDuplicateTitles(duplicateInput, origin);
+  const SAME_WORK_MERGE_CATEGORIES = new Set<DuplicateTitleCategory>([
+    'identical_duplicate',
+    'same_drama_diff_provider',
+    'same_drama_diff_slug',
+  ]);
   const dupLookup = new Map<
     string,
     {
       duplicateGroupId: string;
+      category: DuplicateTitleCategory;
       primaryCanonicalUrl: string;
       primaryRecordId: string;
       selectionReason: string;
@@ -654,6 +665,7 @@ export function planCatalogSeoCleanup(
     const pKey = `${grp.primaryRecord.provider}:${grp.primaryRecord.dramaId}`;
     dupLookup.set(pKey, {
       duplicateGroupId: grp.duplicateGroupId,
+      category: grp.category,
       primaryCanonicalUrl: grp.keptUrl,
       primaryRecordId: `${grp.primaryRecord.provider}:${grp.primaryRecord.dramaId}`,
       selectionReason: grp.selectionReason,
@@ -664,6 +676,7 @@ export function planCatalogSeoCleanup(
       if (!dupLookup.has(aKey)) {
         dupLookup.set(aKey, {
           duplicateGroupId: grp.duplicateGroupId,
+          category: grp.category,
           primaryCanonicalUrl: grp.keptUrl,
           primaryRecordId: `${grp.primaryRecord.provider}:${grp.primaryRecord.dramaId}`,
           selectionReason: grp.selectionReason,
@@ -678,7 +691,7 @@ export function planCatalogSeoCleanup(
     reservedOccupiedSlugs: options?.reservedOccupiedSlugs,
   });
 
-  const updates: PlannedDramaUpdate[] = [];
+  const candidateUpdates: PlannedDramaUpdate[] = [];
   let afterDirtyRemaining = 0;
   let seoSummariesAddedOrUpdated = 0;
   let needsManualReviewCount = 0;
@@ -728,7 +741,8 @@ export function planCatalogSeoCleanup(
       proxyOrInvalidPosters += 1;
     }
 
-    let nextCover = (row.cover || '').trim();
+    const rawCoverTrimmed = (row.cover || '').trim();
+    let nextCover = rawCoverTrimmed;
     let posterAfterCat = posterBeforeCat;
     if (posterBeforeCat === 'api_proxy') {
       const unwrapped = resolveGooglebotImageLoc(nextCover);
@@ -738,29 +752,53 @@ export function planCatalogSeoCleanup(
       }
     }
 
+    const existingJson =
+      row.dramaJson && typeof row.dramaJson === 'object' ? { ...row.dramaJson } : {};
+    const existingYear =
+      typeof existingJson.year === 'string' || typeof existingJson.year === 'number'
+        ? existingJson.year
+        : undefined;
+    const existingArea =
+      typeof existingJson.area === 'string' ? existingJson.area : undefined;
+    const existingStatus =
+      typeof existingJson.status === 'string' ? existingJson.status : undefined;
+    const verifiedSubIndo = hasVerifiedSubIndoLabel({
+      hasSubIndo: typeof existingJson.hasSubIndo === 'boolean' ? existingJson.hasSubIndo : undefined,
+      title: cleanTitle,
+      tags: row.genres,
+    });
+
     const fallbackCheck = resolveFactualSynopsisFallback({
       title: cleanTitle,
       rawDescription: rawDesc,
       providerName: row.provider,
       tags: row.genres,
       episodeCount: row.chapterCount,
+      year: existingYear,
+      area: existingArea,
+      status: existingStatus,
       lang: 'id',
     });
 
-    const existingJson =
-      row.dramaJson && typeof row.dramaJson === 'object' ? { ...row.dramaJson } : {};
     const existingSeoSummary =
       typeof existingJson.seoSummaryId === 'string' ? existingJson.seoSummaryId.trim() : '';
-    const needsIdSummary =
-      synClass.category !== 'validSynopsis' ||
-      isPredominantlyEnglishDramaMetadata({
-        title: cleanTitle,
-        description: cleanedDesc,
-        tags: row.genres,
-      }) ||
-      !existingSeoSummary;
+    const needsManualReview = fallbackCheck.needsManualReview && synClass.needsManualReview;
+    if (needsManualReview) needsManualReviewCount += 1;
 
-    let nextSeoSummary = existingSeoSummary;
+    const canGenerateFactualSummary =
+      Boolean(cleanTitle) && (!fallbackCheck.needsManualReview || synClass.cleaned.length >= 25);
+    const needsIdSummary =
+      canGenerateFactualSummary &&
+      (synClass.category !== 'validSynopsis' ||
+        isPredominantlyEnglishDramaMetadata({
+          title: cleanTitle,
+          description: cleanedDesc,
+          tags: row.genres,
+        }) ||
+        !existingSeoSummary ||
+        detectDirtyText(existingSeoSummary).dirty);
+
+    let nextSeoSummary = canGenerateFactualSummary ? existingSeoSummary : '';
     if (needsIdSummary && cleanTitle) {
       const summaryObj = generateSeoSummaryId({
         title: cleanTitle,
@@ -769,25 +807,54 @@ export function planCatalogSeoCleanup(
         description: cleanedDesc,
         genres: row.genres,
         episodeCount: Math.max(1, row.chapterCount || 1),
+        status: existingStatus,
+        year: existingYear,
+        area: existingArea,
         isMovie: false,
+        hasVerifiedSubIndo:
+          typeof existingJson.hasSubIndo === 'boolean' ? existingJson.hasSubIndo : verifiedSubIndo ? true : undefined,
       });
       nextSeoSummary = summaryObj.paragraphs.join('\n\n').trim();
     }
     const seoSummaryIdWordCount = nextSeoSummary
       ? nextSeoSummary.split(/\s+/).filter(Boolean).length
       : 0;
-    const needsManualReview = fallbackCheck.needsManualReview && synClass.needsManualReview;
-    if (needsManualReview) needsManualReviewCount += 1;
 
     const dupInfo = dupLookup.get(`${row.provider}:${row.dramaId}`);
+    const allowMergeRedirect = Boolean(
+      dupInfo &&
+        dupInfo.isAlias &&
+        SAME_WORK_MERGE_CATEGORIES.has(dupInfo.category) &&
+        dupInfo.primaryCanonicalUrl !== targetCanonicalUrl
+    );
+    const needsDisambiguator = Boolean(
+      dupInfo &&
+        (dupInfo.category === 'distinct_same_title' || dupInfo.category === 'title_variant')
+    );
+    const existingDisambig =
+      typeof existingJson.seoDisambiguator === 'string'
+        ? existingJson.seoDisambiguator.trim()
+        : '';
+    const computedDisambig = needsDisambiguator
+      ? existingDisambig ||
+        [
+          formatProviderDisplayName(row.provider),
+          row.chapterCount > 1 ? `${Math.floor(row.chapterCount)} Ep` : '',
+          existingYear ? String(existingYear) : '',
+        ]
+          .filter(Boolean)
+          .join(' • ')
+      : existingDisambig;
 
     const changedFields: string[] = [];
     const normRowSlug = normalizeStoredSlugLower(row.slug);
     const slugChanged = targetSlug !== normRowSlug;
     const descChanged =
       cleanedDesc !== rawDesc && (rawDirty || cleanedDesc.length > 0 || rawDesc.length > 0);
-    const coverChanged = nextCover !== (row.cover || '').trim();
-    const summaryChanged = Boolean(nextSeoSummary && nextSeoSummary !== existingSeoSummary);
+    const coverChanged = nextCover !== rawCoverTrimmed;
+    const summaryChanged = Boolean(nextSeoSummary !== existingSeoSummary && (nextSeoSummary || existingSeoSummary));
+    const disambigChanged = Boolean(computedDisambig && computedDisambig !== existingDisambig);
+    const reviewFlagChanged = Boolean(existingJson.synopsisNeedsReview) !== needsManualReview;
 
     if (slugChanged) changedFields.push('slug');
     if (descChanged) changedFields.push('description');
@@ -796,15 +863,15 @@ export function planCatalogSeoCleanup(
     if (existingJson.posterStatus !== posterAfterCat) {
       changedFields.push('posterStatus');
     }
-    if (dupInfo && existingJson.duplicateGroupId !== dupInfo.duplicateGroupId) {
+    if (dupInfo && (existingJson.duplicateGroupId !== dupInfo.duplicateGroupId || existingJson.duplicateCategory !== dupInfo.category)) {
       changedFields.push('duplicateGroupId');
     }
+    if (disambigChanged) changedFields.push('seoDisambiguator');
+    if (reviewFlagChanged && (needsManualReview || typeof existingJson.synopsisNeedsReview === 'boolean')) {
+      changedFields.push('synopsisNeedsReview');
+    }
 
-    if (changedFields.length > 0 && updates.length < limit) {
-      if (slugChanged) slugsDisambiguated += 1;
-      if (coverChanged) proxyCoversUnwrapped += 1;
-      if (summaryChanged) seoSummariesAddedOrUpdated += 1;
-
+    if (changedFields.length > 0) {
       const existingPrevSlugs = Array.isArray(existingJson.previousSlugs)
         ? existingJson.previousSlugs
             .map((s) => normalizeStoredSlugLower(s))
@@ -834,20 +901,42 @@ export function planCatalogSeoCleanup(
       ) {
         nextJson.rawDescriptionBackup = rawDesc;
       }
+      if (
+        coverChanged &&
+        rawCoverTrimmed &&
+        typeof existingJson.rawCoverBackup !== 'string'
+      ) {
+        nextJson.rawCoverBackup = rawCoverTrimmed;
+      }
+      if (
+        (coverChanged || posterBeforeCat !== posterAfterCat) &&
+        typeof existingJson.previousPosterStatus !== 'string'
+      ) {
+        nextJson.previousPosterStatus = posterBeforeCat;
+      }
       if (nextSeoSummary) {
         nextJson.seoSummaryId = nextSeoSummary;
+      } else {
+        delete nextJson.seoSummaryId;
+      }
+      if (computedDisambig) {
+        nextJson.seoDisambiguator = computedDisambig;
       }
       if (dupInfo) {
         nextJson.duplicateGroupId = dupInfo.duplicateGroupId;
+        nextJson.duplicateCategory = dupInfo.category;
         nextJson.primaryRecordId = dupInfo.primaryRecordId;
         nextJson.selectionReason = dupInfo.selectionReason;
-        if (dupInfo.isAlias && dupInfo.primaryCanonicalUrl !== targetCanonicalUrl) {
+        if (allowMergeRedirect) {
           nextJson.primaryCanonicalUrl = dupInfo.primaryCanonicalUrl;
           nextJson.redirectTarget = dupInfo.primaryCanonicalUrl;
+        } else {
+          delete nextJson.primaryCanonicalUrl;
+          delete nextJson.redirectTarget;
         }
       }
 
-      updates.push({
+      candidateUpdates.push({
         dramaId: row.dramaId,
         provider: row.provider,
         title: cleanTitle || row.title,
@@ -869,13 +958,86 @@ export function planCatalogSeoCleanup(
           seoSummaryIdWordCount,
           needsManualReview,
           ...(dupInfo ? { duplicateGroupId: dupInfo.duplicateGroupId } : {}),
-          ...(dupInfo && dupInfo.isAlias && dupInfo.primaryCanonicalUrl !== targetCanonicalUrl
-            ? { primaryCanonicalUrl: dupInfo.primaryCanonicalUrl }
-            : {}),
+          ...(allowMergeRedirect && dupInfo ? { primaryCanonicalUrl: dupInfo.primaryCanonicalUrl } : {}),
         },
         nextDramaJson: nextJson,
       });
     }
+  }
+
+  let updates: PlannedDramaUpdate[] = candidateUpdates;
+  if (hasExplicitLimit && candidateUpdates.length > limit) {
+    // Include swap cycles / slug-dependency chains atomically so --limit never creates slug collisions
+    const updateByKey = new Map<string, PlannedDramaUpdate>();
+    const updateByBeforeSlug = new Map<string, PlannedDramaUpdate>();
+    for (const u of candidateUpdates) {
+      const k = `${u.provider}\0${u.dramaId}`;
+      updateByKey.set(k, u);
+      if (normalizeStoredSlugLower(u.before.slug) !== normalizeStoredSlugLower(u.after.slug)) {
+        updateByBeforeSlug.set(normalizeStoredSlugLower(u.before.slug), u);
+      }
+    }
+
+    const rowPriority = new Map<string, number>();
+    for (const row of rows) {
+      const impressions = Number(row.dramaJson?.gscImpressions) || 0;
+      const dirtyBonus = detectDirtyText(row.description || '').dirty ? 500 : 0;
+      rowPriority.set(
+        `${row.provider}\0${row.dramaId}`,
+        scoreRecordQuality(row) + dirtyBonus + Math.min(200, Math.floor(impressions / 10))
+      );
+    }
+
+    const orderedCandidates = [...candidateUpdates].sort((a, b) => {
+      const aSlug = a.changedFields.includes('slug') ? 1000 : 0;
+      const bSlug = b.changedFields.includes('slug') ? 1000 : 0;
+      if (aSlug !== bSlug) return bSlug - aSlug;
+      return (
+        (rowPriority.get(`${b.provider}\0${b.dramaId}`) || 0) -
+        (rowPriority.get(`${a.provider}\0${a.dramaId}`) || 0)
+      );
+    });
+
+    const selectedKeys = new Set<string>();
+    const selected: PlannedDramaUpdate[] = [];
+    for (const cand of orderedCandidates) {
+      const rootKey = `${cand.provider}\0${cand.dramaId}`;
+      if (selectedKeys.has(rootKey)) continue;
+
+      const closure: PlannedDramaUpdate[] = [];
+      const closureKeys = new Set<string>();
+      const queue: PlannedDramaUpdate[] = [cand];
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        const ck = `${cur.provider}\0${cur.dramaId}`;
+        if (selectedKeys.has(ck) || closureKeys.has(ck)) continue;
+        closureKeys.add(ck);
+        closure.push(cur);
+        const curBefore = normalizeStoredSlugLower(cur.before.slug);
+        const curAfter = normalizeStoredSlugLower(cur.after.slug);
+        if (curBefore !== curAfter) {
+          const holder = updateByBeforeSlug.get(curAfter);
+          if (holder) queue.push(holder);
+        }
+      }
+      if (selected.length === 0 || selected.length + closure.length <= limit) {
+        for (const item of closure) {
+          const ik = `${item.provider}\0${item.dramaId}`;
+          if (!selectedKeys.has(ik)) {
+            selectedKeys.add(ik);
+            selected.push(item);
+          }
+        }
+      }
+      if (selected.length >= limit) break;
+    }
+    updates = selected;
+  }
+
+  for (const u of updates) {
+    if (u.changedFields.includes('slug')) slugsDisambiguated += 1;
+    if (u.changedFields.includes('cover')) proxyCoversUnwrapped += 1;
+    if (u.changedFields.includes('seoSummaryId')) seoSummariesAddedOrUpdated += 1;
   }
 
   const basePlan: CatalogCleanupPlan = {
@@ -994,16 +1156,21 @@ export async function applySlugPlan(
   const stagedSlugs = new Map<string, string>();
   for (let i = 0; i < slugUpdates.length; i += 1) {
     const u = slugUpdates[i];
+    const safeIdToken =
+      String(u.dramaId || 'id')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '')
+        .slice(0, 16) || 'id';
     const baseHash = crypto
       .createHash('sha256')
       .update(`${u.provider}\0${u.dramaId}\0${u.after.slug}\0${i}`)
       .digest('hex')
-      .slice(0, 16);
-    let candidate = `${TEMP_SLUG_PREFIX}${baseHash}`;
+      .slice(0, 12);
+    let candidate = `${TEMP_SLUG_PREFIX}${safeIdToken}_${baseHash}`.slice(0, MAX_SLUG_LENGTH);
     let bump = 0;
     while (occupiedSlugs.has(candidate) || usedTempSlugs.has(candidate)) {
       bump += 1;
-      candidate = `${TEMP_SLUG_PREFIX}${baseHash}_${bump}`.slice(0, MAX_SLUG_LENGTH);
+      candidate = `${TEMP_SLUG_PREFIX}${safeIdToken}_${baseHash}_${bump}`.slice(0, MAX_SLUG_LENGTH);
     }
     usedTempSlugs.add(candidate);
     stagedSlugs.set(`${u.provider}\0${u.dramaId}`, candidate);

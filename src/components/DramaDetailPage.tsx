@@ -33,7 +33,9 @@ import {
   buildDescriptivePosterAlt,
   buildUniqueIndonesianDetailSummary,
   cleanSynopsis,
+  detectDirtyText,
   getWatchPath,
+  hasVerifiedSubIndoLabel,
   isPredominantlyEnglishDramaMetadata,
   saveDramaLookupCache,
   slugifyDramaTitle,
@@ -212,11 +214,23 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
           detRes.status === 'fulfilled' ? detRes.value : null;
 
         if (fetchedDrama) {
+          const cleanFetchedDesc = cleanSynopsis(fetchedDrama.description);
+          const cleanInitialDesc = cleanSynopsis(initialDrama?.description);
           const merged: DramaItem = {
             ...(initialDrama ?? {}),
             ...fetchedDrama,
             bookId: fetchedDrama.bookId || bookId,
             provider: fetchedDrama.provider || effectiveProvider,
+            description: cleanFetchedDesc || cleanInitialDesc || '',
+            seoSummaryId:
+              fetchedDrama.seoSummaryId || initialDrama?.seoSummaryId,
+            seoDisambiguator:
+              fetchedDrama.seoDisambiguator || initialDrama?.seoDisambiguator,
+            hasSubIndo:
+              typeof fetchedDrama.hasSubIndo === 'boolean'
+                ? fetchedDrama.hasSubIndo
+                : initialDrama?.hasSubIndo,
+            duration: fetchedDrama.duration || initialDrama?.duration,
             chapterCount: Math.max(
               fetchedDrama.chapterCount || 0,
               fetchedEps.length || 0,
@@ -642,11 +656,15 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
             <span className="inline-flex items-center gap-1">
               <Globe className="w-3.5 h-3.5 text-[#D4AF37]" />
               {t.detail.languageLabel}:{' '}
-              {(drama.tags || []).some((tg) => /sub\s*indo|dub|indonesia/i.test(tg))
+              {hasVerifiedSubIndoLabel(drama)
                 ? t.detail.subIndoLabel
-                : language === 'id'
-                  ? 'Subtitle tersedia di pemutar'
-                  : 'Subtitles in player'}
+                : drama.hasSubIndo === false
+                  ? language === 'id'
+                    ? 'Bahasa Asli'
+                    : 'Original Audio'
+                  : language === 'id'
+                    ? 'Subtitle tersedia di pemutar'
+                    : 'Subtitles in player'}
             </span>
             <span className="inline-flex items-center gap-1">
               <Clock className="w-3.5 h-3.5 text-[#D4AF37]" />
@@ -754,14 +772,21 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
             </h2>
           {(() => {
             const cleanedSynopsis = cleanSynopsis(drama.description);
-            const showIdSummary = isPredominantlyEnglishDramaMetadata({
-              title: drama.title,
-              description: cleanedSynopsis,
-              tags: drama.tags,
-              protagonist: drama.protagonist,
-              area: drama.area,
-            });
-            const idSummary = showIdSummary
+            const persistedIdSummary =
+              typeof drama.seoSummaryId === 'string' &&
+              drama.seoSummaryId.trim().length > 0 &&
+              !detectDirtyText(drama.seoSummaryId).dirty
+                ? drama.seoSummaryId.trim()
+                : '';
+            const showIdSummary =
+              isPredominantlyEnglishDramaMetadata({
+                title: drama.title,
+                description: cleanedSynopsis,
+                tags: drama.tags,
+                protagonist: drama.protagonist,
+                area: drama.area,
+              }) || (!cleanedSynopsis && Boolean(persistedIdSummary));
+            const generatedIdSummary = showIdSummary
               ? buildUniqueIndonesianDetailSummary({
                   title: drama.title,
                   slug: drama.slug,
@@ -783,7 +808,21 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
                             .filter(Boolean)
                         : undefined,
                   isMovie: isSingleMovie,
+                  hasVerifiedSubIndo: drama.hasSubIndo,
                 })
+              : null;
+            const idSummary = showIdSummary
+              ? persistedIdSummary
+                ? {
+                    heading:
+                      generatedIdSummary?.heading ||
+                      `Ringkasan & Info Drama ${drama.title}`,
+                    paragraphs: persistedIdSummary
+                      .split(/\n{2,}/)
+                      .map((p) => p.trim())
+                      .filter(Boolean),
+                  }
+                : generatedIdSummary
               : null;
             return (
               <>
