@@ -20,6 +20,7 @@ import {
   isLikelyIdSuffixTail,
   resolveCanonicalDramaSlug,
   slugifyDramaTitle,
+  truncateSynopsisAtSentenceBoundary,
 } from '../src/utils/seo.ts';
 
 export { getDatabaseUrl };
@@ -1212,7 +1213,7 @@ function persistAuthFallbackStore(store: AuthFallbackStore): void {
   } catch (err) {
     console.warn(
       '[AuthFallback] Disk snapshot write failed:',
-      err instanceof Error ? err.message : String(err)
+      sanitizeDbErrorMessage(err)
     );
   }
 }
@@ -1540,7 +1541,7 @@ export async function registerEmailAccountInDb(input: {
       }
       console.warn(
         '[PostgreSQL] registerEmailAccountInDb failed, using fallback:',
-        err instanceof Error ? err.message : String(err)
+        sanitizeDbErrorMessage(err)
       );
       client = null;
     } finally {
@@ -1721,7 +1722,7 @@ export async function recordGmailLoginInDb(input: {
   } catch (err) {
     console.warn(
       '[PostgreSQL] recordGmailLoginInDb failed:',
-      err instanceof Error ? err.message : String(err)
+      sanitizeDbErrorMessage(err)
     );
     return null;
   }
@@ -1743,7 +1744,7 @@ export async function getUniqueGmailLoginCountFromDb(): Promise<number | null> {
   } catch (err) {
     console.warn(
       '[PostgreSQL] getUniqueGmailLoginCountFromDb failed:',
-      err instanceof Error ? err.message : String(err)
+      sanitizeDbErrorMessage(err)
     );
     return null;
   }
@@ -2378,7 +2379,7 @@ function scheduleVideoStatsFallbackSave(): void {
     } catch (err) {
       console.warn(
         '[VideoStatsFallback] Disk snapshot write failed:',
-        err instanceof Error ? err.message : String(err)
+        sanitizeDbErrorMessage(err)
       );
     }
   }, 400);
@@ -3064,7 +3065,7 @@ export async function recordVisitorHeartbeatInDb(
     }
     console.warn(
       '[PostgreSQL] Atomic visitor heartbeat transaction failed:',
-      err instanceof Error ? err.message : String(err)
+      sanitizeDbErrorMessage(err)
     );
     return null;
   } finally {
@@ -3435,7 +3436,7 @@ export async function upsertDramaCatalogBatchInDb(
           item.provider,
           candidateSlug,
           item.title.slice(0, 240),
-          item.description.slice(0, 1200),
+          truncateSynopsisAtSentenceBoundary(item.description, 1200),
           item.cover.slice(0, 1000),
           nextChapterCount,
           item.genres,
@@ -6423,7 +6424,7 @@ export async function getUserPointsSummaryFromDb(
     if (err instanceof DatabaseUnavailableError) throw err;
     console.warn(
       '[PostgreSQL] getUserPointsSummaryFromDb failed:',
-      err instanceof Error ? err.message : String(err)
+      sanitizeDbErrorMessage(err)
     );
     throw new DatabaseUnavailableError('DATABASE_UNAVAILABLE');
   } finally {
@@ -6475,7 +6476,7 @@ export async function listUserLedgerFromDb(
     if (err instanceof DatabaseUnavailableError) throw err;
     console.warn(
       '[PostgreSQL] listUserLedgerFromDb failed:',
-      err instanceof Error ? err.message : String(err)
+      sanitizeDbErrorMessage(err)
     );
     throw new DatabaseUnavailableError('DATABASE_UNAVAILABLE');
   } finally {
@@ -6538,7 +6539,7 @@ export async function listUserPayoutsFromDb(
     if (err instanceof DatabaseUnavailableError) throw err;
     console.warn(
       '[PostgreSQL] listUserPayoutsFromDb failed:',
-      err instanceof Error ? err.message : String(err)
+      sanitizeDbErrorMessage(err)
     );
     throw new DatabaseUnavailableError('DATABASE_UNAVAILABLE');
   } finally {
@@ -6801,7 +6802,7 @@ export async function claimDailyCheckinInDb(input: {
     if (err instanceof DatabaseUnavailableError) throw err;
     console.warn(
       '[PostgreSQL] claimDailyCheckinInDb failed:',
-      err instanceof Error ? err.message : String(err)
+      sanitizeDbErrorMessage(err)
     );
     throw new DatabaseUnavailableError('DATABASE_UNAVAILABLE');
   } finally {
@@ -7005,7 +7006,7 @@ export async function claimDailySocialShareInDb(input: {
     if (err instanceof DatabaseUnavailableError) throw err;
     console.warn(
       '[PostgreSQL] claimDailySocialShareInDb failed:',
-      err instanceof Error ? err.message : String(err)
+      sanitizeDbErrorMessage(err)
     );
     throw new DatabaseUnavailableError('DATABASE_UNAVAILABLE');
   } finally {
@@ -7216,7 +7217,7 @@ export async function claimWatchMilestoneInDb(input: {
     if (err instanceof DatabaseUnavailableError) throw err;
     console.warn(
       '[PostgreSQL] claimWatchMilestoneInDb failed:',
-      err instanceof Error ? err.message : String(err)
+      sanitizeDbErrorMessage(err)
     );
     throw new DatabaseUnavailableError('DATABASE_UNAVAILABLE');
   } finally {
@@ -7453,7 +7454,7 @@ export async function claimEpisodeBonusInDb(input: {
     if (err instanceof DatabaseUnavailableError) throw err;
     console.warn(
       '[PostgreSQL] claimEpisodeBonusInDb failed:',
-      err instanceof Error ? err.message : String(err)
+      sanitizeDbErrorMessage(err)
     );
     throw new DatabaseUnavailableError('DATABASE_UNAVAILABLE');
   } finally {
@@ -7568,7 +7569,7 @@ export async function grantFirstLoginBonusIfEligibleInDb(input: {
     }
     console.warn(
       '[PostgreSQL] grantFirstLoginBonusIfEligibleInDb failed:',
-      err instanceof Error ? err.message : String(err)
+      sanitizeDbErrorMessage(err)
     );
     return { granted: false, points: 0, dbConnected: false };
   } finally {
@@ -7913,7 +7914,7 @@ export async function createPayoutRequestInDb(input: {
     if (err instanceof DatabaseUnavailableError) throw err;
     console.warn(
       '[PostgreSQL] createPayoutRequestInDb failed:',
-      err instanceof Error ? err.message : String(err)
+      sanitizeDbErrorMessage(err)
     );
     throw new DatabaseUnavailableError('DATABASE_UNAVAILABLE');
   } finally {
@@ -8030,7 +8031,7 @@ export async function listAdminPayoutRequestsFromDb(options?: {
     if (err instanceof DatabaseUnavailableError) throw err;
     console.warn(
       '[PostgreSQL] listAdminPayoutRequestsFromDb failed:',
-      err instanceof Error ? err.message : String(err)
+      sanitizeDbErrorMessage(err)
     );
     throw new DatabaseUnavailableError('DATABASE_UNAVAILABLE');
   } finally {
@@ -8206,7 +8207,7 @@ export async function updateAdminPayoutStatusInDb(input: {
     if (err instanceof DatabaseUnavailableError) throw err;
     console.warn(
       '[PostgreSQL] updateAdminPayoutStatusInDb failed:',
-      err instanceof Error ? err.message : String(err)
+      sanitizeDbErrorMessage(err)
     );
     throw new DatabaseUnavailableError('DATABASE_UNAVAILABLE');
   } finally {
@@ -8342,7 +8343,7 @@ export async function listLivePayoutFeedFromDb(
   } catch (err) {
     console.warn(
       '[PostgreSQL] listLivePayoutFeedFromDb fallback to baseline:',
-      err instanceof Error ? err.message : String(err)
+      sanitizeDbErrorMessage(err)
     );
   } finally {
     client?.release();
@@ -8502,7 +8503,7 @@ export async function recordUserSecuritySignalInDb(input: {
     if (err instanceof DatabaseUnavailableError) throw err;
     console.warn(
       '[PostgreSQL] recordUserSecuritySignalInDb failed:',
-      err instanceof Error ? err.message : String(err)
+      sanitizeDbErrorMessage(err)
     );
     throw new DatabaseUnavailableError('DATABASE_UNAVAILABLE');
   } finally {
@@ -8768,7 +8769,7 @@ export async function bindReferralForUserInDb(input: {
     if (err instanceof DatabaseUnavailableError) throw err;
     console.warn(
       '[PostgreSQL] bindReferralForUserInDb failed:',
-      err instanceof Error ? err.message : String(err)
+      sanitizeDbErrorMessage(err)
     );
     throw new DatabaseUnavailableError('DATABASE_UNAVAILABLE');
   } finally {
@@ -9084,7 +9085,7 @@ export async function startWatchSessionInDb(input: {
     if (err instanceof DatabaseUnavailableError) throw err;
     console.warn(
       '[PostgreSQL] startWatchSessionInDb failed:',
-      err instanceof Error ? err.message : String(err)
+      sanitizeDbErrorMessage(err)
     );
     throw new DatabaseUnavailableError('DATABASE_UNAVAILABLE');
   } finally {
@@ -9966,7 +9967,7 @@ export async function recordWatchHeartbeatInDb(input: {
     if (err instanceof DatabaseUnavailableError) throw err;
     console.warn(
       '[PostgreSQL] recordWatchHeartbeatInDb failed:',
-      err instanceof Error ? err.message : String(err)
+      sanitizeDbErrorMessage(err)
     );
     throw new DatabaseUnavailableError('DATABASE_UNAVAILABLE');
   } finally {
@@ -10141,7 +10142,7 @@ export async function getUserReferralSummaryFromDb(
     if (err instanceof DatabaseUnavailableError) throw err;
     console.warn(
       '[PostgreSQL] getUserReferralSummaryFromDb failed:',
-      err instanceof Error ? err.message : String(err)
+      sanitizeDbErrorMessage(err)
     );
     throw new DatabaseUnavailableError('DATABASE_UNAVAILABLE');
   } finally {

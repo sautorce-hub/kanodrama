@@ -661,6 +661,39 @@ export function cleanSynopsis(raw: unknown): string {
 }
 
 /**
+ * Truncates long synopses/descriptions cleanly at sentence boundaries (or word
+ * boundary + period) so stored descriptions never cut off mid-sentence.
+ */
+export function truncateSynopsisAtSentenceBoundary(
+  raw: string,
+  maxLen = 1200
+): string {
+  const safeMax = Math.max(80, Math.floor(maxLen));
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.length <= safeMax) return trimmed;
+
+  const slice = trimmed.slice(0, safeMax);
+  const minSentenceCut = Math.min(120, Math.floor(safeMax * 0.4));
+  const sentenceEnd = Math.max(
+    slice.lastIndexOf('. '),
+    slice.lastIndexOf('! '),
+    slice.lastIndexOf('? ')
+  );
+  if (sentenceEnd >= minSentenceCut) {
+    return slice.slice(0, sentenceEnd + 1).trim();
+  }
+
+  const wordEnd = slice.lastIndexOf(' ');
+  const minWordCut = Math.min(80, Math.floor(safeMax * 0.4));
+  if (wordEnd >= minWordCut) {
+    const cut = slice.slice(0, wordEnd).replace(/[,:;.\-–—\s]+$/, '').trim();
+    return cut ? `${cut}.` : slice.trim();
+  }
+  return slice.trim();
+}
+
+/**
  * Cleans poster captions / image:caption values without breaking mid-sentence.
  * Falls back to a clean factual poster description if raw text is unusable.
  */
@@ -673,20 +706,8 @@ export function cleanImageCaption(
   const cleaned = cleanSynopsis(raw);
   if (cleaned && cleaned.length >= 20) {
     if (cleaned.length <= 1200) return cleaned;
-    const slice = cleaned.slice(0, 1200);
-    const sentenceEnd = Math.max(
-      slice.lastIndexOf('. '),
-      slice.lastIndexOf('! '),
-      slice.lastIndexOf('? ')
-    );
-    if (sentenceEnd >= 100) {
-      return slice.slice(0, sentenceEnd + 1).trim();
-    }
-    const wordEnd = slice.lastIndexOf(' ');
-    if (wordEnd >= 100) {
-      const cut = slice.slice(0, wordEnd).replace(/[,:;.\-–—\s]+$/, '').trim();
-      return cut ? `${cut}.` : buildDescriptivePosterAlt(title || '', { providerName, isMovie });
-    }
+    const bounded = truncateSynopsisAtSentenceBoundary(cleaned, 1200);
+    if (bounded && bounded.length >= 20) return bounded;
   }
   return buildDescriptivePosterAlt(title || '', { providerName, isMovie });
 }

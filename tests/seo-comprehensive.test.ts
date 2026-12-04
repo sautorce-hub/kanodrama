@@ -27,9 +27,15 @@ import {
   buildDescriptivePosterAlt,
   resolveCanonicalDramaSlug,
   resolveFactualSynopsisFallback,
+  truncateSynopsisAtSentenceBoundary,
 } from '../src/utils/seo.ts';
 import { generateMetadata } from '../src/i18n/helpers.ts';
 import { resolveGooglebotImageLoc, buildSitemapSnapshotFromCatalog } from '../server/sitemapService.ts';
+import {
+  isEligibleGoogleIndexingUrl,
+  normalizeCanonicalIndexingUrl,
+  notifyGoogleIndexingUrls,
+} from '../server/googleIndexing.ts';
 import {
   _setDbPoolForTest,
   filterCatalogFromDb,
@@ -1162,5 +1168,52 @@ test('C14. distinct_same_title and title_variant are NEVER merged into redirectT
   assert.equal(tv2Upd!.nextDramaJson.duplicateCategory, 'title_variant');
   assert.equal(tv2Upd!.nextDramaJson.primaryCanonicalUrl, undefined);
   assert.equal(tv2Upd!.nextDramaJson.redirectTarget, undefined);
+});
+
+test('C15. Sentence-boundary synopsis truncation and Google Indexing URL eligibility guard', async () => {
+  const longText =
+    'Kalimat pertama menjelaskan latar belakang tokoh utama di ibu kota yang penuh intrik bisnis keluarga. ' +
+    'Kalimat kedua menggambarkan pertemuan tak terduga dengan sahabat lama di sebuah stasiun kereta malam yang dingin dan sepi. ' +
+    'Kalimat ketiga menyingkap rahasia besar yang selama ini disembunyikan oleh dewan direksi perusahaan.';
+
+  const cut = truncateSynopsisAtSentenceBoundary(longText, 190);
+  assert.ok(cut.length <= 190);
+  assert.ok(cut.endsWith('.'));
+  assert.ok(!cut.includes('stasiun'), 'Should break cleanly before incomplete second sentence');
+
+  assert.equal(isEligibleGoogleIndexingUrl('https://kano-drama.live/dramaboxv2/detail/janji-rembulan'), true);
+  assert.equal(isEligibleGoogleIndexingUrl('https://kano-drama.live/movie/detail/film-bagus'), true);
+  assert.equal(isEligibleGoogleIndexingUrl('https://kano-drama.live/genre/drama-romantis'), true);
+  assert.equal(isEligibleGoogleIndexingUrl('https://kano-drama.live/'), true);
+
+  assert.equal(isEligibleGoogleIndexingUrl('https://kano-drama.live/dramaboxv2/watch/janji-rembulan'), false);
+  assert.equal(isEligibleGoogleIndexingUrl('https://kano-drama.live/account'), false);
+  assert.equal(isEligibleGoogleIndexingUrl('https://kano-drama.live/dramaboxv2/detail/janji-rembulan?token=abc'), false);
+  assert.equal(isEligibleGoogleIndexingUrl('https://kano-drama.live/api/home'), false);
+  assert.equal(isEligibleGoogleIndexingUrl('https://kano-drama.xyz/dramaboxv2/detail/janji-rembulan'), false);
+  assert.equal(isEligibleGoogleIndexingUrl('https://housedrama.com/dramaboxv2/detail/janji-rembulan'), false);
+  assert.equal(isEligibleGoogleIndexingUrl('https://kano-drama.live/dramaboxv2/detail/__cleanup_tmp_abc'), false);
+
+  assert.equal(
+    normalizeCanonicalIndexingUrl('https://kano-drama.live/dramaboxv2/detail/janji-rembulan/'),
+    'https://kano-drama.live/dramaboxv2/detail/janji-rembulan'
+  );
+
+  const prevJson = process.env.GOOGLE_INDEXING_SERVICE_ACCOUNT_JSON;
+  delete process.env.GOOGLE_INDEXING_SERVICE_ACCOUNT_JSON;
+  try {
+    const res = await notifyGoogleIndexingUrls([
+      { url: 'https://kano-drama.live/dramaboxv2/watch/janji-rembulan' },
+      { url: 'https://kano-drama.live/dramaboxv2/detail/janji-rembulan?ep=2' },
+      { url: 'https://kano-drama.xyz/dramaboxv2/detail/janji-rembulan' },
+      { url: 'https://kano-drama.live/dramaboxv2/detail/janji-rembulan/' },
+      { url: 'https://kano-drama.live/dramaboxv2/detail/janji-rembulan' },
+    ]);
+    assert.equal(res.length, 1);
+    assert.equal(res[0].url, 'https://kano-drama.live/dramaboxv2/detail/janji-rembulan');
+    assert.equal(res[0].status, 'queued_unconfigured');
+  } finally {
+    if (prevJson) process.env.GOOGLE_INDEXING_SERVICE_ACCOUNT_JSON = prevJson;
+  }
 });
 

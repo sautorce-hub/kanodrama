@@ -1,7 +1,17 @@
-import 'dotenv/config';
+import { config as loadDotenv } from 'dotenv';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+
+const IS_TEST_RUNTIME =
+  process.env.KD_SKIP_DOTENV === '1' ||
+  process.env.NODE_ENV === 'test' ||
+  Boolean(process.env.NODE_TEST_CONTEXT) ||
+  process.argv.some((arg) => arg.includes('.test.'));
+
+if (!IS_TEST_RUNTIME) {
+  loadDotenv();
+}
 import { Readable } from 'node:stream';
 import { spawn } from 'node:child_process';
 import express, { type Request, type Response } from 'express';
@@ -422,6 +432,7 @@ function loadFallbackVisitorStatsFromDisk(): void {
 
 let visitorDiskSaveTimer: ReturnType<typeof setTimeout> | null = null;
 function scheduleFallbackVisitorStatsSave(): void {
+  if (IS_TEST_RUNTIME || process.env.KD_DISABLE_DISK_CACHE === '1') return;
   if (visitorDiskSaveTimer) return;
   visitorDiskSaveTimer = setTimeout(() => {
     visitorDiskSaveTimer = null;
@@ -449,7 +460,9 @@ function scheduleFallbackVisitorStatsSave(): void {
   visitorDiskSaveTimer.unref?.();
 }
 
-loadFallbackVisitorStatsFromDisk();
+if (!IS_TEST_RUNTIME && process.env.KD_DISABLE_DISK_CACHE !== '1') {
+  loadFallbackVisitorStatsFromDisk();
+}
 
 const BOT_USER_AGENT_REGEX =
   /bot\b|crawler|spider|slurp|mediapartners|adsbot|bingpreview|googlebot|google-inspectiontool|storebot-google|chrome-lighthouse|screaming|bingbot|yandex|baiduspider|duckduckbot|sogou|exabot|facebookexternalhit|facebot|twitterbot|whatsapp|telegrambot|slackbot|discordbot|linkedinbot|applebot|pinterest|vkshare|semrush|ahrefs|mj12bot|dotbot|petalbot|bytespider|gptbot|oai-searchbot|chatgpt-user|claudebot|anthropic-ai|perplexitybot|ccbot|headlesschrome|phantomjs|puppeteer|playwright|selenium|webdriver|curl\/|wget\/|python-requests|python-urllib|httpx|aiohttp|axios\/|node-fetch|undici|go-http-client|java\/|okhttp|postman|insomnia|uptimerobot|pingdom|statuscake|datadog|newrelic|healthcheck|kube-probe/i;
@@ -5917,33 +5930,37 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       }
 
       const liveSlugLogos = new Map<string, { name?: string; logo: string }>();
-      try {
-        const upstream = await fetch(`${MOLA_PLATFORM_ORIGIN}/`, {
-          method: 'GET',
-          headers: {
-            Accept: 'text/html',
-            'User-Agent': 'KanoDrama/2.0 (+https://kano-drama.live)',
-          },
-          signal: AbortSignal.timeout(5000),
-        });
-        if (upstream.ok) {
-          const html = await upstream.text();
-          const cards = html.matchAll(/<a[^>]*class="plat-card"[^>]*>([\s\S]*?)<\/a>/gi);
-          for (const match of cards) {
-            const cardHtml = match[0];
-            const slug = (cardHtml.match(/data-slug="([^"]+)"/i) || [])[1]?.trim().toLowerCase();
-            const imgPath = (cardHtml.match(/src="([^"]+)"/i) || [])[1]?.trim();
-            const label = (cardHtml.match(/class="plat-name"[^>]*>([^<]+)</i) || [])[1]?.trim();
-            if (slug && imgPath) {
-              const absLogo = imgPath.startsWith('http')
-                ? imgPath
-                : `${MOLA_PLATFORM_ORIGIN}${imgPath.startsWith('/') ? '' : '/'}${imgPath}`;
-              liveSlugLogos.set(slug, { name: label, logo: absLogo });
+      const skipLivePlatformFetch =
+        IS_TEST_RUNTIME || process.env.KD_SKIP_EXTERNAL_FETCH === '1';
+      if (!skipLivePlatformFetch) {
+        try {
+          const upstream = await fetch(`${MOLA_PLATFORM_ORIGIN}/`, {
+            method: 'GET',
+            headers: {
+              Accept: 'text/html',
+              'User-Agent': 'KanoDrama/2.0 (+https://kano-drama.live)',
+            },
+            signal: AbortSignal.timeout(5000),
+          });
+          if (upstream.ok) {
+            const html = await upstream.text();
+            const cards = html.matchAll(/<a[^>]*class="plat-card"[^>]*>([\s\S]*?)<\/a>/gi);
+            for (const match of cards) {
+              const cardHtml = match[0];
+              const slug = (cardHtml.match(/data-slug="([^"]+)"/i) || [])[1]?.trim().toLowerCase();
+              const imgPath = (cardHtml.match(/src="([^"]+)"/i) || [])[1]?.trim();
+              const label = (cardHtml.match(/class="plat-name"[^>]*>([^<]+)</i) || [])[1]?.trim();
+              if (slug && imgPath) {
+                const absLogo = imgPath.startsWith('http')
+                  ? imgPath
+                  : `${MOLA_PLATFORM_ORIGIN}${imgPath.startsWith('/') ? '' : '/'}${imgPath}`;
+                liveSlugLogos.set(slug, { name: label, logo: absLogo });
+              }
             }
           }
+        } catch {
+          // Fallback safely to static verified mapping below
         }
-      } catch {
-        // Fallback safely to static verified mapping below
       }
 
       const platforms = Object.entries(PROVIDER_LOGO_PATHS).map(([id, fallbackPath]) => {

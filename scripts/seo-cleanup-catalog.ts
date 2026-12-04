@@ -25,6 +25,7 @@ import {
   RESERVED_DRAMA_SLUGS,
   resolveCanonicalDramaSlug,
   resolveFactualSynopsisFallback,
+  truncateSynopsisAtSentenceBoundary,
   type DuplicateTitleCategory,
 } from '../src/utils/seo.ts';
 import { resolveGooglebotImageLoc } from '../server/sitemapService.ts';
@@ -1206,7 +1207,7 @@ export async function applySlugPlan(
           u.dramaId,
           u.provider,
           u.after.slug.slice(0, MAX_SLUG_LENGTH),
-          u.after.description.slice(0, 1200),
+          truncateSynopsisAtSentenceBoundary(u.after.description, 1200),
           u.after.cover.slice(0, 1000),
           JSON.stringify(u.nextDramaJson),
         ]

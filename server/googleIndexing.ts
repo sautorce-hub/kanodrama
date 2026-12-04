@@ -60,6 +60,54 @@ function loadServiceAccountCredentials(): ServiceAccountCredentials | null {
   return getGoogleIndexingServiceAccount();
 }
 
+const LEGACY_INDEXING_BRAND_RE = /(?:housedrama|house-drama|kano-drama\.xyz|molatv)/i;
+const DISALLOWED_INDEXING_PATH_RE =
+  /^\/(?:watch|embed|account|dashboard|watchlist|api|vip|rewards|admin|login|sitemaps)(?:\/|$)|^\/(?:sitemap\.xml|robots\.txt|og-image\.jpg|ai-catalog\.json|llms\.txt)$|__cleanup_tmp_/i;
+
+export function normalizeCanonicalIndexingUrl(rawUrl: string): string {
+  const cleanUrl = (rawUrl || '').trim();
+  if (!cleanUrl || !/^https?:\/\//i.test(cleanUrl)) return '';
+  try {
+    const parsed = new URL(cleanUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    const pathname =
+      parsed.pathname === '/' ? '/' : parsed.pathname.replace(/\/+$/, '') || '/';
+    return `${parsed.origin}${pathname}`;
+  } catch {
+    return '';
+  }
+}
+
+export function isEligibleGoogleIndexingUrl(rawUrl: string): boolean {
+  const cleanUrl = (rawUrl || '').trim();
+  if (!cleanUrl || !/^https?:\/\//i.test(cleanUrl)) return false;
+  try {
+    const parsed = new URL(cleanUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    if (!parsed.hostname) return false;
+    if (LEGACY_INDEXING_BRAND_RE.test(cleanUrl)) return false;
+    // Canonical indexable URLs never carry query strings (?token=, ?ep=, ?id=) or hash fragments
+    if (parsed.search || parsed.hash) return false;
+    if (/\/\/+/.test(parsed.pathname)) return false;
+    if (DISALLOWED_INDEXING_PATH_RE.test(parsed.pathname)) return false;
+    if (/\/(?:watch|embed|account|dashboard|watchlist)(?:\/|$)/i.test(parsed.pathname)) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeIndexingMessage(raw: string): string {
+  return String(raw || '')
+    .replace(/postgres(?:ql)?:\/\/[^\s'"`]+/gi, '[REDACTED_DB_URL]')
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .replace(/-----BEGIN [A-Z ]+PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+PRIVATE KEY-----/g, '[REDACTED_KEY]')
+    .replace(/\b(private_key|client_secret|token|password)\s*[:=]\s*[^\s;,&'"`]+/gi, '$1=[REDACTED]')
+    .slice(0, 600);
+}
+
 function base64UrlEncode(input: Buffer | string): string {
   const buf = typeof input === 'string' ? Buffer.from(input, 'utf8') : input;
   return buf
@@ -144,11 +192,10 @@ export async function notifyGoogleIndexingUrls(
 
   const deduped = new Map<string, IndexingUrlTarget>();
   for (const t of targets) {
-    const cleanUrl = (t.url || '').trim();
-    if (!cleanUrl || !/^https?:\/\//i.test(cleanUrl)) continue;
-    if (/\/(?:watch|embed|account|dashboard|watchlist)(?:\/|\?|$)/i.test(cleanUrl)) {
-      continue;
-    }
+    const rawCandidate = (t.url || '').trim();
+    if (!isEligibleGoogleIndexingUrl(rawCandidate)) continue;
+    const cleanUrl = normalizeCanonicalIndexingUrl(rawCandidate);
+    if (!cleanUrl || !isEligibleGoogleIndexingUrl(cleanUrl)) continue;
     if (!deduped.has(cleanUrl)) {
       deduped.set(cleanUrl, { ...t, url: cleanUrl });
     }
@@ -173,7 +220,9 @@ export async function notifyGoogleIndexingUrls(
     try {
       accessToken = await getGoogleIndexingAccessToken(creds);
     } catch (err) {
-      tokenError = err instanceof Error ? err.message : String(err);
+      tokenError = sanitizeIndexingMessage(
+        err instanceof Error ? err.message : String(err)
+      );
     }
   }
 
@@ -252,7 +301,9 @@ export async function notifyGoogleIndexingUrls(
         signal: AbortSignal.timeout(10_000),
       });
 
-      const bodyText = (await publishRes.text().catch(() => '')).slice(0, 600);
+      const bodyText = sanitizeIndexingMessage(
+        (await publishRes.text().catch(() => '')).slice(0, 600)
+      );
       const ok = publishRes.ok;
 
       await upsertSeoIndexingLogInDb({
@@ -273,7 +324,7 @@ export async function notifyGoogleIndexingUrls(
         message: ok ? 'Submitted to Google Indexing API' : bodyText || `HTTP ${publishRes.status}`,
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = sanitizeIndexingMessage(err instanceof Error ? err.message : String(err));
       await upsertSeoIndexingLogInDb({
         url: target.url,
         entityType: target.entityType || 'drama',
@@ -311,10 +362,12 @@ export async function notifyCatalogAdditionsToGoogle(
   const targets: IndexingUrlTarget[] = [];
 
   for (const item of items) {
-    if (!item.slug) continue;
+    const cleanSlug = (item.slug || '').trim();
+    if (!cleanSlug || cleanSlug.startsWith('__cleanup_tmp_')) continue;
     const provSlug = getProviderRouteSlug(item.provider);
-    const encodedSlug = encodeURIComponent(item.slug);
+    const encodedSlug = encodeURIComponent(cleanSlug);
     const baseDramaUrl = `${origin}/${provSlug}/detail/${encodedSlug}`;
+    if (!isEligibleGoogleIndexingUrl(baseDramaUrl)) continue;
     targets.push({
       url: baseDramaUrl,
       entityType: item.reason === 'new_episode' ? 'episode' : 'drama',
@@ -342,14 +395,15 @@ export async function notifyMovieAdditionsToGoogle(
   if (!items || items.length === 0) return [];
   const origin = resolveSiteOrigin(fallbackOrigin);
   const targets: IndexingUrlTarget[] = items
-    .filter((m) => Boolean(m.slug))
+    .filter((m) => Boolean(m.slug) && !String(m.slug).trim().startsWith('__cleanup_tmp_'))
     .map((m) => ({
-      url: `${origin}/movie/detail/${encodeURIComponent(m.slug)}`,
-      entityType: 'movie',
+      url: `${origin}/movie/detail/${encodeURIComponent(m.slug.trim())}`,
+      entityType: 'movie' as const,
       entityId: m.movieId || m.slug,
       provider: 'LK21',
-      action: 'URL_UPDATED',
-    }));
+      action: 'URL_UPDATED' as const,
+    }))
+    .filter((t) => isEligibleGoogleIndexingUrl(t.url));
 
   return notifyGoogleIndexingUrls(targets, {
     fallbackOrigin: origin,

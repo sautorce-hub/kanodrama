@@ -3,14 +3,85 @@ import http from 'node:http';
 import test from 'node:test';
 import type { AddressInfo } from 'node:net';
 
+const ORIGINAL_ENV: NodeJS.ProcessEnv = { ...process.env };
+const ORIGINAL_FETCH = globalThis.fetch;
+
+const SCRUBBED_ENV_KEYS = [
+  'DATABASE_URL',
+  'MOLA_API_TOKEN',
+  'GOOGLE_CLIENT_ID',
+  'VITE_GOOGLE_CLIENT_ID',
+  'GOOGLE_CLIENT_SECRET',
+  'TELEGRAM_BOT_TOKEN',
+  'TELEGRAM_ADMIN_CHAT_ID',
+  'TELEGRAM_CHAT_ID',
+  'GOOGLE_INDEXING_SERVICE_ACCOUNT_JSON',
+  'GOOGLE_INDEXING_CLIENT_EMAIL',
+  'GOOGLE_INDEXING_PRIVATE_KEY',
+] as const;
+
+process.env.NODE_ENV = 'test';
 process.env.KD_DISABLE_AUTO_LISTEN = '1';
+process.env.KD_SKIP_DOTENV = '1';
+process.env.KD_DISABLE_DISK_CACHE = '1';
+process.env.KD_SKIP_EXTERNAL_FETCH = '1';
 process.env.ADMIN_PAYOUT_SECRET = 'test-admin-secret-api-audit';
 process.env.STREAM_SIGNING_SECRET = 'test-signing-secret-api-audit';
 process.env.SITE_URL = 'https://kano-drama.live';
-delete process.env.DATABASE_URL;
-delete process.env.MOLA_API_TOKEN;
 
-import { createServerApp, signAuthSessionToken } from '../server';
+for (const key of SCRUBBED_ENV_KEYS) {
+  delete process.env[key];
+}
+
+const blockedExternalUrls: string[] = [];
+globalThis.fetch = (async (
+  input: string | URL | Request,
+  init?: RequestInit
+): Promise<Response> => {
+  const targetUrl =
+    typeof input === 'string'
+      ? input
+      : input instanceof URL
+      ? input.toString()
+      : input.url;
+  let hostname = '';
+  try {
+    hostname = new URL(targetUrl).hostname.toLowerCase();
+  } catch {
+    hostname = '';
+  }
+  if (hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1') {
+    return ORIGINAL_FETCH(input, init);
+  }
+  blockedExternalUrls.push(targetUrl);
+  return new Response(
+    JSON.stringify({ ok: false, blockedByTestGuard: true, url: targetUrl }),
+    {
+      status: 503,
+      headers: { 'Content-Type': 'application/json' },
+    }
+  );
+}) as typeof fetch;
+
+const { createServerApp, signAuthSessionToken } = await import('../server');
+const { _setDbPoolForTest } = await import('../server/db');
+
+test.after(() => {
+  _setDbPoolForTest(null);
+  globalThis.fetch = ORIGINAL_FETCH;
+  for (const key of Object.keys(process.env)) {
+    if (!(key in ORIGINAL_ENV)) {
+      delete process.env[key];
+    }
+  }
+  for (const [key, val] of Object.entries(ORIGINAL_ENV)) {
+    if (val === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = val;
+    }
+  }
+});
 
 async function withTestServer<T>(
   run: (baseUrl: string) => Promise<T>
@@ -51,6 +122,7 @@ test('1. Malformed JSON and unknown /api routes return structured JSON instead o
 });
 
 test('2. Core health, home, platforms, config, auth session, and visitor routes respond 200 JSON without DB', async () => {
+  const beforeExternalCount = blockedExternalUrls.length;
   await withTestServer(async (base) => {
     const getEndpoints = [
       '/api/health',
@@ -100,6 +172,11 @@ test('2. Core health, home, platforms, config, auth session, and visitor routes 
     assert.equal(typeof hbData.onlineNow, 'number');
     assert.equal(typeof hbData.totalVisitors, 'number');
   });
+  assert.equal(
+    blockedExternalUrls.length,
+    beforeExternalCount,
+    'Core health test #2 must not perform real external network calls'
+  );
 });
 
 test('3. Mola root returns 400, deprecated V1 returns 410, and unconfigured V2 returns 503', async () => {
@@ -284,4 +361,75 @@ test('6. SSR serves dark boot shell to browsers (zero plain-text flash), semanti
     assert.equal(typeof sessionBody.gmailLoginCount, 'number');
   });
 });
+
+test('7. Dead/unreachable DB pool still serves 200 JSON on core public routes and 503/500 JSON diagnostics without leaking secrets', async (t) => {
+  const brokenPool = {
+    connect: async () => {
+      throw new Error(
+        'connect ECONNREFUSED postgres://secret_user:secret_pass@10.9.8.7:5432/kanodrama'
+      );
+    },
+    query: async () => {
+      throw new Error(
+        'connect ECONNREFUSED postgres://secret_user:secret_pass@10.9.8.7:5432/kanodrama'
+      );
+    },
+  };
+  _setDbPoolForTest(brokenPool as never);
+  t.after(() => _setDbPoolForTest(null));
+
+  await withTestServer(async (base) => {
+    const publicRoutes = [
+      '/api/health',
+      '/api/home',
+      '/api/home/cache-status',
+      '/api/platforms',
+      '/api/auth/config',
+      '/api/auth/session',
+      '/api/points/config',
+      '/api/visitors/stats',
+      '/api/seo/indexing/status',
+    ];
+    for (const path of publicRoutes) {
+      const res = await fetch(`${base}${path}`);
+      assert.equal(res.status, 200, `${path} should remain 200 JSON when DB queries fail`);
+      assert.match(res.headers.get('content-type') || '', /application\/json/i);
+      const rawText = await res.text();
+      assert.doesNotMatch(rawText, /secret_pass|secret_user|postgres:\/\//i);
+    }
+
+    const hbRes = await fetch(`${base}/api/visitors/heartbeat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ visitorId: 'audit-dead-db-visitor' }),
+    });
+    assert.equal(hbRes.status, 200);
+
+    const token = signAuthSessionToken({
+      uid: 'email_dead_db_user',
+      email: 'dead-db@example.com',
+      displayName: 'Dead DB User',
+      photoURL: null,
+    });
+    const refBindRes = await fetch(`${base}/api/referrals/bind`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ referralCode: 'KD1234ABCD' }),
+    });
+    assert.equal(refBindRes.status, 503);
+    assert.match(refBindRes.headers.get('content-type') || '', /application\/json/i);
+    const refBindText = await refBindRes.text();
+    assert.doesNotMatch(refBindText, /secret_pass|secret_user|postgres:\/\//i);
+    const refBindJson = JSON.parse(refBindText) as { ok?: boolean; code?: string };
+    assert.equal(refBindJson.ok, false);
+    assert.ok(
+      refBindJson.code === 'DATABASE_NOT_CONFIGURED' ||
+        refBindJson.code === 'DATABASE_UNAVAILABLE'
+    );
+  });
+});
+
 
