@@ -295,6 +295,9 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
               <p className="text-xs sm:text-sm text-[#D4D4D8] leading-relaxed">
                 {landing.intro}
               </p>
+              <p className="text-xs text-[#A1A1AA] leading-relaxed">
+                {landing.longDescription}
+              </p>
             </div>
 
             <button
@@ -496,6 +499,41 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
             )}
           </div>
         )}
+
+        {/* Related Discovery & Provider Internal Navigation */}
+        <nav
+          aria-label="Navigasi Terkait"
+          className="rounded-2xl bg-[#111014] border border-white/10 p-4 flex flex-wrap items-center gap-2 text-xs"
+        >
+          <span className="text-[#A1A1AA] font-semibold mr-1">
+            {language === 'id' ? 'Koleksi & Provider Populer:' : 'Popular Hubs & Providers:'}
+          </span>
+          {[
+            { path: '/latest', label: language === 'id' ? 'Rilis Terbaru' : 'Latest Releases' },
+            { path: '/trending', label: 'Trending' },
+            { path: '/providers', label: language === 'id' ? 'Semua Provider' : 'Providers' },
+            { path: '/provider/dramaboxv2', label: 'DramaBox V2' },
+            { path: '/provider/melolov2', label: 'Melolo V2' },
+            { path: '/provider/netshort', label: 'NetShort' },
+          ].map((navLink) => (
+            <a
+              key={navLink.path}
+              href={`${DEFAULT_SITE_ORIGIN}${navLink.path}`}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                e.preventDefault();
+                window.dispatchEvent(
+                  new CustomEvent('kd:navigate-path', {
+                    detail: { path: navLink.path },
+                  })
+                );
+              }}
+              className="px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/15 border border-white/10 text-[#E4E4E7] hover:text-white transition-colors"
+            >
+              {navLink.label}
+            </a>
+          ))}
+        </nav>
 
         {/* SEO FAQ Section (Aligned 1:1 with JSON-LD FAQPage Schema) */}
         <section

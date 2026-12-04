@@ -14,6 +14,7 @@ export interface ProgrammaticLandingConfig {
   description: string;
   keywords: string;
   intro: string;
+  longDescription: string;
   filter: {
     genre?: string;
     status?: 'all' | 'Ongoing' | 'Completed';
@@ -23,6 +24,16 @@ export interface ProgrammaticLandingConfig {
   searchFallbackQuery: string;
   relatedSlugs: Array<{ path: string; label: string }>;
   faqs: ProgrammaticFaqItem[];
+}
+
+export interface ProviderSeoLandingConfig {
+  provider: string;
+  displayName: string;
+  h1: string;
+  intro: string;
+  longDescription: string;
+  faqs: ProgrammaticFaqItem[];
+  relatedGenres: Array<{ path: string; label: string }>;
 }
 
 export interface CuratedLandingPreset {
@@ -424,6 +435,25 @@ function buildTagKeywords(
   return Array.from(new Set(candidates.map((c) => c.trim()).filter(Boolean))).join(', ');
 }
 
+function buildTopicLongDescription(
+  topicTitle: string,
+  basePath: 'genre' | 'tag' | 'category',
+  lang: string = 'id'
+): string {
+  const isId = lang === 'id';
+  if (isId) {
+    if (basePath === 'tag') {
+      return `Koleksi tema #${topicTitle} di KanoDrama mengumpulkan serial drama pendek vertikal dengan fokus trope dan konflik cerita yang paling dicari penonton Indonesia. Setiap judul disusun rapi bersama informasi penyedia resmi, jumlah episode, status rilis bila tersedia, serta tautan langsung ke halaman detail dan pemutar episode agar Anda mudah memilih tontonan berikutnya. Anda juga dapat membandingkan rilis terbaru dengan serial berperingkat tinggi melalui filter status maupun urutan popularitas. Untuk judul yang mendukung subtitle Indonesia (Sub Indo) atau bahasa lain, opsi subtitle dapat dipilih langsung di pemutar tanpa langkah rumit, sambil menelusuri topik terkait seperti CEO Romance, Flash Marriage, dan Revenge.`;
+    }
+    if (basePath === 'category') {
+      return `Direktori kategori ${topicTitle} di KanoDrama membantu penonton Indonesia menemukan pilihan drama pendek China, Korea, dan Asia vertikal dari beragam penyedia dalam satu halaman terstruktur. Daftar serial di kategori ini mencakup ringkasan cerita, penyedia sumber, serta navigasi episode yang jelas di komputer maupun ponsel. Jika ingin mempersempit pencarian, gunakan filter status Completed untuk serial yang sudah tamat atau Ongoing bagi judul yang masih berjalan, lalu urutkan berdasarkan populer atau terbaru. Ketersediaan subtitle Bahasa Indonesia (Sub Indo) dan kualitas HD mengikuti dukungan masing-masing penyedia pada setiap judul yang ditampilkan.`;
+    }
+    return `Halaman genre ${topicTitle} di KanoDrama merangkum pilihan drama pendek vertikal bertema ${topicTitle} dari berbagai penyedia populer agar penonton Indonesia tidak perlu berpindah-pindah platform. Setiap kartu serial terhubung langsung ke halaman detail resmi yang memuat ringkasan cerita, penyedia, jumlah episode, serta daftar episode yang mudah diikuti dari awal hingga akhir. Penonton dapat menyaring katalog genre ${topicTitle} berdasarkan status penayangan seperti tamat (Completed) atau masih berlangsung (Ongoing), maupun mengurutkan berdasarkan popularitas, rating penonton, dan rilis terbaru. Ketersediaan subtitle Bahasa Indonesia (Sub Indo) dapat diaktifkan langsung di pemutar pada judul yang menyediakan trek terjemahan tersebut.`;
+  }
+
+  return `The ${topicTitle} ${basePath} directory on KanoDrama brings together vertical short dramas and serialized mini-hits from multiple streaming providers into one organized hub. Each listed title links directly to its detail page featuring clean story synopses, provider attribution, episode counts, and playback navigation tailored for both mobile portrait and desktop viewing. You can refine the ${topicTitle} lineup using status filters (Completed or Ongoing where reported by the provider) and sorting options including Most Popular, Highest Rated, and Newest Releases. Available subtitles—including English and Indonesian (Sub Indo) where supplied by the source catalog—load cleanly inside the player alongside quick links to adjacent genres and providers.`;
+}
+
 function buildDynamicFaqs(
   topicTitle: string,
   basePath: 'genre' | 'tag' | 'category',
@@ -435,29 +465,37 @@ function buildDynamicFaqs(
       ? [
           {
             q: `Apa keunggulan koleksi topik & trope #${topicTitle} di KanoDrama?`,
-            a: `Halaman tag #${topicTitle} menghimpun serial pendek berfokus alur cerita dan trope spesifik dari 82+ platform resmi, diurutkan dari update episode terbaru.`,
+            a: `Halaman tag #${topicTitle} menghimpun serial pendek berfokus alur cerita dan trope spesifik dari berbagai platform di KanoDrama, diurutkan dari update episode terbaru.`,
           },
           {
             q: `Apakah daftar drama pada tema #${topicTitle} tersedia dengan Sub Indo?`,
-            a: `Ya. Seluruh serial pada playlist topik #${topicTitle} mendukung subtitle Bahasa Indonesia (Sub Indo) serta subtitle multibahasa langsung di pemutar HD KanoDrama.`,
+            a: `Ya. KanoDrama menyediakan subtitle Bahasa Indonesia (Sub Indo) serta pilihan subtitle multibahasa di pemutar HD untuk setiap judul tema #${topicTitle} yang menyertakan trek terjemahan tersebut.`,
           },
           {
             q: `Apa perbedaan halaman Topik / Tag #${topicTitle} dengan halaman Genre?`,
             a: `Halaman Genre mengelompokkan katalog utama berdasarkan kategori besar, sedangkan halaman Topik / Tag #${topicTitle} menyaring trope spesifik dan episode terbaru lintas genre.`,
           },
+          {
+            q: `Genre apa saja yang berhubungan dengan #${topicTitle}?`,
+            a: `Penonton tema #${topicTitle} umumnya juga menyukai genre CEO Romance, Billionaire Revenge, Flash Marriage Romance, Drama Romantis, dan Hidden Identity CEO yang tersedia melalui tautan kategori di halaman ini.`,
+          },
         ]
       : [
           {
             q: `What makes the #${topicTitle} trope & tag playlist unique on KanoDrama?`,
-            a: `The #${topicTitle} tag hub curates trope-focused vertical short dramas ranked by newest episode drops and cross-genre storylines across 82+ streaming platforms.`,
+            a: `The #${topicTitle} tag hub curates trope-focused vertical short dramas ranked by newest episode drops and cross-genre storylines across KanoDrama's connected platforms.`,
           },
           {
             q: `Do #${topicTitle} tagged mini-series include English and Indonesian subtitles?`,
-            a: `Yes. Episodes in the #${topicTitle} topic playlist automatically load available subtitles including English, Indonesian (Sub Indo), and Mandarin.`,
+            a: `Episodes in the #${topicTitle} topic playlist automatically load available subtitles—including English, Indonesian (Sub Indo), and Mandarin—whenever provided by the source feed.`,
           },
           {
             q: `How does this #${topicTitle} tag hub differ from a Genre directory?`,
             a: `Genre directories index flagship catalogs by overall category popularity, whereas Topic & Tag hubs surface fresh updates and cross-genre tropes matching #${topicTitle}.`,
+          },
+          {
+            q: `What genres are related to #${topicTitle}?`,
+            a: `Viewers who enjoy #${topicTitle} often browse related hubs including CEO Romance, Billionaire Revenge, Flash Marriage Romance, Hidden Identity CEO, and Rebirth Revenge.`,
           },
         ];
   }
@@ -466,7 +504,7 @@ function buildDynamicFaqs(
     ? [
         {
           q: `Di mana nonton drama pendek genre ${topicTitle} sub Indo HD gratis?`,
-          a: `Anda dapat menonton katalog lengkap genre ${topicTitle} secara gratis di KanoDrama dalam mode layar vertikal 9:16 maupun sinema penuh lintas 82+ platform.`,
+          a: `Anda dapat menonton katalog lengkap genre ${topicTitle} secara gratis di KanoDrama dalam mode layar vertikal 9:16 maupun sinema penuh sesuai ketersediaan penyedia.`,
         },
         {
           q: `Apakah serial genre ${topicTitle} dilengkapi subtitle Indonesia?`,
@@ -476,11 +514,15 @@ function buildDynamicFaqs(
           q: `Bisakah menyaring genre ${topicTitle} berdasarkan status Tamat atau Rating?`,
           a: `Bisa. Gunakan filter Status (Completed / Ongoing) dan Urutan (Popular / Top Rated / Newest) di bagian atas katalog genre ${topicTitle}.`,
         },
+        {
+          q: `Genre apa saja yang berhubungan dengan ${topicTitle}?`,
+          a: `Selain ${topicTitle}, Anda dapat menjelajahi genre terkait seperti Romance, CEO Romance, Billionaire, Revenge, Flash Marriage Romance, dan Hidden Identity CEO langsung dari daftar tautan terkait di KanoDrama.`,
+        },
       ]
     : [
         {
           q: `Where can I watch free ${topicTitle} genre short dramas online in HD?`,
-          a: `You can watch the complete ${topicTitle} genre catalog directly on KanoDrama in crisp 9:16 vertical theater or cinema mode across 82+ connected platforms.`,
+          a: `You can watch the ${topicTitle} genre catalog directly on KanoDrama in crisp 9:16 vertical theater or cinema mode across connected platforms.`,
         },
         {
           q: `Are ${topicTitle} genre series updated with English and Indonesian subtitles?`,
@@ -490,7 +532,83 @@ function buildDynamicFaqs(
           q: `Can I filter ${topicTitle} genre titles by completed seasons or top ratings?`,
           a: `Yes. Use the status and sort toggles at the top of this genre hub to filter between Completed full-season binges, Ongoing updates, Most Popular hits, and Highest Rated series.`,
         },
+        {
+          q: `What genres are related to ${topicTitle}?`,
+          a: `Related collections on KanoDrama include CEO Romance, Billionaire Revenge, Flash Marriage Romance, Hidden Identity CEO, Romance, and Rebirth Revenge.`,
+        },
       ];
+}
+
+export function buildProviderSeoLanding(
+  provider: string,
+  lang: string = 'id'
+): ProviderSeoLandingConfig {
+  const cleanName = String(provider || 'DramaBoxV2').trim() || 'DramaBoxV2';
+  const displayName =
+    cleanName === 'AnimeX'
+      ? 'AnimeX (Anime & Donghua)'
+      : cleanName.replace(/v2$/i, ' V2').replace(/\s+/g, ' ').trim();
+  const isId = lang === 'id';
+
+  const h1 = isId
+    ? `${displayName} — Katalog Drama Pendek & Rilis Terbaru di KanoDrama`
+    : `${displayName} — Short Drama Catalog & Latest Releases on KanoDrama`;
+
+  const intro = isId
+    ? `Telusuri katalog resmi ${displayName} di KanoDrama melalui berbagai tab feed seperti For You, Trending, Terbaru, hingga kategori tematik dalam satu halaman yang mudah dijelajahi.`
+    : `Explore the ${displayName} catalog on KanoDrama across curated discovery tabs including For You, Trending, Latest Releases, and themed collections in one fast directory.`;
+
+  const longDescription = isId
+    ? `Halaman penyedia ${displayName} di KanoDrama menyajikan daftar serial pendek pilihan yang disinkronkan secara berkala untuk memudahkan penonton Indonesia menemukan tontonan favorit tanpa harus berpindah aplikasi. Setiap tab kategori menampilkan judul dengan poster resmi, jumlah episode, serta tautan langsung ke halaman detail dan pemutar episode. Anda dapat berpindah antara feed populer, peringkat teratas, maupun rilis terbaru dari ${displayName}, lalu melanjutkan tontonan kapan saja melalui riwayat pemutaran. Ketersediaan subtitle Bahasa Indonesia (Sub Indo) atau bahasa lain serta status penayangan tamat atau berlangsung mengikuti data aktual pada masing-masing judul dari ${displayName}.`
+    : `The ${displayName} provider hub on KanoDrama organizes short drama and serialized releases into quick discovery tabs so viewers can browse trending hits, curated feeds, and new arrivals without switching apps. Every listed title opens a dedicated detail page with cleaned story synopses, episode counts, and direct episode watch links optimized for vertical portrait and desktop screens. Available subtitles—including Indonesian (Sub Indo) and English—and release status follow the actual metadata provided per title by ${displayName}.`;
+
+  const faqs: ProgrammaticFaqItem[] = isId
+    ? [
+        {
+          q: `Bagaimana cara menonton drama ${displayName} di KanoDrama?`,
+          a: `Pilih tab kategori di atas atau klik salah satu poster serial ${displayName} untuk membuka halaman detail, membaca sinopsis, lalu memulai pemutaran dari episode pertama maupun episode pilihan Anda.`,
+        },
+        {
+          q: `Apakah judul dari ${displayName} mendukung subtitle Indonesia (Sub Indo)?`,
+          a: `Setiap judul ${displayName} yang menyertakan trek terjemahan Bahasa Indonesia (Sub Indo) atau bahasa lain dapat diaktifkan langsung melalui pengaturan subtitle di pemutar KanoDrama.`,
+        },
+        {
+          q: `Apakah katalog ${displayName} di KanoDrama selalu diperbarui?`,
+          a: `Ya. Feed penyedia ${displayName} memuat kategori populer, pilihan editor, dan rilis terbaru secara dinamis, serta dapat dikombinasikan dengan penelusuran genre seperti CEO Romance maupun halaman Terbaru.`,
+        },
+      ]
+    : [
+        {
+          q: `How can I watch ${displayName} series on KanoDrama?`,
+          a: `Select any discovery tab above or open a ${displayName} drama card to read the synopsis, inspect available episodes, and start streaming directly in the KanoDrama player.`,
+        },
+        {
+          q: `Do ${displayName} titles include Indonesian or English subtitles?`,
+          a: `Subtitles—including Indonesian (Sub Indo), English, and other supported tracks—are available inside the player whenever supplied by the source release for that ${displayName} title.`,
+        },
+        {
+          q: `How do I find the newest releases from ${displayName}?`,
+          a: `Switch across the category tabs at the top of this page or visit the KanoDrama Latest Releases hub to see newly indexed episodes and series.`,
+        },
+      ];
+
+  const relatedGenres = [
+    { path: '/genre/ceo-romance', label: isId ? 'CEO Romance' : 'CEO Romance' },
+    { path: '/genre/billionaire-revenge', label: isId ? 'Billionaire Revenge' : 'Billionaire Revenge' },
+    { path: '/genre/flash-marriage-romance', label: isId ? 'Flash Marriage' : 'Flash Marriage' },
+    { path: '/latest', label: isId ? 'Rilis Terbaru' : 'Latest Releases' },
+    { path: '/trending', label: isId ? 'Sedang Trending' : 'Trending' },
+  ];
+
+  return {
+    provider: cleanName,
+    displayName,
+    h1,
+    intro,
+    longDescription,
+    faqs,
+    relatedGenres,
+  };
 }
 
 export function resolveProgrammaticLanding(
@@ -551,6 +669,7 @@ export function resolveProgrammaticLanding(
         intro: isId
           ? `Jelajahi kurasi tema cerita & trope #${exactPreset.label} lintas genre yang disusun dari update episode terbaru di 82+ platform resmi—lengkap dengan Sub Indo dan sinkronisasi riwayat tontonan.`
           : `Curated specifically around the #${exactPreset.label} tag and cross-genre story tropes, this topic feed prioritizes fresh episode updates and viewer-favorite twists across 82+ platforms.`,
+        longDescription: buildTopicLongDescription(exactPreset.label, 'tag', lang),
         filter: {
           genre: exactPreset.genre,
           status: exactPreset.status || 'all',
@@ -596,6 +715,7 @@ export function resolveProgrammaticLanding(
         intro: isId
           ? `Telusuri koleksi kategori ${exactPreset.label} dengan episode penuh Sub Indo HD, sinkronisasi progres tontonan, dan peringkat popularitas lintas 82+ platform resmi.`
           : exactPreset.intro,
+        longDescription: buildTopicLongDescription(exactPreset.label, 'category', lang),
         filter: {
           genre: exactPreset.genre,
           status: exactPreset.status || 'all',
@@ -636,8 +756,9 @@ export function resolveProgrammaticLanding(
         exactPreset.keywords
       ),
       intro: isId
-        ? `Jelajahi katalog utama genre ${exactPreset.label} terpopuler di KanoDrama dalam kualitas HD vertikal 9:16, dilengkapi episode penuh Sub Indo, filter status tamat, dan peringkat rating penonton.`
+        ? `Jelajahi katalog utama genre ${exactPreset.label} terpopuler di KanoDrama dalam kualitas HD vertikal 9:16, dilengkapi filter status tamat dan peringkat rating penonton.`
         : exactPreset.intro,
+      longDescription: buildTopicLongDescription(exactPreset.label, 'genre', lang),
       filter: {
         genre: exactPreset.genre,
         status: exactPreset.status || 'all',
@@ -716,8 +837,9 @@ export function resolveProgrammaticLanding(
       description,
       keywords: buildTagKeywords(readableLabel, primarySubject, isId),
       intro: isId
-        ? `Kumpulan serial pendek bertema & trope #${readableLabel} lintas genre dengan update episode terbaru, alur cerita seru, dan subtitle Indonesia lengkap di KanoDrama.`
+        ? `Kumpulan serial pendek bertema & trope #${readableLabel} lintas genre dengan update episode terbaru, alur cerita seru, dan dukungan subtitle Indonesia di KanoDrama.`
         : `Discover vertical mini-series tagged #${readableLabel} featuring recent episode updates, cross-genre trope highlights, and instant HD streaming on KanoDrama.`,
+      longDescription: buildTopicLongDescription(readableLabel, 'tag', lang),
       filter: {
         genre: matchedGenre,
         status,
@@ -756,8 +878,9 @@ export function resolveProgrammaticLanding(
       description,
       keywords: buildGenreKeywords(readableLabel, primarySubject, isId),
       intro: isId
-        ? `Telusuri katalog kategori ${readableLabel} di KanoDrama dengan pemutaran HD vertikal, subtitle Indonesia lengkap, dan peringkat popularitas langsung.`
+        ? `Telusuri katalog kategori ${readableLabel} di KanoDrama dengan pemutaran HD vertikal, dukungan subtitle Indonesia, dan peringkat popularitas langsung.`
         : `Browse our curated ${readableLabel} category featuring crisp vertical HD playback, episode-by-episode cloud progress sync, and live popularity rankings across top global streaming providers.`,
+      longDescription: buildTopicLongDescription(readableLabel, 'category', lang),
       filter: {
         genre: matchedGenre,
         status,
@@ -798,6 +921,7 @@ export function resolveProgrammaticLanding(
     intro: isId
       ? `Jelajahi direktori genre ${readableLabel} terpopuler di KanoDrama dengan pemutaran HD vertikal, sinkronisasi riwayat tontonan, dan peringkat popularitas langsung.`
       : `Browse our curated ${readableLabel} genre catalog featuring crisp vertical HD playback, episode-by-episode cloud progress sync, and live popularity rankings across top global streaming providers.`,
+    longDescription: buildTopicLongDescription(readableLabel, 'genre', lang),
     filter: {
       genre: matchedGenre,
       status,

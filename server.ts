@@ -104,6 +104,7 @@ import {
   clearSitemapServiceCache,
   registerSitemapRoutes,
 } from './server/sitemapService.ts';
+import { runCatalogSeoAudit } from './server/seoAudit.ts';
 import {
   getLk21Detail,
   getLk21Episodes,
@@ -124,6 +125,7 @@ import {
 } from './server/lookseriesService.ts';
 import { createLookSeriesRouter } from './server/lookseriesRouter.ts';
 import {
+  buildProviderSeoLanding,
   CURATED_PROGRAMMATIC_PAGES,
   type ProgrammaticLandingConfig,
   resolveProgrammaticLanding,
@@ -151,7 +153,9 @@ import {
   BRAND_LOGO_ICON_PATH,
   buildDescriptivePosterAlt,
   buildUniqueIndonesianDetailSummary,
+  cleanImageCaption,
   cleanSeoDescription,
+  cleanSynopsis,
   hasStrictLegacyProviderIdSuffix,
   isPredominantlyEnglishDramaMetadata,
   resolveCanonicalDramaSlug,
@@ -2899,15 +2903,53 @@ function injectDramaSeoIntoHtml(
     });
   }
 
+  const cleanedDramaCaption = cleanImageCaption(
+    seriesDescription,
+    drama.title,
+    drama.provider,
+    false
+  );
+  const verifiedEpisodeNodes =
+    episodes.length > 0
+      ? episodes.slice(0, 50).map((ep, idx) => {
+          const epNum = Math.max(1, Number(ep.episodeNumber) || idx + 1);
+          const epTitleClean = cleanSynopsis(ep.title);
+          return {
+            '@type': 'Episode',
+            episodeNumber: epNum,
+            name: epTitleClean || `${drama.title} - Episode ${epNum}`,
+            url: `${brandOrigin}/${provSlug}/watch/${encodedSlug}${epNum > 1 ? `?ep=${epNum}` : ''}`,
+          };
+        })
+      : [];
+
   const jsonLd = {
     '@context': 'https://schema.org',
     '@graph': [
+      {
+        '@type': 'WebPage',
+        '@id': `${pageCanonicalUrl}#webpage`,
+        url: pageCanonicalUrl,
+        name: pageTitle,
+        description: desc,
+        inLanguage: meta.inLanguage,
+        mainEntity: { '@id': `${canonicalUrl}#tvseries` },
+        primaryImageOfPage: { '@id': `${canonicalUrl}#primaryimage` },
+        breadcrumb: { '@id': `${canonicalUrl}#breadcrumb` },
+      },
+      {
+        '@type': 'ImageObject',
+        '@id': `${canonicalUrl}#primaryimage`,
+        url: ogImage,
+        contentUrl: ogImage,
+        caption: cleanedDramaCaption,
+      },
       {
         '@type': 'TVSeries',
         '@id': `${canonicalUrl}#tvseries`,
         name: drama.title,
         description: seriesDescription,
-        image: ogImage,
+        image: { '@id': `${canonicalUrl}#primaryimage` },
         url: canonicalUrl,
         inLanguage: meta.inLanguage,
         numberOfEpisodes: epCount,
@@ -2917,7 +2959,9 @@ function injectDramaSeoIntoHtml(
           '@type': 'TVSeason',
           seasonNumber: 1,
           numberOfEpisodes: epCount,
+          ...(verifiedEpisodeNodes.length > 0 ? { episode: verifiedEpisodeNodes } : {}),
         },
+        ...(verifiedEpisodeNodes.length > 0 ? { episode: verifiedEpisodeNodes } : {}),
         potentialAction: {
           '@type': 'WatchAction',
           target: epWatchUrl,
@@ -2925,6 +2969,7 @@ function injectDramaSeoIntoHtml(
       },
       {
         '@type': 'BreadcrumbList',
+        '@id': `${canonicalUrl}#breadcrumb`,
         itemListElement: dramaBreadcrumbs,
       },
     ],
@@ -3064,7 +3109,7 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
         <ul>${ssrEpisodeLinks}</ul>
       </section>
       ${ssrRelatedLinksHtml}
-      <nav aria-label="Catalog Navigation"><a href="${brandOrigin}/explore">${escapeHtmlAttr(dLabels.explore)}</a> · <a href="${brandOrigin}/trending">Trending</a> · <a href="${brandOrigin}/providers">${escapeHtmlAttr(dLabels.providers)}</a> · <a href="${brandOrigin}/provider/${provSlug}">${escapeHtmlAttr(drama.provider)}</a> · <a href="${brandOrigin}/movies">${escapeHtmlAttr(dLabels.movies)}</a></nav>
+      <nav aria-label="Catalog Navigation"><a href="${brandOrigin}/latest">${isId ? 'Rilis Terbaru' : 'Latest Releases'}</a> · <a href="${brandOrigin}/explore">${escapeHtmlAttr(dLabels.explore)}</a> · <a href="${brandOrigin}/trending">Trending</a> · <a href="${brandOrigin}/providers">${escapeHtmlAttr(dLabels.providers)}</a> · <a href="${brandOrigin}/provider/${provSlug}">${escapeHtmlAttr(drama.provider)}</a> · <a href="${brandOrigin}/movies">${escapeHtmlAttr(dLabels.movies)}</a></nav>
     </article>
   </main>`;
 
@@ -3572,12 +3617,55 @@ function injectMovieSeoIntoHtml(
     });
   }
 
+  const cleanedMovieCaption = cleanImageCaption(
+    seriesDescription,
+    displayMovieTitle,
+    movieProviderLabel,
+    !isSeries
+  );
+  const verifiedMovieEpNodes =
+    isSeries && episodes.length > 0
+      ? episodes.slice(0, 50).map((ep, idx) => {
+          const epNum = Number(ep.order) || Number(ep.episode) || idx + 1;
+          const epTitleClean = cleanSynopsis(ep.title);
+          return {
+            '@type': 'Episode',
+            episodeNumber: epNum,
+            name: epTitleClean || `${displayMovieTitle} - Episode ${epNum}`,
+            url: `${brandOrigin}/movie/watch/${encodedMovieSlug}${epNum > 1 ? `?ep=${epNum}` : ''}`,
+          };
+        })
+      : [];
+
   const jsonLd = {
     '@context': 'https://schema.org',
     '@graph': [
-      movieSchema,
+      {
+        '@type': 'WebPage',
+        '@id': `${pageCanonicalUrl}#webpage`,
+        url: pageCanonicalUrl,
+        name: pageTitle,
+        description: desc,
+        inLanguage: meta.inLanguage,
+        mainEntity: { '@id': isSeries ? `${canonicalUrl}#tvseries` : `${canonicalUrl}#movie` },
+        primaryImageOfPage: { '@id': `${canonicalUrl}#primaryimage` },
+        breadcrumb: { '@id': `${canonicalUrl}#breadcrumb` },
+      },
+      {
+        '@type': 'ImageObject',
+        '@id': `${canonicalUrl}#primaryimage`,
+        url: ogImage,
+        contentUrl: ogImage,
+        caption: cleanedMovieCaption,
+      },
+      {
+        ...movieSchema,
+        image: { '@id': `${canonicalUrl}#primaryimage` },
+        ...(verifiedMovieEpNodes.length > 0 ? { episode: verifiedMovieEpNodes } : {}),
+      },
       {
         '@type': 'BreadcrumbList',
+        '@id': `${canonicalUrl}#breadcrumb`,
         itemListElement: movieBreadcrumbs,
       },
     ],
@@ -3703,7 +3791,7 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
       <p><a href="${brandOrigin}${escapeHtmlAttr(watchPath)}">${escapeHtmlAttr(mLabels.watchNow)}</a></p>
       ${movieEpLinks}
       ${ssrRelatedMovieHtml}
-      <nav aria-label="Catalog Navigation"><a href="${brandOrigin}/movies">${escapeHtmlAttr(mLabels.allMovies)}</a> · <a href="${brandOrigin}/explore">${escapeHtmlAttr(mLabels.explore)}</a> · <a href="${brandOrigin}/providers">${escapeHtmlAttr(mLabels.providers)}</a></nav>
+      <nav aria-label="Catalog Navigation"><a href="${brandOrigin}/latest">${isId ? 'Rilis Terbaru' : 'Latest Releases'}</a> · <a href="${brandOrigin}/trending">Trending</a> · <a href="${brandOrigin}/movies">${escapeHtmlAttr(mLabels.allMovies)}</a> · <a href="${brandOrigin}/explore">${escapeHtmlAttr(mLabels.explore)}</a> · <a href="${brandOrigin}/providers">${escapeHtmlAttr(mLabels.providers)}</a></nav>
     </article>
   </main>`;
 
@@ -3939,15 +4027,18 @@ ${prevNextHead ? `${prevNextHead}\n` : ''}${buildHreflangLinksHtml(canonicalUrl)
     SSR_CATALOG_PAGE_SIZE,
     ssrLang
   );
-  const relatedStripHtml =
-    landing.relatedSlugs.length > 0
-      ? `<nav aria-label="${escapeHtmlAttr(landing.routeKindLabel)}">${landing.relatedSlugs
-          .map(
-            (r) =>
-              `<a href="${brandOrigin}${escapeHtmlAttr(r.path)}">${escapeHtmlAttr(r.label)}</a>`
-          )
-          .join(' · ')}</nav>`
-      : '';
+  const relatedStripHtml = [
+    ...landing.relatedSlugs.map(
+      (r) =>
+        `<a href="${brandOrigin}${escapeHtmlAttr(r.path)}">${escapeHtmlAttr(r.label)}</a>`
+    ),
+    `<a href="${brandOrigin}/latest">${ssrLang === 'id' ? 'Rilis Terbaru' : 'Latest Releases'}</a>`,
+    `<a href="${brandOrigin}/trending">Trending</a>`,
+    `<a href="${brandOrigin}/providers">${ssrLang === 'id' ? 'Semua Provider' : 'Providers'}</a>`,
+    `<a href="${brandOrigin}/provider/dramaboxv2">DramaBox V2</a>`,
+    `<a href="${brandOrigin}/provider/melolov2">Melolo V2</a>`,
+    `<a href="${brandOrigin}/provider/netshort">NetShort</a>`,
+  ].join(' · ');
   const ssrFaqHtml =
     landing.faqs.length > 0
       ? `<section aria-label="Frequently Asked Questions"><h2>Frequently Asked Questions</h2><dl>${landing.faqs
@@ -3961,10 +4052,11 @@ ${prevNextHead ? `${prevNextHead}\n` : ''}${buildHreflangLinksHtml(canonicalUrl)
     <nav aria-label="Breadcrumb"><a href="${brandOrigin}/">${escapeHtmlAttr(progLabels.home)}</a> / <a href="${brandOrigin}/explore">${escapeHtmlAttr(landing.basePath === 'tag' ? progLabels.tags : progLabels.genres)}</a> / <span>${escapeHtmlAttr(pageH1Text)}</span></nav>
     <h1>${escapeHtmlAttr(pageH1Text)}</h1>
     <p><strong>${escapeHtmlAttr(landing.routeKindLabel)}</strong> — ${escapeHtmlAttr(landing.intro)}</p>
+    ${landing.longDescription ? `<p>${escapeHtmlAttr(landing.longDescription)}</p>` : ''}
     ${ssrLinksHtml}
     ${paginationHtml}
     ${ssrFaqHtml}
-    ${relatedStripHtml}
+    <nav aria-label="${escapeHtmlAttr(landing.routeKindLabel)}">${relatedStripHtml}</nav>
   </main>`;
 
   const withHead = applyHtmlLangTag(stripStaticSeoHeadTags(html), ssrLang).replace(
@@ -3986,6 +4078,8 @@ interface SsrSectionCatalogItem {
   description?: string;
   providerLabel?: string;
   episodeCount?: number;
+  genres?: string[];
+  status?: string;
 }
 
 function buildSsrHomeRootHtml(
@@ -4240,7 +4334,18 @@ function injectPageMetadataIntoHtml(
 ): string {
   const brandOrigin = DEFAULT_SITE_ORIGIN;
   const ogImage = `${brandOrigin}${DEFAULT_OG_IMAGE_PATH}`;
-  const safePage = Math.max(1, Math.floor(pagination?.page || 1));
+  const maxTotalPages = pagination
+    ? Math.max(
+        1,
+        Math.ceil(
+          Math.max(sectionItems?.length || 0, pagination.total) /
+            Math.max(1, pagination.pageSize)
+        )
+      )
+    : 1;
+  const safePage = pagination
+    ? Math.min(maxTotalPages, Math.max(1, Math.floor(pagination.page || 1)))
+    : 1;
   const effectivePathname =
     pagination && safePage > 1
       ? `${pagination.basePath}?page=${safePage}`
@@ -4663,6 +4768,10 @@ ${prevNextHead ? `${prevNextHead}\n` : ''}${buildHreflangLinksHtml(meta.canonica
           const metaParts = [
             item.providerLabel ? escapeHtmlAttr(item.providerLabel) : '',
             item.episodeCount && item.episodeCount > 0 ? `${item.episodeCount} Episodes` : '',
+            item.status ? escapeHtmlAttr(item.status) : '',
+            item.genres && item.genres.length > 0
+              ? item.genres.slice(0, 3).map((g) => escapeHtmlAttr(g)).join(', ')
+              : '',
           ].filter(Boolean);
           const metaHtml = metaParts.length > 0 ? ` <span>(${metaParts.join(' · ')})</span>` : '';
           const descHtml = item.description
@@ -4684,13 +4793,24 @@ ${prevNextHead ? `${prevNextHead}\n` : ''}${buildHreflangLinksHtml(meta.canonica
         )
       : '';
 
+    const sectionEditorialLead =
+      page === 'latest'
+        ? ssrLang === 'id'
+          ? 'Daftar drama pendek rilis terbaru lintas penyedia di KanoDrama. Setiap entri disaring tanpa duplikasi, menampilkan nama penyedia, jumlah episode, genre, serta tautan langsung ke halaman detail.'
+          : 'Browse newly indexed vertical short drama releases across KanoDrama providers, deduplicated cleanly with provider names, episode counts, genres, and direct detail links.'
+        : page === 'trending'
+          ? ssrLang === 'id'
+            ? 'Kumpulan serial pendek paling populer yang paling banyak ditonton saat ini di KanoDrama, lengkap dengan metadata penyedia dan tautan langsung ke detail episode.'
+            : 'Discover the most popular trending short series currently watched on KanoDrama with clean metadata and direct episode navigation.'
+          : meta.description;
+
     const ssrSectionRootHtml = `<main class="max-w-5xl mx-auto px-4 py-8 text-[#FAFAFA]">
       <nav aria-label="Breadcrumb"><a href="${brandOrigin}/">${escapeHtmlAttr(sectionLabelMap.home)}</a> / <span>${escapeHtmlAttr(sectionLabelMap[page] || 'Browse')}</span></nav>
       <h1>${escapeHtmlAttr(pageMetaTitle)}</h1>
-      <p>${escapeHtmlAttr(meta.description)}</p>
+      <p>${escapeHtmlAttr(sectionEditorialLead)}</p>
       ${renderedSectionList}
       ${sectionPaginationHtml}
-      <nav aria-label="Navigation"><a href="${brandOrigin}/">${escapeHtmlAttr(sectionLabelMap.home)}</a> · <a href="${brandOrigin}/explore">${escapeHtmlAttr(sectionLabelMap.explore)}</a> · <a href="${brandOrigin}/trending">${escapeHtmlAttr(sectionLabelMap.trending)}</a> · <a href="${brandOrigin}/latest">${escapeHtmlAttr(sectionLabelMap.latest)}</a> · <a href="${brandOrigin}/vip">${escapeHtmlAttr(sectionLabelMap.vip)}</a> · <a href="${brandOrigin}/movies">${escapeHtmlAttr(sectionLabelMap.movies)}</a> · <a href="${brandOrigin}/providers">${escapeHtmlAttr(sectionLabelMap.providers)}</a> · <a href="${brandOrigin}/provider/dramaboxv2">DramaBox V2</a> · <a href="${brandOrigin}/provider/melolov2">MeloLo V2</a> · <a href="${brandOrigin}/provider/netshort">NetShort</a> · <a href="${brandOrigin}/provider/animex">AnimeX</a> · <a href="${brandOrigin}/rewards">${escapeHtmlAttr(sectionLabelMap.rewards)}</a></nav>
+      <nav aria-label="Navigation"><a href="${brandOrigin}/">${escapeHtmlAttr(sectionLabelMap.home)}</a> · <a href="${brandOrigin}/explore">${escapeHtmlAttr(sectionLabelMap.explore)}</a> · <a href="${brandOrigin}/trending">${escapeHtmlAttr(sectionLabelMap.trending)}</a> · <a href="${brandOrigin}/latest">${escapeHtmlAttr(sectionLabelMap.latest)}</a> · <a href="${brandOrigin}/vip">${escapeHtmlAttr(sectionLabelMap.vip)}</a> · <a href="${brandOrigin}/movies">${escapeHtmlAttr(sectionLabelMap.movies)}</a> · <a href="${brandOrigin}/providers">${escapeHtmlAttr(sectionLabelMap.providers)}</a> · <a href="${brandOrigin}/genre/ceo-romance">CEO Romance</a> · <a href="${brandOrigin}/provider/dramaboxv2">DramaBox V2</a> · <a href="${brandOrigin}/provider/melolov2">MeloLo V2</a> · <a href="${brandOrigin}/provider/netshort">NetShort</a> · <a href="${brandOrigin}/provider/animex">AnimeX</a> · <a href="${brandOrigin}/rewards">${escapeHtmlAttr(sectionLabelMap.rewards)}</a></nav>
     </main>`;
     return injectRootSsrMarkup(withHead, ssrSectionRootHtml);
   }
@@ -4888,6 +5008,7 @@ function injectProviderSeoIntoHtml(
     },
   };
   const pLabels = providerSsrLabels[ssrLang] || providerSsrLabels.id;
+  const providerSeo = buildProviderSeoLanding(provider, ssrLang);
 
   const jsonLd = {
     '@context': 'https://schema.org',
@@ -4920,6 +5041,17 @@ function injectProviderSeoIntoHtml(
           { '@type': 'ListItem', position: 2, name: pLabels.providers, item: `${brandOrigin}/providers` },
           { '@type': 'ListItem', position: 3, name: provider, item: meta.canonicalUrl },
         ],
+      },
+      {
+        '@type': 'FAQPage',
+        mainEntity: providerSeo.faqs.map((faq) => ({
+          '@type': 'Question',
+          name: faq.q,
+          acceptedAnswer: {
+            '@type': 'Answer',
+            text: faq.a,
+          },
+        })),
       },
     ],
   };
@@ -4994,13 +5126,18 @@ ${prevNextHead ? `${prevNextHead}\n` : ''}${buildHreflangLinksHtml(meta.canonica
     ms: `Tonton Drama Pendek ${escapeHtmlAttr(providerDisplay)} HD Percuma di KanoDrama`,
     tl: `Manood ng ${escapeHtmlAttr(providerDisplay)} Short Dramas nang Libre sa HD sa KanoDrama`,
   };
+  const ssrProviderFaqsHtml = `<section aria-label="Frequently Asked Questions"><h2>${ssrLang === 'id' ? `Pertanyaan Umum Katalog ${escapeHtmlAttr(providerDisplay)}` : `${escapeHtmlAttr(providerDisplay)} Catalog FAQ`}</h2><dl>${providerSeo.faqs
+    .map((faq) => `<div><dt>${escapeHtmlAttr(faq.q)}</dt><dd>${escapeHtmlAttr(faq.a)}</dd></div>`)
+    .join('')}</dl></section>`;
   const ssrProviderBodyHtml = `<main class="max-w-5xl mx-auto px-4 py-8 text-[#FAFAFA]">
     <nav aria-label="Breadcrumb"><a href="${brandOrigin}/">${escapeHtmlAttr(pLabels.home)}</a> / <a href="${brandOrigin}/providers">${escapeHtmlAttr(pLabels.providers)}</a> / <span>${escapeHtmlAttr(providerDisplay)}</span></nav>
     <h1>${providerHeadingByLang[ssrLang] || providerHeadingByLang.en}${escapeHtmlAttr(pageSuffix)}</h1>
-    <p>${escapeHtmlAttr(meta.description)}</p>
+    <p>${escapeHtmlAttr(providerSeo.intro)}</p>
+    <p>${escapeHtmlAttr(providerSeo.longDescription)}</p>
     ${ssrItemsHtml}
     ${paginationHtml}
-    <nav aria-label="Provider Navigation"><a href="${brandOrigin}/providers">${escapeHtmlAttr(pLabels.allProviders)}</a> · <a href="${brandOrigin}/explore">${escapeHtmlAttr(pLabels.exploreDramas)}</a> · <a href="${brandOrigin}/movies">${escapeHtmlAttr(pLabels.hdMovies)}</a></nav>
+    ${ssrProviderFaqsHtml}
+    <nav aria-label="Provider Navigation"><a href="${brandOrigin}/latest">${ssrLang === 'id' ? 'Rilis Terbaru' : 'Latest Releases'}</a> · <a href="${brandOrigin}/trending">Trending</a> · <a href="${brandOrigin}/genre/ceo-romance">CEO Romance</a> · <a href="${brandOrigin}/providers">${escapeHtmlAttr(pLabels.allProviders)}</a> · <a href="${brandOrigin}/explore">${escapeHtmlAttr(pLabels.exploreDramas)}</a> · <a href="${brandOrigin}/movies">${escapeHtmlAttr(pLabels.hdMovies)}</a></nav>
   </main>`;
 
   const withHead = applyHtmlLangTag(stripStaticSeoHeadTags(html), ssrLang).replace(
@@ -5232,7 +5369,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
           ? buildOgImageEndpointUrl(item.cover, siteOrigin, item.title)
           : undefined,
         chapterCount: item.chapterCount,
-        description: item.description,
+        description: cleanSynopsis(item.description),
       }));
       let movieEntries = cachedMovies.slice(0, 6).map((m) => ({
         id: m.slug,
@@ -9273,6 +9410,28 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
     }
   });
 
+  app.get('/api/seo/audit-report', async (req: Request, res: Response) => {
+    try {
+      const warm = app.locals.warmSitemapCache as
+        | (() => Promise<unknown>)
+        | undefined;
+      if (warm) {
+        await warm().catch(() => null);
+      }
+      const report = await runCatalogSeoAudit(DEFAULT_SITE_ORIGIN);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, ...report });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Failed to generate catalog SEO audit report',
+      });
+    }
+  });
+
   app.post('/api/seo/indexing/ping', async (req: Request, res: Response) => {
     try {
       const origin = resolveOrigin(req);
@@ -10726,7 +10885,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                   slug: dbResolved.slug,
                   authoritativeSlug: hasCleanDbSlug,
                   cover: cleanText(cached.cover ?? cached.coverWap),
-                  description: cleanSeoDescription(cachedRawDesc) || cachedRawDesc,
+                  description: cleanSynopsis(cachedRawDesc),
                   chapterCount: Number(cached.chapterCount) || 1,
                   tags: Array.isArray(cached.tags)
                     ? cached.tags.map((t) => String(t))
@@ -10773,7 +10932,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                     title: homeItem.title,
                     slug: homeItem.slug,
                     cover: homeItem.cover,
-                    description: cleanSeoDescription(homeItem.description) || homeItem.description,
+                    description: cleanSynopsis(homeItem.description),
                     chapterCount: homeItem.chapterCount,
                     tags: homeItem.tags,
                     playCount: homeItem.playCount,
@@ -10911,11 +11070,13 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
               title: cleanText(cached.title ?? cached.bookName ?? cached.name),
               slug: dbResolved.slug,
               cover: cleanText(cached.cover ?? cached.coverWap),
-              description: cleanText(
-                cached.description ??
-                  cached.introduction ??
-                  cached.intro ??
-                  cached.summary
+              description: cleanSynopsis(
+                cleanText(
+                  cached.description ??
+                    cached.introduction ??
+                    cached.intro ??
+                    cached.summary
+                )
               ),
               chapterCount: Number(cached.chapterCount) || 1,
               tags: Array.isArray(cached.tags)
@@ -10998,7 +11159,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                 title: cleanText(cached.title ?? cached.bookName ?? cached.name),
                 slug: dbResolved.slug,
                 cover: cleanText(cached.cover),
-                description: cleanText(cached.description),
+                description: cleanSynopsis(cleanText(cached.description)),
                 chapterCount: Number(cached.chapterCount) || 1,
                 tags: Array.isArray(cached.tags)
                   ? cached.tags.map((t) => String(t))
@@ -11028,7 +11189,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                   title: homeItem.title,
                   slug: homeItem.slug,
                   cover: homeItem.cover,
-                  description: homeItem.description,
+                  description: cleanSynopsis(homeItem.description),
                   chapterCount: homeItem.chapterCount,
                   tags: homeItem.tags,
                   playCount: homeItem.playCount,
@@ -11134,11 +11295,13 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                   title: cleanText(cached.title ?? cached.bookName ?? cached.name),
                   slug: dbResolved.slug,
                   cover: cleanText(cached.cover ?? cached.coverWap),
-                  description: cleanText(
-                    cached.description ??
-                      cached.introduction ??
-                      cached.intro ??
-                      cached.summary
+                  description: cleanSynopsis(
+                    cleanText(
+                      cached.description ??
+                        cached.introduction ??
+                        cached.intro ??
+                        cached.summary
+                    )
                   ),
                   chapterCount: Number(cached.chapterCount) || 1,
                   tags: Array.isArray(cached.tags)
@@ -11208,7 +11371,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                   title: homeItem.title,
                   slug: homeItem.slug,
                   cover: homeItem.cover,
-                  description: homeItem.description,
+                  description: cleanSynopsis(homeItem.description),
                   chapterCount: homeItem.chapterCount,
                   tags: homeItem.tags,
                   playCount: homeItem.playCount,
@@ -11495,6 +11658,9 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
             description?: unknown;
             chapterCount?: unknown;
             episodes?: unknown;
+            tags?: unknown;
+            genres?: unknown;
+            status?: unknown;
           }): SsrSectionCatalogItem | null => {
             const title = cleanText(raw.title ?? raw.bookName ?? raw.name);
             if (!title) return null;
@@ -11507,7 +11673,17 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
             });
             if (!isValidSitemapSlug(slug)) return null;
             const provSlug = getProviderRouteSlug(prov);
-            const sanitizedDesc = cleanSeoDescription(cleanText(raw.description));
+            const sanitizedDesc = cleanSynopsis(cleanText(raw.description));
+            const rawTags = Array.isArray(raw.tags)
+              ? raw.tags
+              : Array.isArray(raw.genres)
+                ? raw.genres
+                : [];
+            const cleanGenres = rawTags
+              .map((tg) => cleanSynopsis(String(tg || '')))
+              .filter(Boolean)
+              .slice(0, 3);
+            const rawStatus = cleanText(raw.status);
             return {
               title,
               url: `${DEFAULT_SITE_ORIGIN}/${provSlug}/detail/${encodeURIComponent(slug)}`,
@@ -11518,6 +11694,8 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                 1,
                 Number(raw.chapterCount) || Number(raw.episodes) || 1
               ),
+              genres: cleanGenres.length > 0 ? cleanGenres : undefined,
+              status: rawStatus || undefined,
             };
           };
 
@@ -11723,7 +11901,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
             let fallbackPoolTotal = 0;
             if (
               sectionItems.length < SSR_CATALOG_PAGE_SIZE &&
-              (pageParam === 1 || catalogFallback.items.length === 0)
+              (pageParam === 1 || catalogFallback.items.length === 0 || sectionItems.length === 0)
             ) {
               const sitemapDramas = await getCachedDramasForSitemap(500).catch(() => ({
                 dramas: [],
@@ -11753,9 +11931,18 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                   offset,
                   offset + SSR_CATALOG_PAGE_SIZE
                 );
-                for (const item of slicedPage) {
-                  if (sectionItems.length >= SSR_CATALOG_PAGE_SIZE) break;
-                  sectionItems.push(item);
+                if (slicedPage.length > 0) {
+                  for (const item of slicedPage) {
+                    if (sectionItems.length >= SSR_CATALOG_PAGE_SIZE) break;
+                    sectionItems.push(item);
+                  }
+                } else if (sectionItems.length === 0 && fullFallbackPool.length > 0) {
+                  // Clamp out-of-range page requests (e.g. ?page=999) to valid trailing items instead of empty SSR list
+                  const clampedStart = Math.max(0, fullFallbackPool.length - SSR_CATALOG_PAGE_SIZE);
+                  for (const item of fullFallbackPool.slice(clampedStart, clampedStart + SSR_CATALOG_PAGE_SIZE)) {
+                    if (sectionItems.length >= SSR_CATALOG_PAGE_SIZE) break;
+                    sectionItems.push(item);
+                  }
                 }
               }
             }

@@ -23,9 +23,11 @@ import {
   isCacheableMolaDetailOrEpisodePath,
 } from '../server/homeCache';
 import { getLk21Detail } from '../server/lk21Service';
+import { notifyCatalogAdditionsToGoogle } from '../server/googleIndexing';
 import {
   clearSitemapServiceCache,
   getDramaSitemapSliceBounds,
+  getSitemapValidationReport,
   resolveCompliantVideoMeta,
 } from '../server/sitemapService';
 import {
@@ -38,9 +40,13 @@ import {
   buildDescriptivePosterAlt,
   buildDramaSeoMetadata,
   buildUniqueIndonesianDetailSummary,
+  cleanImageCaption,
   cleanSeoDescription,
+  cleanSynopsis,
   generateMetadata,
   generateSitemapXml,
+  generateUniqueMetaDescription,
+  generateUniqueTitle,
   getDramaPath,
   getWatchPath,
   isPredominantlyEnglishDramaMetadata,
@@ -3837,6 +3843,254 @@ test('19. Audit Fixes: sanitize image:caption/synopses/alt (no fake ratings), 12
       assert.equal(v2Res.status, 404);
       assert.match(v2Res.headers.get('x-robots-tag') || '', /noindex,\s*nofollow/i);
       assert.doesNotMatch(`${latest1Html}\n${ceoHtml}\n${smAllXml}`, /HouseDrama|House Drama|house-drama\.web\.id|house-drama\.xyz/i);
+    }
+  );
+});
+
+test('20. Comprehensive SEO hardening: centralized helpers, WebPage/ImageObject JSON-LD, latest page clamping, provider/genre FAQs, sitemap validation, indexing guard & audit API', async (t) => {
+  clearSitemapServiceCache();
+
+  // 1. Verify centralized sanitization helpers without false Tamat/Sub Indo claims
+  const rawDirty =
+    'Wrapper note: synced from https://api.example.com endpoint 200. Seorang pewaris rahasia kembali ke kota demi mengungkap konspirasi keluarganya. Join Telegram @spammer bokepindo xxx klik link bio';
+  const cleaned = cleanSynopsis(rawDirty);
+  assert.ok(cleaned.includes('Seorang pewaris rahasia kembali ke kota'));
+  assert.doesNotMatch(
+    cleaned,
+    /Wrapper note|synced from|api\.example\.com|Telegram|@spammer|bokepindo|\bxxx\b|klik link/i
+  );
+
+  const caption = cleanImageCaption(
+    rawDirty,
+    'Pewaris Rahasia',
+    'DramaBoxV2',
+    false
+  );
+  assert.ok(caption.includes('Seorang pewaris rahasia'));
+  assert.doesNotMatch(caption, /Telegram|@spammer|Wrapper note|bokepindo/i);
+
+  const uniqTitle = generateUniqueTitle(
+    {
+      bookId: 'uniq-901',
+      title: 'The Secret CEO Bride',
+      provider: 'DramaBoxV2',
+      chapterCount: 45,
+      tags: ['CEO', 'Romance'],
+    },
+    'id'
+  );
+  const uniqDesc = generateUniqueMetaDescription(
+    {
+      bookId: 'uniq-901',
+      title: 'The Secret CEO Bride',
+      provider: 'DramaBoxV2',
+      chapterCount: 45,
+      tags: ['CEO', 'Romance'],
+      description: '',
+    },
+    'id'
+  );
+  assert.ok(uniqTitle.includes('The Secret CEO Bride'));
+  assert.ok(uniqTitle.includes('KanoDrama'));
+  assert.doesNotMatch(uniqDesc, /\bTamat\b|\bCompleted\b/i);
+
+  // 2. Verify Google Indexing API helper never queues /watch/ episode URLs
+  const pingResults = await notifyCatalogAdditionsToGoogle([
+    {
+      dramaId: 'idx-901',
+      provider: 'DramaBoxV2',
+      slug: 'the-secret-ceo-bride',
+      chapterCount: 60,
+      reason: 'new_episode',
+    },
+  ]);
+  assert.equal(pingResults.length, 1);
+  assert.equal(
+    pingResults[0].url,
+    'https://kano-drama.live/dramaboxv2/detail/the-secret-ceo-bride'
+  );
+  assert.doesNotMatch(pingResults[0].url, /\/watch\//);
+
+  // 3. Full SSR + Sitemap + Audit API check with mock DB rows
+  const testDramas = Array.from({ length: 18 }, (_, idx) => {
+    const num = idx + 1;
+    const isChamp = num === 1;
+    return {
+      slug: isChamp ? 'the-secret-ceo-bride' : `audit-hardening-drama-${num}`,
+      drama_id: `kd-hard-${num}`,
+      provider: num % 2 === 1 ? 'DramaBoxV2' : 'NetShort',
+      title: isChamp ? 'The Secret CEO Bride' : `Audit Hardening Drama ${num}`,
+      description: isChamp
+        ? 'When an undercover billionaire returns to reclaim her family empire, she clashes with her cunning rival. Wrapper note: debug response code 200 @leaks https://t.me/test'
+        : `Kisah drama pendek penuh konflik keluarga dan romansa nomor ${num}.`,
+      cover: `https://img.kano-drama.live/hardening-${num}.jpg`,
+      chapter_count: 40 + num,
+      genres: ['CEO', 'Romance'],
+      status: num % 3 === 0 ? 'Ongoing' : '',
+      rating: null,
+      popularity_score: 5000 - num,
+      updated_at: new Date(Date.UTC(2026, 11, 3, 6, 0, 0) - num * 60_000),
+    };
+  });
+
+  const mockPool: any = {
+    query: async (sql: string, params: any[] = []) => {
+      if (
+        /CREATE TABLE|CREATE INDEX|ALTER TABLE/i.test(sql) ||
+        /^SELECT\s+1(?:\s|;|$)/i.test(sql.trim())
+      ) {
+        return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      }
+      if (sql.includes('FROM drama_catalog')) {
+        if (sql.includes('WHERE (LOWER(slug) = ANY($1::text[]) OR drama_id = $2)')) {
+          const candidates =
+            (params?.[0] as string[] | undefined)?.map((s) => s.toLowerCase()) ?? [];
+          const hit = testDramas.find(
+            (r) =>
+              candidates.includes(r.slug.toLowerCase()) ||
+              r.drama_id === String(params?.[1] || '')
+          );
+          if (!hit) return { rows: [], rowCount: 0 };
+          return {
+            rows: [
+              {
+                ...hit,
+                drama_json: {
+                  bookId: hit.drama_id,
+                  bookName: hit.title,
+                  title: hit.title,
+                  provider: hit.provider,
+                  slug: hit.slug,
+                  cover: hit.cover,
+                  introduction: hit.description,
+                  chapterCount: hit.chapter_count,
+                  tags: hit.genres,
+                  status: hit.status,
+                },
+              },
+            ],
+            rowCount: 1,
+          };
+        }
+        if (sql.includes('COUNT(*) OVER()::text AS total_count')) {
+          const limit = Number(params[params.length - 2]) || 72;
+          const offset = Number(params[params.length - 1]) || 0;
+          const slice = testDramas.slice(offset, offset + limit).map((r) => ({
+            slug: r.slug,
+            status: r.status,
+            rating: r.rating,
+            total_count: String(testDramas.length),
+            drama_json: {
+              bookId: r.drama_id,
+              bookName: r.title,
+              title: r.title,
+              provider: r.provider,
+              slug: r.slug,
+              cover: r.cover,
+              introduction: r.description,
+              chapterCount: r.chapter_count,
+              tags: r.genres,
+              status: r.status,
+            },
+          }));
+          return { rows: slice, rowCount: slice.length };
+        }
+        return { rows: testDramas, rowCount: testDramas.length };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+
+  _setDbPoolForTest(mockPool);
+  t.after(() => {
+    _setDbPoolForTest(null);
+    clearSitemapServiceCache();
+  });
+
+  await withTestServer(
+    () =>
+      new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    async (base) => {
+      const botHeaders = {
+        'User-Agent': 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+      };
+
+      // Detail page JSON-LD @graph checks
+      const detailRes = await fetch(`${base}/dramaboxv2/detail/the-secret-ceo-bride`, {
+        headers: botHeaders,
+      });
+      assert.equal(detailRes.status, 200);
+      const detailHtml = await detailRes.text();
+      assert.match(detailHtml, /"@type":"WebPage"/);
+      assert.match(detailHtml, /"@type":"ImageObject"/);
+      assert.match(detailHtml, /"@type":"TVSeries"/);
+      assert.match(detailHtml, /"@type":"BreadcrumbList"/);
+      assert.doesNotMatch(detailHtml, /"@type":"AggregateRating"/);
+      assert.doesNotMatch(detailHtml, /Wrapper note|@leaks|t\.me\/test/i);
+      assert.ok(detailHtml.includes('href="https://kano-drama.live/latest"'));
+      assert.ok(detailHtml.includes('href="https://kano-drama.live/trending"'));
+
+      // /latest?page=999 clamps cleanly to valid catalog items instead of empty catalog
+      const clampedLatestRes = await fetch(`${base}/latest?page=999`, { headers: botHeaders });
+      assert.equal(clampedLatestRes.status, 200);
+      const clampedLatestHtml = await clampedLatestRes.text();
+      assert.ok(clampedLatestHtml.includes('/dramaboxv2/detail/'));
+      assert.equal(
+        extractTagContent(clampedLatestHtml, /<link\s+rel="canonical"\s+href="([^"]+)"/i),
+        'https://kano-drama.live/latest'
+      );
+
+      // /genre/ceo-romance includes longDescription + all 4 FAQs (incl related genres)
+      const genreRes = await fetch(`${base}/genre/ceo-romance`, { headers: botHeaders });
+      assert.equal(genreRes.status, 200);
+      const genreHtml = await genreRes.text();
+      assert.ok(genreHtml.includes('Genre apa saja yang berhubungan dengan CEO Romance?'));
+      assert.ok(genreHtml.includes('href="https://kano-drama.live/provider/dramaboxv2"'));
+
+      // /provider/dramaboxv2 includes longDescription + FAQPage JSON-LD + visible FAQ <dl>
+      const provRes = await fetch(`${base}/provider/dramaboxv2`, { headers: botHeaders });
+      assert.equal(provRes.status, 200);
+      const provHtml = await provRes.text();
+      assert.match(provHtml, /"@type":"FAQPage"/);
+      assert.match(provHtml, /<section aria-label="Frequently Asked Questions">/);
+      assert.ok(provHtml.includes('DramaBoxV2'));
+
+      // Deterministic static.xml across repeated fetches + sitemap validation report
+      const [static1, static2, auditRes] = await Promise.all([
+        fetch(`${base}/sitemaps/static.xml`).then((r) => r.text()),
+        fetch(`${base}/sitemaps/static.xml`).then((r) => r.text()),
+        fetch(`${base}/api/seo/audit-report`),
+      ]);
+      assert.equal(static1, static2);
+      assert.equal(auditRes.status, 200);
+      const auditJson = (await auditRes.json()) as {
+        ok: boolean;
+        sitemapValidation: {
+          valid: boolean;
+          watchUrlLeaks: number;
+          queryStringLeaks: number;
+          legacyBrandLeaks: number;
+          missingCaptionCount: number;
+        };
+        quality: {
+          rawDirtyDescriptionsDetected: number;
+          dirtyAfterSanitizeCount: number;
+        };
+      };
+      assert.equal(auditJson.ok, true);
+      assert.equal(auditJson.sitemapValidation.valid, true);
+      assert.equal(auditJson.sitemapValidation.watchUrlLeaks, 0);
+      assert.equal(auditJson.sitemapValidation.queryStringLeaks, 0);
+      assert.equal(auditJson.sitemapValidation.legacyBrandLeaks, 0);
+      assert.equal(auditJson.sitemapValidation.missingCaptionCount, 0);
+      assert.ok(auditJson.quality.rawDirtyDescriptionsDetected >= 1);
+      assert.equal(auditJson.quality.dirtyAfterSanitizeCount, 0);
+
+      const directReport = getSitemapValidationReport('https://kano-drama.live');
+      assert.equal(directReport.valid, true);
     }
   );
 });

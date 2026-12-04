@@ -146,6 +146,9 @@ export async function notifyGoogleIndexingUrls(
   for (const t of targets) {
     const cleanUrl = (t.url || '').trim();
     if (!cleanUrl || !/^https?:\/\//i.test(cleanUrl)) continue;
+    if (/\/(?:watch|embed|account|dashboard|watchlist)(?:\/|\?|$)/i.test(cleanUrl)) {
+      continue;
+    }
     if (!deduped.has(cleanUrl)) {
       deduped.set(cleanUrl, { ...t, url: cleanUrl });
     }
@@ -319,16 +322,6 @@ export async function notifyCatalogAdditionsToGoogle(
       provider: item.provider,
       action: 'URL_UPDATED',
     });
-
-    if (item.reason === 'new_episode' && item.chapterCount > 1) {
-      targets.push({
-        url: `${origin}/${provSlug}/watch/${encodedSlug}?ep=${item.chapterCount}`,
-        entityType: 'episode',
-        entityId: `${item.dramaId}:ep${item.chapterCount}`,
-        provider: item.provider,
-        action: 'URL_UPDATED',
-      });
-    }
   }
 
   return notifyGoogleIndexingUrls(targets, {

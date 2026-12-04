@@ -1413,13 +1413,13 @@ export function mapNavTabToMetadataPage(
 }
 
 const EXPLICIT_NSFW_SENTENCE_RE =
-  /\b(?:bokep|porno(?:grafi)?|porn(?:ography)?|xxx|nsfw|hentai|jav|hardcore\s+sex|explicit\s+sex|anal\s+sex|oral\s+sex|blowjob|handjob|masturbat(?:e|ion|ing)|open\s*bo|vcs|colmek|ngentot|memek|kontol|toket|bugil|telanjang\s+bulat|adegan\s+(?:seks|porno|ranjang|vulgar)\s+eksplisit|18\+\s*(?:porn|xxx|adult|dewasa))\b/i;
+  /\b(?:bokep|porno(?:grafi)?|porn(?:ography)?|xxx|nsfw|hentai|jav|hardcore\s+sex|explicit\s+sex|anal\s+sex|oral\s+sex|blowjob|handjob|masturbat(?:e|ion|ing)|open\s*bo|vcs|colmek|ngentot|memek|kontol|toket|bugil|telanjang\s+bulat|bokepindo|indo18\+|adegan\s+(?:seks|porno|ranjang|vulgar)\s+eksplisit|18\+\s*(?:porn|xxx|adult|dewasa))\b/i;
 
 const SOURCE_NOTE_CLAUSE_RE =
-  /(?:^|[\s(|;•])(?:source|sumber|api\s*source|feed\s*source|data\s*source|provider\s*note|upstream\s*note|catatan\s*(?:admin|api|feed|sumber)?|uploaded\s*by|re-?upload(?:\s+by)?|credit\s*(?:to|by)?|scraped\s*(?:from|by)|fetched\s*from)\s*[:\-–—]\s*[^.!?\n]+[.!?]?/gi;
+  /(?:^|[\s(|;•])(?:source|sumber|api\s*source|feed\s*source|data\s*source|provider\s*note|upstream\s*note|wrapper\s*note|debug\s*note|catatan\s*(?:admin|api|feed|sumber|teknis)?|uploaded\s*by|re-?upload(?:\s+by)?|credit\s*(?:to|by)?|scraped\s*(?:from|by)|fetched\s*from|synced\s*from|endpoint|response\s*code|http\s*status)\s*[:\-–—]\s*[^.!?\n]+[.!?]?/gi;
 
 const PROMO_CONTACT_CLAUSE_RE =
-  /(?:^|[\s(|;•])(?:join|ikuti|gabung|follow|subscribe|hubungi|chat|dm|kontak|contact|order|promo|iklan|kunjungi)\s+(?:us\s+on\s+|kami\s+di\s+|our\s+)?(?:telegram|t\.me|whatsapp|wa|discord|instagram|ig|tiktok|channel|grup|group|admin)\b[^.!?\n]*[.!?]?/gi;
+  /(?:^|[\s(|;•])(?:join|ikuti|gabung|follow|subscribe|hubungi|chat|dm|kontak|contact|order|promo|iklan|kunjungi|klik\s+link|click\s+link)\s+(?:us\s+on\s+|kami\s+di\s+|our\s+|di\s+)?(?:telegram|t\.me|whatsapp|wa|discord|instagram|ig|tiktok|channel|grup|group|admin|bio)\b[^.!?\n]*[.!?]?/gi;
 
 function decodeBasicHtmlEntities(text: string): string {
   return text
@@ -1449,10 +1449,10 @@ export function sanitizeMetaText(raw?: string | null): string {
     .replace(/<\/?(?:script|style|iframe|noscript)\b[^>]*>[\s\S]*?<\/(?:script|style|iframe|noscript)>/gi, ' ')
     .replace(/<[^>]+>/g, ' ')
     .replace(/\$(?:provider|title|genre|tag|episode)\b/gi, '')
-    .replace(/(?:\(|\[)\s*(?:auto[- ]?translated|machine[- ]?translated|terjemahan\s+otomatis|via\s+(?:api|feed|molatv|dramabox|netshort|reelshort|melolo|velolo)[^)\]]*|source\s*:[^)\]]*|sumber\s*:[^)\]]*|api\s*:[^)\]]*)\s*(?:\)|\])/gi, ' ')
+    .replace(/(?:\(|\[)\s*(?:auto[- ]?translated|machine[- ]?translated|terjemahan\s+otomatis|spoiler|raw\s+feed|test\s+data|debug|via\s+(?:api|feed|wrapper|molatv|dramabox|netshort|reelshort|melolo|velolo)[^)\]]*|source\s*:[^)\]]*|sumber\s*:[^)\]]*|api\s*:[^)\]]*)\s*(?:\)|\])/gi, ' ')
     .replace(SOURCE_NOTE_CLAUSE_RE, ' ')
     .replace(PROMO_CONTACT_CLAUSE_RE, ' ')
-    .replace(/(?:^|[\s|;•])(?:via|from|powered\s+by)\s+(?:api\.?molatv\.id|molatv(?:\s+api)?|upstream\s+api)\b[^.!?\n]*[.!?]?/gi, ' ')
+    .replace(/(?:^|[\s|;•])(?:via|from|powered\s+by|wrapped\s+by)\s+(?:api\.?molatv\.id|molatv(?:\s+api)?|upstream\s+api|third[- ]?party\s+api|wrapper)\b[^.!?\n]*[.!?]?/gi, ' ')
     .replace(/\b(?:telegram|whatsapp|wa|ig|instagram|tiktok|discord|line)\s*[:=]\s*[^\s,;]+(?:\s+[@#]?[^\s,;]+){0,2}/gi, ' ')
     .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/\bwww\.\S+/gi, ' ')
@@ -1462,8 +1462,10 @@ export function sanitizeMetaText(raw?: string | null): string {
     .replace(/\b(?:HouseDrama|House\s+Drama|house-drama\.web\.id|house-drama\.xyz|kano-drama\.xyz)\b/gi, ' ')
     .replace(/\b(?:rating|skor|penilaian)\s*[:\-]?\s*\d+(?:[.,]\d+)?\s*(?:\/\s*(?:5|10))?\s*★?/gi, ' ')
     .replace(/★+\s*\d+(?:[.,]\d+)?(?:\s*\/\s*(?:5|10))?|\b\d+(?:[.,]\d+)?\s*\/\s*5\s*★/gi, ' ')
+    .replace(/(?:[\u{1F300}-\u{1FAFF}\u2600-\u27BF][\uFE0F\u200D]*){2,}/gu, ' ')
     .replace(/\(\s*\)|\[\s*\]/g, ' ');
 
+  const seenSentences = new Set<string>();
   const sentences = text
     .split(/(?<=[.!?])\s+|\s*[\r\n]+\s*/)
     .map((s) => s.trim())
@@ -1471,10 +1473,17 @@ export function sanitizeMetaText(raw?: string | null): string {
     .filter((s) => !EXPLICIT_NSFW_SENTENCE_RE.test(s))
     .filter(
       (s) =>
-        !/^(?:source|sumber|api|feed|credit|catatan|uploaded\s+by|re-?upload|disclaimer|promo|iklan|hubungi|join\s+us)\b\s*[:\-–—]?/i.test(
+        !/^(?:source|sumber|api|feed|wrapper|endpoint|debug|credit|catatan|uploaded\s+by|re-?upload|disclaimer|promo|iklan|hubungi|join\s+us|follow\s+us|link\s+in\s+bio|klik\s+link)\b\s*[:\-–—]?/i.test(
           s
         )
-    );
+    )
+    .filter((s) => {
+      const norm = s.toLowerCase().replace(/[^a-z0-9\u00c0-\u024f\u4e00-\u9fff\uac00-\ud7af]+/g, ' ').trim();
+      if (!norm) return false;
+      if (seenSentences.has(norm)) return false;
+      seenSentences.add(norm);
+      return true;
+    });
 
   text = sentences.join(' ');
   text = text

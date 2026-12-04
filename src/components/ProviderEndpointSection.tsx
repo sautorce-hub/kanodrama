@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Layers, Loader2, RotateCcw, X } from 'lucide-react';
+import { AlertCircle, HelpCircle, Layers, Loader2, RotateCcw, X } from 'lucide-react';
 import {
   ALL_PROVIDER_ADAPTERS,
   getProviderEndpoints,
@@ -17,6 +17,7 @@ import {
 } from '../constants/providerLogos';
 import { useDramaContext } from '../context/DramaContext';
 import { DEFAULT_SITE_ORIGIN } from '../i18n/helpers';
+import { buildProviderSeoLanding } from '../utils/programmaticSeo';
 import { DramaCard } from './DramaCard';
 import { SkeletonCard } from './SkeletonCard';
 import type { DramaItem, LanguageCode, ProviderName } from '../types/drama';
@@ -272,6 +273,10 @@ export const ProviderEndpointSection: React.FC<ProviderEndpointSectionProps> = (
   const { t } = useDramaContext();
   const endpoints = useMemo(() => getProviderEndpoints(provider), [provider]);
   const adapter = ALL_PROVIDER_ADAPTERS[provider];
+  const providerSeo = useMemo(
+    () => buildProviderSeoLanding(provider, language),
+    [provider, language]
+  );
 
   const [activeKey, setActiveKey] = useState<string>(
     () => endpoints[0]?.key ?? 'foryou'
@@ -587,6 +592,35 @@ export const ProviderEndpointSection: React.FC<ProviderEndpointSectionProps> = (
         </div>
       </div>
 
+      {isDedicatedPage && (
+        <div className="mb-5 rounded-2xl bg-[#111014] border border-white/10 p-4 sm:p-5 space-y-2.5">
+          <p className="text-xs sm:text-sm text-[#D4D4D8] leading-relaxed">
+            {providerSeo.intro}
+          </p>
+          <p className="text-xs text-[#A1A1AA] leading-relaxed">
+            {providerSeo.longDescription}
+          </p>
+          <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+            {providerSeo.relatedGenres.map((item) => (
+              <a
+                key={item.path}
+                href={`${DEFAULT_SITE_ORIGIN}${item.path}`}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  window.dispatchEvent(
+                    new CustomEvent('kd:navigate-path', { detail: { path: item.path } })
+                  );
+                }}
+                className="px-3 py-1 rounded-full bg-white/5 hover:bg-white/15 border border-white/10 text-[#E4E4E7] hover:text-white transition-colors"
+              >
+                {item.label}
+              </a>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Single Horizontal Row of ALL Unique Endpoints for this Provider (Never Wraps Vertically) */}
       <div
         className="overflow-x-auto flex flex-nowrap items-center gap-2 scrollbar-none pb-3 mb-4 border-b border-white/10"
@@ -719,6 +753,34 @@ export const ProviderEndpointSection: React.FC<ProviderEndpointSectionProps> = (
             </div>
           )}
         </>
+      )}
+
+      {isDedicatedPage && (
+        <section
+          aria-label="Frequently Asked Questions"
+          className="mt-8 rounded-2xl bg-[#111014] border border-white/10 p-5 sm:p-6 space-y-3"
+        >
+          <div className="flex items-center gap-2 text-sm font-bold text-white">
+            <HelpCircle className="w-4 h-4 text-[#D4AF37]" />
+            <h2>
+              {language === 'id'
+                ? `Pertanyaan Umum Katalog ${providerSeo.displayName}`
+                : `${providerSeo.displayName} Catalog FAQ`}
+            </h2>
+          </div>
+          <dl className="divide-y divide-white/10">
+            {providerSeo.faqs.map((faq) => (
+              <div key={faq.q} className="py-3 first:pt-1 last:pb-0 space-y-1.5">
+                <dt className="text-xs sm:text-sm font-semibold text-white">
+                  {faq.q}
+                </dt>
+                <dd className="text-xs text-[#A1A1AA] leading-relaxed">
+                  {faq.a}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </section>
       )}
     </section>
   );

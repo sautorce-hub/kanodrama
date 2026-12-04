@@ -22,6 +22,7 @@ import {
 import { normalizeMediaProviderName } from '../src/constants/providerLogos.ts';
 import {
   cleanSeoDescription,
+  cleanSynopsis,
   extractLegacySlugLookupCandidates,
   isLikelyIdSuffixTail,
   resolveCanonicalDramaSlug,
@@ -233,27 +234,28 @@ function parsePlayCountToNumber(raw?: string, rank?: number): number {
   return score || 50_000;
 }
 
-function deriveStatus(item: CachedDramaItem): 'Ongoing' | 'Completed' {
+function deriveExplicitStatus(item: CachedDramaItem): 'Ongoing' | 'Completed' | undefined {
   if (item.status === 'Ongoing' || item.status === 'Completed') return item.status;
   const hay = `${item.corner || ''} ${(item.tags || []).join(' ')}`.toLowerCase();
-  if (hay.includes('ongoing') || hay.includes('updating') || hay.includes('new')) {
-    return item.chapterCount >= 40 ? 'Completed' : 'Ongoing';
+  if (/\b(?:completed|tamat|end|finished)\b/.test(hay)) {
+    return 'Completed';
   }
-  return item.chapterCount >= 20 ? 'Completed' : 'Ongoing';
+  if (/\b(?:ongoing|updating)\b/.test(hay)) {
+    return 'Ongoing';
+  }
+  return undefined;
+}
+
+function deriveStatus(item: CachedDramaItem): 'Ongoing' | 'Completed' {
+  return deriveExplicitStatus(item) ?? (item.chapterCount >= 20 ? 'Completed' : 'Ongoing');
 }
 
 function deriveRating(item: CachedDramaItem): number {
   if (typeof item.rating === 'number' && item.rating >= 3.5 && item.rating <= 5) {
     return Number(item.rating.toFixed(1));
   }
-  // Deterministic high-signal rating between 4.2 and 4.9 derived from rank/title hash
-  let hash = 0;
-  for (let i = 0; i < item.bookId.length; i++) {
-    hash = (hash * 31 + item.bookId.charCodeAt(i)) % 100;
-  }
-  const rankBonus = typeof item.rank === 'number' && item.rank <= 10 ? 0.2 : 0;
-  const raw = 4.2 + (hash % 7) * 0.1 + rankBonus;
-  return Number(Math.min(4.9, Math.max(4.1, raw)).toFixed(1));
+  // Internal DB popularity ordering weight (never exposed as synthetic UI/SEO user rating)
+  return 0;
 }
 
 function toCatalogUpsertItem(item: CachedDramaItem): CatalogUpsertItem {
@@ -263,15 +265,21 @@ function toCatalogUpsertItem(item: CachedDramaItem): CatalogUpsertItem {
     bookId: item.bookId,
     provider: item.provider,
   });
-  const genres = inferGenresForCatalog(item);
+  const sanitizedDescription = cleanSynopsis(item.description);
+  const genres = inferGenresForCatalog({
+    ...item,
+    description: sanitizedDescription,
+  });
+  const explicitStatus = deriveExplicitStatus(item);
   const status = deriveStatus(item);
   const rating = deriveRating(item);
   const popularityScore = parsePlayCountToNumber(item.playCount, item.rank);
   const enrichedItem: CachedDramaItem = {
     ...item,
     slug,
-    status,
-    rating,
+    description: sanitizedDescription,
+    status: explicitStatus,
+    rating: typeof item.rating === 'number' && item.rating >= 1 ? item.rating : undefined,
     tags: item.tags.length > 0 ? item.tags : genres.slice(0, 4),
   };
   return {
@@ -279,7 +287,7 @@ function toCatalogUpsertItem(item: CachedDramaItem): CatalogUpsertItem {
     provider: item.provider,
     slug,
     title: item.title,
-    description: item.description,
+    description: sanitizedDescription,
     cover: item.cover,
     chapterCount: item.chapterCount,
     genres,
@@ -385,8 +393,9 @@ function hydrateWatchedRecordToCachedItem(
     slug,
     cover,
     description:
+      cleanSynopsis(cleanText(raw.description)) ||
+      cleanSynopsis(fallback?.description) ||
       cleanSeoDescription(cleanText(raw.description)) ||
-      cleanSeoDescription(fallback?.description) ||
       '',
     chapterCount,
     episodes: chapterCount,

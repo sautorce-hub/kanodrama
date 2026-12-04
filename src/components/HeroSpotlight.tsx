@@ -5,11 +5,12 @@ import { ProviderBadge } from './ProviderBadge';
 import { HeroSkeleton } from './SkeletonCard';
 import {
   buildDescriptivePosterAlt,
+  cleanSynopsis,
   getDramaPath,
   getWatchPath,
   slugifyDramaTitle,
 } from '../utils/seo';
-import { DEFAULT_SITE_ORIGIN } from '../i18n/helpers';
+import { DEFAULT_SITE_ORIGIN, formatProviderDisplayName } from '../i18n/helpers';
 import type { DramaItem } from '../types/drama';
 
 interface HeroSpotlightProps {
@@ -331,9 +332,10 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
                     {item.title}
                   </h1>
 
-                  {/* 2-Line Synopsis with Clean Ellipsis */}
+                  {/* 2-Line Synopsis with Clean Sanitization */}
                   <p className="text-xs sm:text-sm lg:text-[15px] text-[#E4E4E7]/90 leading-relaxed line-clamp-2 overflow-hidden text-ellipsis max-w-lg lg:max-w-xl mb-5 sm:mb-6">
-                    {item.description}
+                    {cleanSynopsis(item.description) ||
+                      `${formatProviderDisplayName(item.provider)}${episodeCount > 1 ? ` · ${episodeCount} ${t.detail.episodeUnit}` : ''}${displayTags.length > 0 ? ` · ${displayTags.join(', ')}` : ''}`}
                   </p>
 
                   {/* Primary Pill-Shaped CTA & Secondary Controls */}

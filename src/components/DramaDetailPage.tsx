@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Calendar,
   Check,
+  ChevronRight,
   Clock,
   Crown,
   Film,
@@ -31,7 +32,8 @@ import {
 import {
   buildDescriptivePosterAlt,
   buildUniqueIndonesianDetailSummary,
-  cleanSeoDescription,
+  cleanSynopsis,
+  getWatchPath,
   isPredominantlyEnglishDramaMetadata,
   saveDramaLookupCache,
   slugifyDramaTitle,
@@ -435,6 +437,44 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
 
   return (
     <section className="max-w-[1440px] mx-auto px-3 sm:px-8 pt-4 pb-20 space-y-5">
+      {/* Visible Crawl-Friendly Breadcrumb */}
+      <nav
+        aria-label="Breadcrumb"
+        className="flex flex-wrap items-center gap-1.5 text-xs text-[#A1A1AA]"
+      >
+        <a
+          href={`${DEFAULT_SITE_ORIGIN}/`}
+          onClick={(e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+            e.preventDefault();
+            window.dispatchEvent(new CustomEvent('kd:navigate-path', { detail: { path: '/' } }));
+          }}
+          className="hover:text-white transition-colors"
+        >
+          {language === 'id' ? 'Beranda' : 'Home'}
+        </a>
+        <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+        <a
+          href={`${DEFAULT_SITE_ORIGIN}/provider/${getProviderRouteSlug(drama.provider)}`}
+          onClick={(e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+            e.preventDefault();
+            window.dispatchEvent(
+              new CustomEvent('kd:navigate-path', {
+                detail: { path: `/provider/${getProviderRouteSlug(drama.provider)}` },
+              })
+            );
+          }}
+          className="text-[#D4AF37] hover:underline transition-colors"
+        >
+          {formatProviderDisplayName(drama.provider)}
+        </a>
+        <ChevronRight className="w-3.5 h-3.5 opacity-60" />
+        <span className="text-white font-medium truncate max-w-[260px] sm:max-w-md">
+          {drama.title}
+        </span>
+      </nav>
+
       {/* Top Action Bar */}
       <div className="flex items-center justify-between gap-2.5">
         <a
@@ -506,6 +546,8 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
                   providerName: drama.provider,
                   isMovie,
                 })}
+                loading="eager"
+                decoding="async"
                 referrerPolicy="no-referrer"
                 onError={() => setImgFailed(true)}
                 className="w-full h-full object-cover object-top"
@@ -595,7 +637,12 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
             </span>
             <span className="inline-flex items-center gap-1">
               <Globe className="w-3.5 h-3.5 text-[#D4AF37]" />
-              {t.detail.languageLabel}: {t.detail.subIndoLabel}
+              {t.detail.languageLabel}:{' '}
+              {(drama.tags || []).some((tg) => /sub\s*indo|dub|indonesia/i.test(tg))
+                ? t.detail.subIndoLabel
+                : language === 'id'
+                  ? 'Subtitle tersedia di pemutar'
+                  : 'Subtitles in player'}
             </span>
             <span className="inline-flex items-center gap-1">
               <Clock className="w-3.5 h-3.5 text-[#D4AF37]" />
@@ -702,10 +749,10 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
               {t.detail.synopsis}
             </h2>
           {(() => {
-            const cleanSynopsis = cleanSeoDescription(drama.description);
+            const cleanedSynopsis = cleanSynopsis(drama.description);
             const showIdSummary = isPredominantlyEnglishDramaMetadata({
               title: drama.title,
-              description: cleanSynopsis,
+              description: cleanedSynopsis,
               tags: drama.tags,
               protagonist: drama.protagonist,
               area: drama.area,
@@ -715,7 +762,7 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
                   title: drama.title,
                   slug: drama.slug,
                   providerName: drama.provider,
-                  description: cleanSynopsis,
+                  description: cleanedSynopsis,
                   genres: drama.tags,
                   episodeCount: totalEpisodes,
                   status: drama.status,
@@ -737,7 +784,7 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
             return (
               <>
                 <p className="text-xs sm:text-sm text-[#D4D4D8] leading-relaxed">
-                  {cleanSynopsis ||
+                  {cleanedSynopsis ||
                     `${drama.title} (${formatProviderDisplayName(drama.provider)}) — ${t.detail.tapToStartEp1}`}
                 </p>
                 {idSummary && (
@@ -816,12 +863,20 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
               !isEpisodeUnlocked(drama.bookId, drama.provider, ep.episodeNumber);
 
             return (
-              <button
+              <a
                 key={ep.chapterId || ep.episodeNumber}
-                type="button"
-                onClick={() =>
-                  onPlayEpisode(drama, ep.episodeNumber, effectiveEpisodes)
-                }
+                href={`${DEFAULT_SITE_ORIGIN}${getWatchPath(
+                  drama.bookId,
+                  drama.title,
+                  drama.provider,
+                  drama.slug,
+                  ep.episodeNumber
+                )}`}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  onPlayEpisode(drama, ep.episodeNumber, effectiveEpisodes);
+                }}
                 className={`relative min-h-[54px] px-3 py-2 rounded-xl border text-xs font-bold flex flex-col items-center justify-center gap-0.5 transition-all ${
                   isResume
                     ? 'cd-accent-bg border-[var(--cd-accent)] text-white shadow-md'
@@ -841,7 +896,7 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
                     VIP
                   </span>
                 )}
-              </button>
+              </a>
             );
           })}
         </div>
@@ -868,6 +923,41 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
           </div>
         </div>
       )}
+
+      {/* Crawlable Catalog Navigation Strip */}
+      <nav
+        aria-label="Navigasi Katalog"
+        className="rounded-2xl bg-[#111014] border border-white/10 p-4 flex flex-wrap items-center gap-2 text-xs"
+      >
+        <span className="text-[#A1A1AA] font-semibold mr-1">
+          {language === 'id' ? 'Jelajahi KanoDrama:' : 'Explore KanoDrama:'}
+        </span>
+        {[
+          { href: '/latest', label: language === 'id' ? 'Rilis Terbaru' : 'Latest Releases' },
+          { href: '/trending', label: language === 'id' ? 'Trending' : 'Trending' },
+          { href: '/explore', label: language === 'id' ? 'Jelajahi Katalog' : 'Explore' },
+          { href: '/providers', label: language === 'id' ? 'Semua Provider' : 'Providers' },
+          {
+            href: `/provider/${getProviderRouteSlug(drama.provider)}`,
+            label: formatProviderDisplayName(drama.provider),
+          },
+        ].map((navLink) => (
+          <a
+            key={navLink.href}
+            href={`${DEFAULT_SITE_ORIGIN}${navLink.href}`}
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+              e.preventDefault();
+              window.dispatchEvent(
+                new CustomEvent('kd:navigate-path', { detail: { path: navLink.href } })
+              );
+            }}
+            className="px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/15 border border-white/10 text-[#E4E4E7] hover:text-white transition-colors"
+          >
+            {navLink.label}
+          </a>
+        ))}
+      </nav>
 
       <ShareDramaModal
         open={shareOpen}

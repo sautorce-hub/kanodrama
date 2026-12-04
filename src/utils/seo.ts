@@ -10,7 +10,10 @@ import {
   getProviderRouteSlug,
   PROVIDER_SLUG_MAP,
 } from '../constants/providerLogos.ts';
-import type { ProgrammaticLandingConfig } from './programmaticSeo.ts';
+import {
+  buildProviderSeoLanding,
+  type ProgrammaticLandingConfig,
+} from './programmaticSeo.ts';
 import {
   buildOgImageEndpointUrl,
   DEFAULT_SITE_ORIGIN,
@@ -431,6 +434,128 @@ export function cleanSeoDescription(raw: unknown): string {
   return collapsed;
 }
 
+/**
+ * Centralized synopsis sanitizer used across detail pages, cards, sitemaps,
+ * structured data, and catalog caching. Preserves complete story sentences
+ * without mid-sentence truncation.
+ */
+export function cleanSynopsis(raw: unknown): string {
+  const cleaned = cleanSeoDescription(raw);
+  if (!cleaned) return '';
+  // Reject ultra-short non-narrative fragments left behind after stripping junk
+  if (cleaned.length < 18 && !/[.!?]$/.test(cleaned)) {
+    return '';
+  }
+  return cleaned;
+}
+
+/**
+ * Cleans poster captions / image:caption values without breaking mid-sentence.
+ * Falls back to a clean factual poster description if raw text is unusable.
+ */
+export function cleanImageCaption(
+  raw: unknown,
+  title?: string,
+  providerName?: string,
+  isMovie?: boolean
+): string {
+  const cleaned = cleanSynopsis(raw);
+  if (cleaned && cleaned.length >= 20) {
+    if (cleaned.length <= 1200) return cleaned;
+    const slice = cleaned.slice(0, 1200);
+    const sentenceEnd = Math.max(
+      slice.lastIndexOf('. '),
+      slice.lastIndexOf('! '),
+      slice.lastIndexOf('? ')
+    );
+    if (sentenceEnd >= 100) {
+      return slice.slice(0, sentenceEnd + 1).trim();
+    }
+    const wordEnd = slice.lastIndexOf(' ');
+    if (wordEnd >= 100) {
+      const cut = slice.slice(0, wordEnd).replace(/[,:;.\-–—\s]+$/, '').trim();
+      return cut ? `${cut}.` : buildDescriptivePosterAlt(title || '', { providerName, isMovie });
+    }
+  }
+  return buildDescriptivePosterAlt(title || '', { providerName, isMovie });
+}
+
+export function generateUniqueTitle(
+  drama: Partial<DramaItem> & { title: string },
+  lang?: LanguageCode,
+  originUrl: string = DEFAULT_SITE_ORIGIN
+): string {
+  const cleanTitle = cleanSeoDescription(drama.title) || drama.title || 'Short Drama';
+  const epCount =
+    typeof drama.chapterCount === 'number' && Number.isFinite(drama.chapterCount) && drama.chapterCount > 1
+      ? Math.floor(drama.chapterCount)
+      : 1;
+  const isMovie =
+    drama.mediaType === 'movie' ||
+    drama.provider === 'LK21' ||
+    drama.provider === 'LookSeries';
+  const effectiveLang = lang ?? detectLanguageFromContent(drama, 'id');
+  const displayTitle = isMovie
+    ? formatMovieDisplayTitle(cleanTitle, drama.year)
+    : cleanTitle;
+  const path = drama.bookId
+    ? getDramaPath(drama.bookId, cleanTitle, drama.provider, drama.slug)
+    : `/dramaboxv2/detail/${slugifyDramaTitle(cleanTitle)}`;
+  const meta = generateMetadata({
+    page: isMovie ? 'movie' : 'drama',
+    lang: effectiveLang,
+    origin: originUrl,
+    pathname: path,
+    title: displayTitle,
+    providerName: drama.provider,
+    episodeCount: epCount,
+    tags: drama.tags || [],
+  });
+  return meta.title;
+}
+
+export function generateUniqueMetaDescription(
+  drama: Partial<DramaItem> & { title: string },
+  lang?: LanguageCode,
+  originUrl: string = DEFAULT_SITE_ORIGIN
+): string {
+  const cleanTitle = cleanSeoDescription(drama.title) || drama.title || 'Short Drama';
+  const epCount =
+    typeof drama.chapterCount === 'number' && Number.isFinite(drama.chapterCount) && drama.chapterCount > 1
+      ? Math.floor(drama.chapterCount)
+      : 1;
+  const isMovie =
+    drama.mediaType === 'movie' ||
+    drama.provider === 'LK21' ||
+    drama.provider === 'LookSeries';
+  const effectiveLang = lang ?? detectLanguageFromContent(drama, 'id');
+  const cleanRaw = cleanSynopsis(drama.description);
+  const path = drama.bookId
+    ? getDramaPath(drama.bookId, cleanTitle, drama.provider, drama.slug)
+    : `/dramaboxv2/detail/${slugifyDramaTitle(cleanTitle)}`;
+  const meta = generateMetadata({
+    page: isMovie ? 'movie' : 'drama',
+    lang: effectiveLang,
+    origin: originUrl,
+    pathname: path,
+    title: isMovie ? formatMovieDisplayTitle(cleanTitle, drama.year) : cleanTitle,
+    description:
+      cleanRaw ||
+      buildDramaFallbackDescription({
+        title: cleanTitle,
+        providerName: drama.provider,
+        episodeCount: epCount,
+        isMovie,
+        lang: effectiveLang,
+        tags: drama.tags || [],
+      }),
+    providerName: drama.provider,
+    episodeCount: epCount,
+    tags: drama.tags || [],
+  });
+  return meta.description;
+}
+
 function isGenericEpisodeLabel(rawTitle: string, episodeNumber: number): boolean {
   const cleaned = cleanSeoDescription(rawTitle).toLowerCase();
   if (!cleaned) return true;
@@ -500,8 +625,8 @@ export function buildDramaFallbackDescription(
 
   if (input.isMovie && epCount <= 1 && (!hasSpecificEpisode || epNum <= 1)) {
     const movieTemplates: Record<LanguageCode, string> = {
-      id: `Nonton film ${title} sub Indo Full HD gratis tanpa iklan di KanoDrama${providerPhraseId ? ` (${providerLabel})` : ''}.${tagsSuffix}`,
-      en: `Watch ${title} full movie ad-free in Full HD with subtitles on KanoDrama.${tagsSuffix}`,
+      id: `Tonton film ${title} HD di KanoDrama${providerPhraseId ? ` (${providerLabel})` : ''} dengan dukungan subtitle sesuai ketersediaan rilis.${tagsSuffix}`,
+      en: `Watch ${title} in HD on KanoDrama with available subtitles.${tagsSuffix}`,
       cn: `在 KanoDrama 免费无广告高清在线观看电影《${title}》。${tagsSuffix}`,
       vi: `Xem miễn phí phim ${title} Full HD không quảng cáo với phụ đề tại KanoDrama.${tagsSuffix}`,
       es: `Ver gratis la película ${title} en Full HD sin anuncios en KanoDrama.${tagsSuffix}`,
@@ -516,8 +641,8 @@ export function buildDramaFallbackDescription(
 
   if (hasSpecificEpisode) {
     const epTemplates: Record<LanguageCode, string> = {
-      id: `Streaming ${title} Episode ${epNum}${epTitlePart} (${epCount} ep) sub Indo HD${providerPhraseId} gratis tanpa iklan di KanoDrama.${tagsSuffix}`,
-      en: `Stream ${title} Episode ${epNum}${epTitlePart} (${epCount} eps) ad-free in crisp HD${providerPhraseEn} with subtitles on KanoDrama.${tagsSuffix}`,
+      id: `Streaming ${title} Episode ${epNum}${epTitlePart} (${epCount} ep) HD${providerPhraseId} di KanoDrama dengan pilihan subtitle di pemutar.${tagsSuffix}`,
+      en: `Stream ${title} Episode ${epNum}${epTitlePart} (${epCount} eps) in crisp HD${providerPhraseEn} with available subtitles on KanoDrama.${tagsSuffix}`,
       cn: `在 KanoDrama 免费无广告高清观看 ${title} 第${epNum}集${epTitlePart}（全${epCount}集）。${tagsSuffix}`,
       vi: `Xem miễn phí ${title} Tập ${epNum}${epTitlePart} (${epCount} tập) chất lượng HD tại KanoDrama.${tagsSuffix}`,
       es: `Ver gratis ${title} Episodio ${epNum}${epTitlePart} (${epCount} episodios) sin anuncios en HD en KanoDrama.${tagsSuffix}`,
@@ -531,8 +656,8 @@ export function buildDramaFallbackDescription(
   }
 
   const seriesTemplates: Record<LanguageCode, string> = {
-    id: `${title}${epMetaId ? ` (${epMetaId})` : ''} — Nonton drama pendek sub Indo full episode online HD${providerPhraseId} gratis tanpa iklan di KanoDrama.`,
-    en: `${title}${epMetaEn ? ` (${epMetaEn})` : ''} — Watch short drama full episodes online HD${providerPhraseEn} ad-free with Sub Indo & English subs on KanoDrama.`,
+    id: `${title}${epMetaId ? ` (${epMetaId})` : ''} — Nonton drama pendek full episode online HD${providerPhraseId} gratis tanpa iklan di KanoDrama.`,
+    en: `${title}${epMetaEn ? ` (${epMetaEn})` : ''} — Watch short drama full episodes online HD${providerPhraseEn} ad-free with available subtitles on KanoDrama.`,
     cn: `${title}（共${epCount}集）— 在 KanoDrama 免费无广告高清观看热门短剧全集。${tagsSuffix}`,
     vi: `${title} (${epCount} tập) — Xem miễn phí trọn bộ phim ngắn chất lượng HD tại KanoDrama.${tagsSuffix}`,
     es: `${title} (${epCount} episodios) — Ver gratis todos los episodios del drama corto en HD en KanoDrama.${tagsSuffix}`,
@@ -1070,12 +1195,87 @@ export function buildDramaJsonLd(
     });
   }
 
+  const seriesId = `${dramaUrl}#${isSingleMovie ? 'movie' : 'tvseries'}`;
+  const imageId = `${dramaUrl}#primaryimage`;
+  const breadcrumbId = `${dramaUrl}#breadcrumb`;
+  const webPageId = `${dramaUrl}#webpage`;
+  const posterCaption = cleanImageCaption(
+    drama.description,
+    drama.title,
+    drama.provider,
+    isMovie
+  );
+  const verifiedEpisodeNodes =
+    !isSingleMovie && episodes.length > 0
+      ? episodes
+          .filter(
+            (ep) =>
+              ep &&
+              Number.isFinite(Number(ep.episodeNumber)) &&
+              Number(ep.episodeNumber) >= 1
+          )
+          .slice(0, 50)
+          .map((ep) => {
+            const epNum = Math.floor(Number(ep.episodeNumber));
+            const rawEpTitle = cleanSeoDescription(ep.title);
+            const hasDistinctName =
+              rawEpTitle && !isGenericEpisodeLabel(rawEpTitle, epNum);
+            return {
+              '@type': 'Episode',
+              episodeNumber: epNum,
+              name: hasDistinctName
+                ? `${drama.title} - Episode ${epNum}: ${rawEpTitle}`
+                : `${drama.title} - Episode ${epNum}`,
+              url: `${brandOrigin}${getWatchPath(
+                drama.bookId,
+                drama.title,
+                drama.provider,
+                drama.slug,
+                epNum
+              )}`,
+              partOfSeries: {
+                '@id': seriesId,
+              },
+            };
+          })
+      : [];
+
   return {
     '@context': 'https://schema.org',
     '@graph': [
       {
+        '@type': 'WebPage',
+        '@id': webPageId,
+        url: dramaUrl,
+        name: drama.title,
+        description: seriesDescription,
+        inLanguage: getHtmlLangTag(lang),
+        primaryImageOfPage: {
+          '@id': imageId,
+        },
+        mainEntity: {
+          '@id': seriesId,
+        },
+        breadcrumb: {
+          '@id': breadcrumbId,
+        },
+        isPartOf: {
+          '@type': 'WebSite',
+          name: 'KanoDrama',
+          url: `${brandOrigin}/`,
+        },
+      },
+      {
+        '@type': 'ImageObject',
+        '@id': imageId,
+        url: coverImage,
+        contentUrl: coverImage,
+        caption: posterCaption,
+        representativeOfPage: true,
+      },
+      {
         '@type': isSingleMovie ? 'Movie' : 'TVSeries',
-        '@id': `${dramaUrl}#${isSingleMovie ? 'movie' : 'tvseries'}`,
+        '@id': seriesId,
         name: drama.title,
         description: seriesDescription,
         image: coverImage,
@@ -1113,6 +1313,9 @@ export function buildDramaJsonLd(
                 numberOfEpisodes: episodeCount,
               },
             }),
+        ...(verifiedEpisodeNodes.length > 0
+          ? { episode: verifiedEpisodeNodes }
+          : {}),
         potentialAction: {
           '@type': 'WatchAction',
           target: epWatchUrl,
@@ -1120,6 +1323,7 @@ export function buildDramaJsonLd(
       },
       {
         '@type': 'BreadcrumbList',
+        '@id': breadcrumbId,
         itemListElement: breadcrumbItems,
       },
     ],
@@ -1428,6 +1632,7 @@ export function syncProviderDocumentSeo(
     ],
   });
   applyMetadataToDocument(meta, false);
+  const providerLanding = buildProviderSeoLanding(provider, lang);
   upsertJsonLdScript({
     '@context': 'https://schema.org',
     '@graph': [
@@ -1450,6 +1655,17 @@ export function syncProviderDocumentSeo(
           { '@type': 'ListItem', position: 2, name: isId ? 'Daftar Provider' : 'Providers', item: `${origin}/providers` },
           { '@type': 'ListItem', position: 3, name: displayProvider, item: meta.canonicalUrl },
         ],
+      },
+      {
+        '@type': 'FAQPage',
+        mainEntity: providerLanding.faqs.map((faq) => ({
+          '@type': 'Question',
+          name: faq.q,
+          acceptedAnswer: {
+            '@type': 'Answer',
+            text: faq.a,
+          },
+        })),
       },
     ],
   });

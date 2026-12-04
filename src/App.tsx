@@ -4708,6 +4708,46 @@ export default function App() {
                       <ChevronRight className="w-4 h-4 text-[#A1A1AA]" />
                     </a>
                   </div>
+
+                  {/* Crawlable Taxonomy & Provider Directory Links */}
+                  <nav
+                    aria-label={language === 'id' ? 'Direktori Genre dan Penyedia KanoDrama' : 'KanoDrama Genre and Provider Directory'}
+                    className="mt-8 rounded-2xl bg-[#111014] border border-white/10 p-4 sm:p-5 space-y-2.5"
+                  >
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#D4AF37]">
+                      {language === 'id' ? 'Direktori Populer & Penyedia Resmi' : 'Popular Genres & Providers'}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      {[
+                        { path: '/latest', label: language === 'id' ? 'Rilis Terbaru' : 'Latest Releases' },
+                        { path: '/trending', label: 'Trending' },
+                        { path: '/explore', label: language === 'id' ? 'Jelajahi Semua' : 'Explore All' },
+                        { path: '/providers', label: language === 'id' ? 'Semua Provider' : 'All Providers' },
+                        { path: '/genre/ceo-romance', label: 'CEO Romance' },
+                        { path: '/genre/billionaire-revenge', label: 'Billionaire Revenge' },
+                        { path: '/genre/flash-marriage-romance', label: 'Flash Marriage' },
+                        { path: '/provider/dramaboxv2', label: 'DramaBox V2' },
+                        { path: '/provider/melolov2', label: 'Melolo V2' },
+                        { path: '/provider/netshort', label: 'NetShort' },
+                        { path: '/provider/animex', label: 'AnimeX' },
+                      ].map((linkItem) => (
+                        <a
+                          key={linkItem.path}
+                          href={`${DEFAULT_SITE_ORIGIN}${linkItem.path}`}
+                          onClick={(e) => {
+                            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                            e.preventDefault();
+                            window.dispatchEvent(
+                              new CustomEvent('kd:navigate-path', { detail: { path: linkItem.path } })
+                            );
+                          }}
+                          className="px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/15 border border-white/10 text-[#E4E4E7] hover:text-white transition-colors"
+                        >
+                          {linkItem.label}
+                        </a>
+                      ))}
+                    </div>
+                  </nav>
                 </section>
               </LazySection>
                 </>
@@ -4717,13 +4757,48 @@ export default function App() {
             /* Dedicated View for View All / Tabs / Custom Watchlist Folders */
             <section className="max-w-[1440px] mx-auto px-4 md:px-8 pt-6 pb-16">
               <div className="flex flex-wrap items-end justify-between gap-4 mb-5 pb-4 border-b border-white/10">
-                <div>
+                <div className="space-y-1.5 max-w-3xl">
                   <h1 className="text-xl sm:text-3xl font-bold text-white">
                     {activeGridInfo.title}
                   </h1>
+                  {(activeTab === 'terbaru' || activeTab === 'ranking') && (
+                    <p className="text-xs sm:text-sm text-[#D4D4D8] leading-relaxed">
+                      {activeTab === 'terbaru'
+                        ? language === 'id'
+                          ? 'Daftar drama pendek terbaru dari berbagai penyedia di KanoDrama. Setiap judul sudah disaring tanpa duplikat, dilengkapi informasi penyedia, jumlah episode, dan tautan langsung ke halaman detail.'
+                          : 'Browse the newest short drama arrivals indexed across KanoDrama providers, deduplicated cleanly with provider info, episode counts, and direct links to each detail page.'
+                        : language === 'id'
+                          ? 'Kumpulan serial pendek paling banyak ditonton saat ini di KanoDrama lengkap dengan tautan langsung ke episode pertama.'
+                          : 'Discover the most popular trending short series currently watched across KanoDrama.'}
+                    </p>
+                  )}
                   <p className="text-xs sm:text-sm text-[#A1A1AA] mt-1 tabular-nums">
                     {activeGridInfo.items.length} {t.ui.titlesUnit}
                   </p>
+                  {(activeTab === 'terbaru' || activeTab === 'ranking') && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+                      {[
+                        { path: activeTab === 'terbaru' ? '/trending' : '/latest', label: activeTab === 'terbaru' ? 'Trending' : (language === 'id' ? 'Rilis Terbaru' : 'Latest Releases') },
+                        { path: '/explore', label: language === 'id' ? 'Jelajahi Katalog' : 'Explore Catalog' },
+                        { path: '/genre/ceo-romance', label: 'CEO Romance' },
+                      ].map((qLink) => (
+                        <a
+                          key={qLink.path}
+                          href={`${DEFAULT_SITE_ORIGIN}${qLink.path}`}
+                          onClick={(e) => {
+                            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                            e.preventDefault();
+                            window.dispatchEvent(
+                              new CustomEvent('kd:navigate-path', { detail: { path: qLink.path } })
+                            );
+                          }}
+                          className="px-3 py-1 rounded-full bg-white/5 hover:bg-white/15 border border-white/10 text-[#E4E4E7] hover:text-white transition-colors"
+                        >
+                          {qLink.label}
+                        </a>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2">

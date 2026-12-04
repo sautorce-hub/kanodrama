@@ -20,7 +20,9 @@ import { DEFAULT_SITE_ORIGIN } from '../src/i18n/helpers.ts';
 import type { ProviderName } from '../src/types/drama.ts';
 import { CURATED_PROGRAMMATIC_PAGES } from '../src/utils/programmaticSeo.ts';
 import {
+  cleanImageCaption,
   cleanSeoDescription,
+  cleanSynopsis,
   hasStrictLegacyProviderIdSuffix,
   resolveCanonicalDramaSlug,
 } from '../src/utils/seo.ts';
@@ -86,6 +88,36 @@ export interface SitemapUrlEntry {
   video?: SitemapVideoMeta;
 }
 
+const STATIC_ROUTES_REVISION_DATE = '2026-12-03';
+
+export interface SitemapBuildStats {
+  duplicatesRemoved: number;
+  invalidUrlsFiltered: number;
+  invalidImagesOmitted: number;
+  fallbackCaptionsUsed: number;
+}
+
+export interface SitemapValidationReport {
+  valid: boolean;
+  schemaVersion: number;
+  builtAtIso: string;
+  indexChildCount: number;
+  staticUrls: number;
+  detailUrls: number;
+  totalUrls: number;
+  maxPartUrls: number;
+  maxPartXmlBytes: number;
+  duplicatesRemoved: number;
+  invalidUrlsFiltered: number;
+  invalidImagesOmitted: number;
+  fallbackCaptionsUsed: number;
+  missingCaptionCount: number;
+  watchUrlLeaks: number;
+  queryStringLeaks: number;
+  legacyBrandLeaks: number;
+  errors: string[];
+}
+
 interface SitemapCacheRecord {
   expiresAt: number;
   staleUntil: number;
@@ -98,6 +130,7 @@ interface SitemapCacheRecord {
   detailEntries: SitemapUrlEntry[];
   totalDramaParts: number;
   legacyEntries: SitemapUrlEntry[];
+  stats?: SitemapBuildStats;
   indexXml?: string;
   staticXml?: string;
   dramaPartXmls: Map<number, string>;
@@ -122,6 +155,122 @@ export function clearSitemapServiceCache(): void {
   sitemapCache.clear();
   lastHealthySitemapCache.clear();
   sitemapBuildInFlight.clear();
+}
+
+export function getSitemapValidationReport(
+  siteOrigin = DEFAULT_SITE_ORIGIN
+): SitemapValidationReport {
+  const record =
+    lastHealthySitemapCache.get(siteOrigin) || sitemapCache.get(siteOrigin);
+  if (!record) {
+    return {
+      valid: true,
+      schemaVersion: SITEMAP_CACHE_SCHEMA_VERSION,
+      builtAtIso: STATIC_ROUTES_REVISION_DATE,
+      indexChildCount: SITEMAP_MAX_DRAMA_FILES + 1,
+      staticUrls: 0,
+      detailUrls: 0,
+      totalUrls: 0,
+      maxPartUrls: 0,
+      maxPartXmlBytes: 0,
+      duplicatesRemoved: 0,
+      invalidUrlsFiltered: 0,
+      invalidImagesOmitted: 0,
+      fallbackCaptionsUsed: 0,
+      missingCaptionCount: 0,
+      watchUrlLeaks: 0,
+      queryStringLeaks: 0,
+      legacyBrandLeaks: 0,
+      errors: [],
+    };
+  }
+
+  const errors: string[] = [];
+  const allEntries = [...record.staticEntries, ...record.detailEntries];
+  const seen = new Set<string>();
+  let dupCount = 0;
+  let watchUrlLeaks = 0;
+  let queryStringLeaks = 0;
+  let legacyBrandLeaks = 0;
+  let missingCaptionCount = 0;
+
+  for (const entry of allEntries) {
+    if (seen.has(entry.loc)) dupCount += 1;
+    seen.add(entry.loc);
+    if (/\/watch\/|\?ep=/i.test(entry.loc)) watchUrlLeaks += 1;
+    if (/\?/.test(entry.loc)) queryStringLeaks += 1;
+    if (LEGACY_SITEMAP_BLOCK_RE.test(entry.loc)) legacyBrandLeaks += 1;
+    if (entry.image?.loc) {
+      if (!entry.image.caption || !entry.image.caption.trim()) {
+        missingCaptionCount += 1;
+      }
+      if (LEGACY_SITEMAP_BLOCK_RE.test(`${entry.image.title} ${entry.image.caption || ''}`)) {
+        legacyBrandLeaks += 1;
+      }
+    }
+  }
+
+  let maxPartUrls = 0;
+  let maxPartXmlBytes = 0;
+  for (let p = 1; p <= SITEMAP_MAX_DRAMA_FILES; p++) {
+    const { start, end } = getDramaSitemapSliceBounds(
+      record.detailEntries.length,
+      p,
+      SITEMAP_MAX_DRAMA_FILES
+    );
+    const count = Math.max(0, end - start);
+    if (count > maxPartUrls) maxPartUrls = count;
+    const partXml = record.dramaPartXmls.get(p);
+    if (partXml) {
+      const bytes = Buffer.byteLength(partXml, 'utf8');
+      if (bytes > maxPartXmlBytes) maxPartXmlBytes = bytes;
+    }
+  }
+
+  if (maxPartUrls > SITEMAP_GOOGLE_PROTOCOL_MAX_URLS) {
+    errors.push(`Part URL count ${maxPartUrls} exceeds Google 50,000 limit`);
+  }
+  if (maxPartXmlBytes > 50 * 1024 * 1024) {
+    errors.push(`Part XML size ${maxPartXmlBytes} bytes exceeds 50 MB limit`);
+  }
+  if (dupCount > 0) errors.push(`${dupCount} duplicate <loc> entries found`);
+  if (watchUrlLeaks > 0) errors.push(`${watchUrlLeaks} /watch/ URL leaks found`);
+  if (queryStringLeaks > 0) errors.push(`${queryStringLeaks} query string URLs found`);
+  if (legacyBrandLeaks > 0) errors.push(`${legacyBrandLeaks} legacy brand references found`);
+  if (missingCaptionCount > 0) errors.push(`${missingCaptionCount} images missing clean caption`);
+
+  return {
+    valid: errors.length === 0,
+    schemaVersion: record.schemaVersion,
+    builtAtIso: record.builtAtIso,
+    indexChildCount: SITEMAP_MAX_DRAMA_FILES + 1,
+    staticUrls: record.staticEntries.length,
+    detailUrls: record.detailEntries.length,
+    totalUrls: allEntries.length,
+    maxPartUrls,
+    maxPartXmlBytes,
+    duplicatesRemoved: record.stats?.duplicatesRemoved ?? 0,
+    invalidUrlsFiltered: record.stats?.invalidUrlsFiltered ?? 0,
+    invalidImagesOmitted: record.stats?.invalidImagesOmitted ?? 0,
+    fallbackCaptionsUsed: record.stats?.fallbackCaptionsUsed ?? 0,
+    missingCaptionCount,
+    watchUrlLeaks,
+    queryStringLeaks,
+    legacyBrandLeaks,
+    errors,
+  };
+}
+
+export function getCachedSitemapUrlSnapshot(
+  siteOrigin = DEFAULT_SITE_ORIGIN
+): { staticLocs: string[]; detailLocs: string[] } {
+  const record =
+    lastHealthySitemapCache.get(siteOrigin) || sitemapCache.get(siteOrigin);
+  if (!record) return { staticLocs: [], detailLocs: [] };
+  return {
+    staticLocs: record.staticEntries.map((e) => e.loc),
+    detailLocs: record.detailEntries.map((e) => e.loc),
+  };
 }
 
 export function getDramaSitemapSliceBounds(
@@ -486,7 +635,7 @@ function buildCoreStaticSitemapEntries(
   extraTags: string[] = [],
   deps?: Pick<SitemapServiceDeps, 'cleanText' | 'slugifyTitle' | 'isValidSitemapSlug'>
 ): SitemapUrlEntry[] {
-  const todayIso = new Date().toISOString().split('T')[0];
+  const staticRevisionDate = STATIC_ROUTES_REVISION_DATE;
   const seenLocs = new Set<string>();
   const entries: SitemapUrlEntry[] = [];
 
@@ -494,7 +643,7 @@ function buildCoreStaticSitemapEntries(
     rawLoc: string,
     changefreq: string,
     priority: string,
-    lastmod = todayIso
+    lastmod = staticRevisionDate
   ) => {
     const safeLoc = sanitizeSitemapLoc(rawLoc, siteOrigin);
     if (!safeLoc || seenLocs.has(safeLoc)) return;
@@ -503,27 +652,27 @@ function buildCoreStaticSitemapEntries(
   };
 
   // Primary public navigation & homepage routes (all return HTTP 200)
-  pushStatic(`${siteOrigin}/`, 'hourly', '1.0', todayIso);
-  pushStatic(`${siteOrigin}/explore`, 'hourly', '0.95', todayIso);
-  pushStatic(`${siteOrigin}/trending`, 'hourly', '0.9', todayIso);
-  pushStatic(`${siteOrigin}/latest`, 'hourly', '0.9', todayIso);
-  pushStatic(`${siteOrigin}/movies`, 'hourly', '0.95', todayIso);
-  pushStatic(`${siteOrigin}/providers`, 'daily', '0.95', todayIso);
-  pushStatic(`${siteOrigin}/vip`, 'daily', '0.85', todayIso);
-  pushStatic(`${siteOrigin}/rewards`, 'daily', '0.9', todayIso);
+  pushStatic(`${siteOrigin}/`, 'hourly', '1.0', staticRevisionDate);
+  pushStatic(`${siteOrigin}/explore`, 'hourly', '0.95', staticRevisionDate);
+  pushStatic(`${siteOrigin}/trending`, 'hourly', '0.9', staticRevisionDate);
+  pushStatic(`${siteOrigin}/latest`, 'hourly', '0.9', staticRevisionDate);
+  pushStatic(`${siteOrigin}/movies`, 'hourly', '0.95', staticRevisionDate);
+  pushStatic(`${siteOrigin}/providers`, 'daily', '0.95', staticRevisionDate);
+  pushStatic(`${siteOrigin}/vip`, 'daily', '0.85', staticRevisionDate);
+  pushStatic(`${siteOrigin}/rewards`, 'daily', '0.9', staticRevisionDate);
 
   // Active canonical drama provider hubs (excludes LK21 & LookSeries which redirect to /movies)
   for (const provName of Object.keys(PROVIDER_SLUG_MAP)) {
     if (provName === 'LK21' || provName === 'LookSeries') continue;
     const provSlug = getProviderRouteSlug(provName);
     if (deps && !deps.isValidSitemapSlug(provSlug)) continue;
-    pushStatic(`${siteOrigin}/provider/${provSlug}`, 'daily', '0.85', todayIso);
+    pushStatic(`${siteOrigin}/provider/${provSlug}`, 'daily', '0.85', staticRevisionDate);
   }
 
   // Curated genre landing pages (HTTP 200)
   for (const preset of CURATED_PROGRAMMATIC_PAGES) {
     if (deps && !deps.isValidSitemapSlug(preset.slug)) continue;
-    pushStatic(`${siteOrigin}/genre/${preset.slug}`, 'daily', '0.85', todayIso);
+    pushStatic(`${siteOrigin}/genre/${preset.slug}`, 'daily', '0.85', staticRevisionDate);
   }
 
   // Active topic/tag landing pages (HTTP 200)
@@ -538,7 +687,7 @@ function buildCoreStaticSitemapEntries(
     'dubbed',
   ];
   for (const slug of coreTagSlugs) {
-    pushStatic(`${siteOrigin}/tag/${slug}`, 'daily', '0.8', todayIso);
+    pushStatic(`${siteOrigin}/tag/${slug}`, 'daily', '0.8', staticRevisionDate);
   }
 
   if (deps) {
@@ -547,7 +696,7 @@ function buildCoreStaticSitemapEntries(
       if (!cleanTag || LEGACY_SITEMAP_BLOCK_RE.test(cleanTag)) continue;
       const slug = deps.slugifyTitle(cleanTag);
       if (slug && slug !== 'series' && deps.isValidSitemapSlug(slug)) {
-        pushStatic(`${siteOrigin}/tag/${slug}`, 'daily', '0.75', todayIso);
+        pushStatic(`${siteOrigin}/tag/${slug}`, 'daily', '0.75', staticRevisionDate);
       }
     }
   }
@@ -563,8 +712,8 @@ function buildCompactIndexXmlString(
   siteOrigin: string,
   escapeXml: (val: string) => string
 ): string {
-  const todayIso = record.builtAtIso || new Date().toISOString().split('T')[0];
-  let staticLastmod = todayIso;
+  const baselineDate = (record.builtAtIso || STATIC_ROUTES_REVISION_DATE).slice(0, 10);
+  let staticLastmod = STATIC_ROUTES_REVISION_DATE;
   for (const s of record.staticEntries) {
     if (s.lastmod && s.lastmod > staticLastmod) staticLastmod = s.lastmod;
   }
@@ -580,16 +729,17 @@ function buildCompactIndexXmlString(
       part,
       totalParts
     );
-    let partLastmod = todayIso.slice(0, 10);
+    let partLastmod = '';
     for (let i = start; i < end; i++) {
       const lm = record.detailEntries[i]?.lastmod?.slice(0, 10);
       if (lm && lm > partLastmod) {
         partLastmod = lm;
       }
     }
+    const effectivePartLastmod = partLastmod || baselineDate;
     const partLoc = `${siteOrigin}${SITEMAP_DRAMAS_PREFIX}${part}.xml`;
     sitemapItems.push(
-      `  <sitemap>\n    <loc>${escapeXml(partLoc)}</loc>\n    <lastmod>${escapeXml(partLastmod)}</lastmod>\n  </sitemap>`
+      `  <sitemap>\n    <loc>${escapeXml(partLoc)}</loc>\n    <lastmod>${escapeXml(effectivePartLastmod)}</lastmod>\n  </sitemap>`
     );
   }
 
@@ -834,6 +984,12 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
       const detailEntries: SitemapUrlEntry[] = [];
       const legacyEntries: SitemapUrlEntry[] = [];
       const seenLegacy = new Set<string>();
+      const buildStats: SitemapBuildStats = {
+        duplicatesRemoved: 0,
+        invalidUrlsFiltered: 0,
+        invalidImagesOmitted: 0,
+        fallbackCaptionsUsed: 0,
+      };
 
       for (const s of staticEntries) {
         if (!seenLegacy.has(s.loc)) {
@@ -858,7 +1014,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         updatedAt?: number | string;
         priorityIndex: number;
       }) => {
-        const cleanTitle = cleanText(input.title);
+        const cleanTitle = cleanSynopsis(cleanText(input.title)) || cleanText(input.title);
         const cleanSlug = resolveCanonicalDramaSlug({
           title: cleanTitle,
           slug: cleanText(input.slug),
@@ -879,10 +1035,12 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           epCount < 1 ||
           !effectiveRawCover
         ) {
+          buildStats.invalidUrlsFiltered += 1;
           return;
         }
         const provSlug = getProviderRouteSlug(input.provider as ProviderName);
         if (!isValidSitemapSlug(provSlug) || provSlug === 'lk21' || provSlug === 'lookseries') {
+          buildStats.invalidUrlsFiltered += 1;
           return;
         }
 
@@ -891,7 +1049,12 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           `${siteOrigin}/${provSlug}/detail/${encodedSlug}`,
           siteOrigin
         );
-        if (!detailLoc || seenDetailUrls.has(detailLoc)) {
+        if (!detailLoc) {
+          buildStats.invalidUrlsFiltered += 1;
+          return;
+        }
+        if (seenDetailUrls.has(detailLoc)) {
+          buildStats.duplicatesRemoved += 1;
           return;
         }
         seenDetailUrls.add(detailLoc);
@@ -901,30 +1064,45 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           ?.get(1)?.updatedAt;
         const effectiveUpdatedAt =
           ep1UpdatedAt || enrichedDramaMeta?.updatedAt || input.updatedAt;
-        const lastmod = formatSitemapWibIso(effectiveUpdatedAt, builtAtWibIso);
-        const legacyDateLastmod = formatSitemapLastmod(effectiveUpdatedAt, todayIso);
+        const parsedUpdatedMs = parseSitemapTimestampMs(effectiveUpdatedAt);
+        const lastmod =
+          parsedUpdatedMs !== null
+            ? formatSitemapWibIso(parsedUpdatedMs, '') || undefined
+            : undefined;
+        const legacyDateLastmod =
+          parsedUpdatedMs !== null
+            ? formatSitemapLastmod(parsedUpdatedMs, '') || undefined
+            : undefined;
         const googleImageLoc = resolveGooglebotImageLoc(effectiveRawCover);
-        const rawInputDesc = cleanSeoDescription(cleanText(input.description));
-        const rawEnrichedDesc = cleanSeoDescription(cleanText(enrichedDramaMeta?.description));
+        const rawInputDesc = cleanSynopsis(cleanText(input.description));
+        const rawEnrichedDesc = cleanSynopsis(cleanText(enrichedDramaMeta?.description));
         const fullDesc = isRealVideoDescription(rawInputDesc, cleanTitle)
           ? rawInputDesc
           : isRealVideoDescription(rawEnrichedDesc, cleanTitle)
           ? rawEnrichedDesc
           : '';
-        const safeImageTitle = cleanSeoDescription(cleanTitle) || cleanTitle;
-        const captionDesc = trimAtWordBoundary(fullDesc, 2048);
+        const safeImageTitle = cleanSynopsis(cleanTitle) || cleanTitle;
+        const isSafeImage = Boolean(googleImageLoc && googleImageLoc.length > 4);
+        if (!isSafeImage) {
+          buildStats.invalidImagesOmitted += 1;
+        } else if (!fullDesc) {
+          buildStats.fallbackCaptionsUsed += 1;
+        }
+        const captionDesc = isSafeImage
+          ? cleanImageCaption(fullDesc, cleanTitle, String(input.provider), false)
+          : '';
         const priority = input.priorityIndex < 150 ? '0.9' : '0.8';
 
         detailEntries.push({
           loc: detailLoc,
           changefreq: 'daily',
           priority,
-          lastmod,
-          image: googleImageLoc
+          ...(lastmod ? { lastmod } : {}),
+          image: isSafeImage && googleImageLoc
             ? {
                 loc: googleImageLoc,
                 title: safeImageTitle,
-                ...(captionDesc ? { caption: captionDesc } : {}),
+                caption: captionDesc,
               }
             : undefined,
         });
@@ -935,7 +1113,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
             loc: detailLoc,
             changefreq: 'daily',
             priority,
-            lastmod: legacyDateLastmod,
+            ...(legacyDateLastmod ? { lastmod: legacyDateLastmod } : {}),
           });
         }
       };
@@ -964,7 +1142,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         updatedAt?: number | string;
         priorityIndex: number;
       }) => {
-        const cleanTitle = cleanText(input.title);
+        const cleanTitle = cleanSynopsis(cleanText(input.title)) || cleanText(input.title);
         const cleanSlug = cleanText(input.slug).toLowerCase();
         if (
           !cleanTitle ||
@@ -973,6 +1151,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           isMovieMarkedUnavailable(cleanSlug) ||
           !cleanText(input.cover)
         ) {
+          buildStats.invalidUrlsFiltered += 1;
           return;
         }
         const encodedSlug = encodeURIComponent(cleanSlug);
@@ -980,30 +1159,55 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           `${siteOrigin}/movie/detail/${encodedSlug}`,
           siteOrigin
         );
-        if (!detailLoc || seenDetailUrls.has(detailLoc)) {
+        if (!detailLoc) {
+          buildStats.invalidUrlsFiltered += 1;
+          return;
+        }
+        if (seenDetailUrls.has(detailLoc)) {
+          buildStats.duplicatesRemoved += 1;
           return;
         }
         seenDetailUrls.add(detailLoc);
 
-        const lastmod = formatSitemapWibIso(input.updatedAt, builtAtWibIso);
-        const legacyDateLastmod = formatSitemapLastmod(input.updatedAt, todayIso);
+        const parsedUpdatedMs = parseSitemapTimestampMs(input.updatedAt);
+        const lastmod =
+          parsedUpdatedMs !== null
+            ? formatSitemapWibIso(parsedUpdatedMs, '') || undefined
+            : undefined;
+        const legacyDateLastmod =
+          parsedUpdatedMs !== null
+            ? formatSitemapLastmod(parsedUpdatedMs, '') || undefined
+            : undefined;
         const googleImageLoc = resolveGooglebotImageLoc(input.cover);
-        const rawDesc = cleanSeoDescription(cleanText(input.description));
+        const rawDesc = cleanSynopsis(cleanText(input.description));
         const fullDesc = isRealVideoDescription(rawDesc, cleanTitle) ? rawDesc : '';
-        const safeImageTitle = cleanSeoDescription(cleanTitle) || cleanTitle;
-        const captionDesc = trimAtWordBoundary(fullDesc, 2048);
+        const safeImageTitle = cleanSynopsis(cleanTitle) || cleanTitle;
+        const isSafeImage = Boolean(googleImageLoc && googleImageLoc.length > 4);
+        if (!isSafeImage) {
+          buildStats.invalidImagesOmitted += 1;
+        } else if (!fullDesc) {
+          buildStats.fallbackCaptionsUsed += 1;
+        }
+        const captionDesc = isSafeImage
+          ? cleanImageCaption(
+              fullDesc,
+              cleanTitle,
+              /^ls-/i.test(cleanSlug) ? 'LookSeries' : 'LK21',
+              true
+            )
+          : '';
         const priority = input.priorityIndex < 50 ? '0.9' : '0.85';
 
         detailEntries.push({
           loc: detailLoc,
           changefreq: 'daily',
           priority,
-          lastmod,
-          image: googleImageLoc
+          ...(lastmod ? { lastmod } : {}),
+          image: isSafeImage && googleImageLoc
             ? {
                 loc: googleImageLoc,
                 title: safeImageTitle,
-                ...(captionDesc ? { caption: captionDesc } : {}),
+                caption: captionDesc,
               }
             : undefined,
         });
@@ -1014,7 +1218,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
             loc: detailLoc,
             changefreq: 'daily',
             priority,
-            lastmod: legacyDateLastmod,
+            ...(legacyDateLastmod ? { lastmod: legacyDateLastmod } : {}),
           });
         }
       };
@@ -1245,12 +1449,13 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         version: buildVersion,
         schemaVersion: SITEMAP_CACHE_SCHEMA_VERSION,
         batchSize,
-        builtAtIso: todayIso,
+        builtAtIso: STATIC_ROUTES_REVISION_DATE,
         degraded: isDegraded,
         staticEntries,
         detailEntries,
         totalDramaParts: totalParts,
         legacyEntries,
+        stats: buildStats,
         dramaPartXmls: new Map(),
         legacyPartXmls: new Map(),
       };
