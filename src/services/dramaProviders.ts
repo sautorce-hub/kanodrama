@@ -13,6 +13,7 @@ import type {
   SubtitleTrackItem,
 } from '../types/drama';
 import { resolveCanonicalDramaSlug } from '../utils/seo';
+import { toBrowserPosterUrl } from '../utils/posterUrl';
 
 const MOLATV_BASE = '/api/mola';
 const DRAMABOX_V2_BASE = `${MOLATV_BASE}/dramaboxv2`;
@@ -583,17 +584,7 @@ function normalizeDrama(
       raw.thumb
   );
 
-  const needsProxy =
-    Boolean(rawCover) &&
-    !rawCover.startsWith('/api/proxy') &&
-    (rawCover.startsWith('http://') ||
-      (provider === 'MeloLoV2' &&
-        (rawCover.toLowerCase().includes('.heic') ||
-          rawCover.toLowerCase().includes('fizzopic.org'))));
-
-  const cover = needsProxy
-    ? `/api/proxy?url=${encodeURIComponent(rawCover)}`
-    : rawCover;
+  const cover = toBrowserPosterUrl(rawCover, provider, { bookId });
 
   const description = cleanText(
     raw.description ??

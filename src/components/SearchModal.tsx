@@ -33,6 +33,7 @@ import {
 import { useDramaContext } from '../context/DramaContext';
 import { ProviderBadge } from './ProviderBadge';
 import { buildDescriptivePosterAlt, getDramaPath, getWatchPath } from '../utils/seo';
+import { buildPosterRecoveryUrl, toBrowserPosterUrl } from '../utils/posterUrl';
 import type { DramaItem, ProviderId, ProviderName } from '../types/drama';
 
 type SearchProviderOption = ProviderId | 'LK21' | 'LookSeries';
@@ -187,6 +188,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
   const [cacheHit, setCacheHit] = useState(false);
   const [searchedOnce, setSearchedOnce] = useState(false);
   const [failedCovers, setFailedCovers] = useState<Record<string, boolean>>({});
+  const [recoveredCovers, setRecoveredCovers] = useState<Record<string, string>>({});
 
   const inputRef = useRef<HTMLInputElement>(null);
   const requestSeqRef = useRef(0);
@@ -875,7 +877,12 @@ export const SearchModal: React.FC<SearchModalProps> = ({
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3.5 sm:gap-4">
                 {results.map((item) => {
                   const key = `${item.provider}:${item.bookId}`;
-                  const showCover = Boolean(item.cover) && !failedCovers[key];
+                  const posterSrc =
+                    recoveredCovers[key] ??
+                    toBrowserPosterUrl(item.cover, item.provider, {
+                      bookId: item.bookId,
+                    });
+                  const showCover = Boolean(posterSrc) && !failedCovers[key];
                   const episodeCount = Math.max(1, item.chapterCount || 1);
                   const detailHref = getDramaPath(
                     item.bookId,
@@ -913,7 +920,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                       <div className="relative aspect-[2/3] rounded-xl overflow-hidden bg-[#141418] border border-white/10 group-hover:border-[var(--cd-accent)]/75 transition-all pointer-events-none">
                         {showCover ? (
                           <img
-                            src={item.cover}
+                            src={posterSrc}
                             alt={buildDescriptivePosterAlt(item.title, {
                               providerName: item.provider,
                               isMovie:
@@ -924,12 +931,25 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                             loading="lazy"
                             decoding="async"
                             referrerPolicy="no-referrer"
-                            onError={() =>
+                            onError={() => {
+                              const retryUrl = buildPosterRecoveryUrl(
+                                posterSrc,
+                                item.provider,
+                                item.bookId
+                              );
+                              if (retryUrl && retryUrl !== posterSrc) {
+                                setRecoveredCovers((prev) =>
+                                  prev[key] === retryUrl
+                                    ? prev
+                                    : { ...prev, [key]: retryUrl }
+                                );
+                                return;
+                              }
                               setFailedCovers((prev) => ({
                                 ...prev,
                                 [key]: true,
-                              }))
-                            }
+                              }));
+                            }}
                             className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform duration-300"
                           />
                         ) : (

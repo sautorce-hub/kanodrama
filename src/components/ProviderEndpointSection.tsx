@@ -18,6 +18,7 @@ import {
 import { useDramaContext } from '../context/DramaContext';
 import { DEFAULT_SITE_ORIGIN } from '../i18n/helpers';
 import { buildProviderSeoLanding } from '../utils/programmaticSeo';
+import { toBrowserPosterUrl } from '../utils/posterUrl';
 import { DramaCard } from './DramaCard';
 import { SkeletonCard } from './SkeletonCard';
 import type { DramaItem, LanguageCode, ProviderName } from '../types/drama';
@@ -155,7 +156,7 @@ function getProviderFallbackItems(
       bookId,
       title,
       slug: typeof item.slug === 'string' ? item.slug : undefined,
-      cover: String(item.cover || ''),
+      cover: toBrowserPosterUrl(String(item.cover || ''), provider, { bookId }),
       description: String(item.description || ''),
       chapterCount: Math.max(1, Number(item.chapterCount) || 1),
       tags: Array.isArray(item.tags) ? item.tags : [],

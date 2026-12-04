@@ -934,18 +934,14 @@ test('7. Drama detail title-first SEO, OpenGraph/Twitter tags, and /genre vs /ta
     tags: ['Romance', 'CEO'],
     image: 'https://img.kano-drama.live/pewaris-kopi.jpg',
   });
-  assert.ok(idDetail.title.startsWith('Pewaris Kopi Malam'));
-  assert.match(idDetail.title, /\(68 (?:Ep|Episode)\)/);
-  assert.match(idDetail.title, /Romance/);
-  assert.match(idDetail.title, /Drama Pendek Sub Indo/i);
+  assert.equal(idDetail.title, 'Pewaris Kopi Malam | Sinopsis dan Episode | KanoDrama');
   assert.ok(!idDetail.title.includes('...'));
-  assert.ok(idDetail.description.startsWith('Pewaris Kopi Malam'));
-  assert.match(idDetail.description, /68 (?:Ep|Episode)/i);
+  assert.ok(idDetail.description.startsWith('Pewaris muda menyamar sebagai barista'));
+  assert.match(idDetail.description, /68 episode/i);
   assert.match(idDetail.description, /Romance/i);
-  assert.match(idDetail.description, /drama pendek/i);
   assert.ok(idDetail.description.length <= 160);
-  assert.match(idDetail.keywords, /Pewaris Kopi Malam Sub Indo/i);
-  assert.match(idDetail.keywords, /Drama Pendek Romance Sub Indo/i);
+  assert.match(idDetail.keywords, /Sinopsis Pewaris Kopi Malam/i);
+  assert.doesNotMatch(idDetail.keywords, /Sub Indo/i);
   assert.equal(
     idDetail.canonicalUrl,
     'https://kano-drama.live/dramaboxv2/detail/pewaris-kopi-malam'
@@ -968,16 +964,12 @@ test('7. Drama detail title-first SEO, OpenGraph/Twitter tags, and /genre vs /ta
     'https://kano-drama.live',
     'en'
   );
-  assert.ok(enDetail.title.startsWith("The Mafia Boss's Unexpected Bride"));
-  assert.match(enDetail.title, /\(55 Eps\)/);
-  assert.match(enDetail.title, /Short Drama/i);
+  assert.equal(enDetail.title, "The Mafia Boss's Unexpected Bride | KanoDrama");
   assert.ok(!enDetail.title.includes('...'));
-  assert.ok(enDetail.description.startsWith("The Mafia Boss's Unexpected Bride"));
-  assert.match(enDetail.description, /55 (?:Eps|Episodes)/i);
-  assert.match(enDetail.description, /Romance/i);
-  assert.match(enDetail.description, /short drama/i);
+  assert.ok(enDetail.description.startsWith('An unexpected contract marriage with a powerful mafia boss.'));
+  assert.match(enDetail.description, /KanoDrama/i);
   assert.ok(enDetail.description.length <= 160);
-  assert.match(enDetail.keywords, /Short Drama/i);
+  assert.match(enDetail.keywords, /The Mafia Boss's Unexpected Bride/i);
 
   // /genre/* vs /tag/* differentiation across ID & EN
   for (const lang of ['id', 'en'] as const) {
@@ -1089,11 +1081,12 @@ test('7. Drama detail title-first SEO, OpenGraph/Twitter tags, and /genre vs /ta
         /<link\s+rel="canonical"\s+href="([^"]+)"/i
       );
 
-      assert.ok(ssrTitle.startsWith('Rahasia Pewaris Restoran'));
-      assert.match(ssrTitle, /48 (?:Ep|Episode)/i);
-      assert.match(ssrTitle, /Drama Pendek Sub Indo/i);
-      assert.ok(ssrDesc.startsWith('Rahasia Pewaris Restoran'));
-      assert.match(ssrKeywords, /Sub Indo/i);
+      assert.equal(
+        ssrTitle,
+        'Rahasia Pewaris Restoran | Sinopsis dan Episode | KanoDrama'
+      );
+      assert.ok(ssrDesc.startsWith('Koki jenius menyembunyikan identitas aslinya'));
+      assert.doesNotMatch(ssrKeywords, /Sub Indo/i);
       assert.equal(
         ssrCanonical,
         'https://kano-drama.live/dramaboxv2/detail/rahasia-pewaris-restoran'
@@ -1140,16 +1133,14 @@ test('8. Mixed ID+EN keywords & meta on Drama Detail, Home, /genre/* vs /tag/*, 
     tags: ['Romance', 'CEO'],
     image: 'https://img.kano-drama.live/kopi-malam.jpg',
   });
-  assert.ok(compactId.title.startsWith('Kopi Malam'));
-  assert.ok(compactId.title.length <= 74);
+  assert.equal(compactId.title, 'Kopi Malam | Sinopsis dan Episode | KanoDrama');
+  assert.ok(compactId.title.length <= 65);
   assert.ok(!compactId.title.includes('...'));
-  assert.match(compactId.title, /Drama Pendek Sub Indo|Full Episode/i);
-  assert.match(compactId.description, /nonton online full episode HD di KanoDrama/i);
+  assert.match(compactId.description, /Barista muda memikat CEO dingin\./);
+  assert.match(compactId.description, /KanoDrama/);
   assert.ok(compactId.description.length <= 160);
   assert.match(compactId.keywords, /Nonton Kopi Malam Online/i);
-  assert.match(compactId.keywords, /Short Drama Sub Indo/i);
-  assert.match(compactId.keywords, /Watch Short Drama Online/i);
-  assert.match(compactId.keywords, /Drama Pendek Romance Sub Indo/i);
+  assert.match(compactId.keywords, /Sinopsis Kopi Malam/i);
   assert.equal(compactId.twitter.card, 'summary_large_image');
   assert.equal(compactId.twitter.title, compactId.title);
   assert.equal(compactId.twitter.description, compactId.description);
@@ -1166,15 +1157,14 @@ test('8. Mixed ID+EN keywords & meta on Drama Detail, Home, /genre/* vs /tag/*, 
     tags: ['Romance'],
     image: 'https://img.kano-drama.live/hidden-wife.jpg',
   });
-  assert.ok(compactEn.title.startsWith('Hidden Wife'));
-  assert.ok(compactEn.title.length <= 74);
+  assert.equal(compactEn.title, 'Hidden Wife | Synopsis and Episodes | KanoDrama');
+  assert.ok(compactEn.title.length <= 65);
   assert.ok(!compactEn.title.includes('...'));
-  assert.match(compactEn.title, /Short Drama/i);
-  assert.match(compactEn.description, /Watch full episodes online HD on KanoDrama/i);
+  assert.match(compactEn.description, /A secret bride enters a billionaire household\./);
+  assert.match(compactEn.description, /KanoDrama/i);
   assert.ok(compactEn.description.length <= 160);
   assert.match(compactEn.keywords, /Watch Hidden Wife Online/i);
-  assert.match(compactEn.keywords, /Drama Pendek Sub Indo/i);
-  assert.match(compactEn.keywords, /Short Drama Full Episode/i);
+  assert.match(compactEn.keywords, /Hidden Wife Synopsis/i);
   assert.equal(compactEn.openGraph.url, 'https://kano-drama.live/dramaboxv2/detail/hidden-wife');
 
   // Home mixed ID+EN keywords
@@ -1232,8 +1222,15 @@ test('8. Mixed ID+EN keywords & meta on Drama Detail, Home, /genre/* vs /tag/*, 
     'https://kano-drama.live',
     'id'
   );
-  assert.match(fallbackId.description, /^Pewaris Kopi Malam \(68 Episode, Romance\) — Nonton drama pendek.*full episode online.*tanpa iklan/);
-  assert.equal(fallbackId.image, 'https://kano-drama.live/og-image.jpg');
+  assert.match(
+    fallbackId.description,
+    /^Baca sinopsis Pewaris Kopi Malam \(68 episode, Romance, DramaBox V2\)\./
+  );
+  assert.doesNotMatch(fallbackId.description, /subtitle Indonesia/i);
+  assert.equal(fallbackId.image, '');
+  assert.equal(fallbackId.openGraph.image, '');
+  assert.equal(fallbackId.openGraph.images.length, 0);
+  assert.equal(fallbackId.twitter.image, '');
 });
 
 test('9. Compact sitemap /sitemap.xml (2-5 children), /sitemaps/static.xml, and /sitemaps/dramas-1.xml emit valid detail-only XML, clean robots rules, and XML 404s for deprecated v2 routes', async () => {
@@ -2705,10 +2702,10 @@ test('15. Sitemaps never return 503 on DB/upstream outages, Home/Explore/Detail 
       assert.ok(detailHtml.includes('href="https://kano-drama.live/dramaboxv2/detail/takdir-sang-presiden"'));
       assert.ok(detailHtml.includes('href="https://kano-drama.live/animex/detail/pendekar-pedang-langit"'));
 
-      // Detail Indonesian SEO keywords & headings
-      assert.match(detailHtml, /Sinopsis &amp; Episode Lengkap/i);
-      assert.match(detailHtml, /Streaming Drama Rahasia Putri Kopi/i);
-      assert.match(detailHtml, /Rahasia Putri Kopi Episode Lengkap/i);
+      // Detail Indonesian SEO headings & factual metadata
+      assert.match(detailHtml, /Sinopsis &amp; Informasi Episode/i);
+      assert.match(detailHtml, /Rahasia Putri Kopi \| Sinopsis dan Episode \| KanoDrama/);
+      assert.match(detailHtml, /Daftar Episode \(55\)/i);
       assert.match(homeHtml, /streaming drama/i);
       assert.match(homeHtml, /sinopsis/i);
       assert.match(homeHtml, /episode lengkap/i);

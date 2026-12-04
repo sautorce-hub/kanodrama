@@ -45,6 +45,7 @@ import {
   DEFAULT_SITE_ORIGIN,
   formatProviderDisplayName,
 } from '../i18n/helpers';
+import { buildPosterRecoveryUrl, toBrowserPosterUrl } from '../utils/posterUrl';
 import { getProviderRouteSlug } from '../constants/providerLogos';
 import { ProviderBadge } from './ProviderBadge';
 import { DramaCard } from './DramaCard';
@@ -120,10 +121,21 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
 
   const effectiveProvider: MediaProviderName =
     drama?.provider ?? providerHint ?? 'DramaBoxV2';
+  const normalizedCover = toBrowserPosterUrl(
+    drama?.cover || '',
+    effectiveProvider,
+    { bookId: drama?.bookId || bookId }
+  );
+  const [posterSrc, setPosterSrc] = useState<string>(normalizedCover);
   const isMovie =
     drama?.mediaType === 'movie' ||
     effectiveProvider === 'LK21' ||
     effectiveProvider === 'LookSeries';
+
+  useEffect(() => {
+    setPosterSrc(normalizedCover);
+    setImgFailed(false);
+  }, [normalizedCover]);
 
   useEffect(() => {
     setDrama(initialDrama);
@@ -534,12 +546,12 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
 
       {/* Hero Detail Card */}
       <div className="relative overflow-hidden rounded-2xl sm:rounded-3xl bg-[#0B0B0F] border border-white/12 px-4 pt-7 pb-6 sm:px-8 sm:pt-10 sm:pb-9">
-        {drama.cover && !imgFailed && (
+        {posterSrc && !imgFailed && (
           <div
             aria-hidden="true"
             className="pointer-events-none absolute inset-0 opacity-20 blur-3xl scale-110"
             style={{
-              backgroundImage: `url(${drama.cover})`,
+              backgroundImage: `url(${posterSrc})`,
               backgroundSize: 'cover',
               backgroundPosition: 'center',
             }}
@@ -553,9 +565,9 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
         <div className="relative z-10 max-w-3xl mx-auto flex flex-col items-center text-center">
           {/* Poster */}
           <div className="relative w-44 sm:w-52 md:w-56 aspect-[2/3] rounded-2xl overflow-hidden bg-[#141418] ring-1 ring-white/15 shadow-2xl mb-5 sm:mb-6">
-            {drama.cover && !imgFailed ? (
+            {posterSrc && !imgFailed ? (
               <img
-                src={drama.cover}
+                src={posterSrc}
                 alt={buildDescriptivePosterAlt(drama.title, {
                   providerName: drama.provider,
                   isMovie,
@@ -567,7 +579,18 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
                 decoding="async"
                 fetchPriority="high"
                 referrerPolicy="no-referrer"
-                onError={() => setImgFailed(true)}
+                onError={() => {
+                  const retryUrl = buildPosterRecoveryUrl(
+                    posterSrc,
+                    effectiveProvider,
+                    drama.bookId || bookId
+                  );
+                  if (retryUrl && retryUrl !== posterSrc) {
+                    setPosterSrc(retryUrl);
+                    return;
+                  }
+                  setImgFailed(true);
+                }}
                 className="w-full h-full object-cover object-top"
               />
             ) : (

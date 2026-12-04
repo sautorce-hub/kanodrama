@@ -565,14 +565,18 @@ export interface LocalizedMetadataInput {
   tags?: string[];
   keywords?: string[];
   image?: string;
+  imageAlt?: string;
+  directImageUrl?: boolean;
+  seoSummaryId?: string;
+  status?: string;
   hasVerifiedSubIndo?: boolean;
 }
 
 export interface OpenGraphImageMeta {
   url: string;
   secureUrl: string;
-  width: number;
-  height: number;
+  width?: number;
+  height?: number;
   type: 'image/jpeg';
   alt: string;
 }
@@ -696,7 +700,7 @@ export interface GeneratedSeoMetadata {
   openGraph: {
     siteName: string;
     locale: string;
-    type: 'website' | 'video.tv_show' | 'video.movie' | 'video.episode';
+    type: 'website' | 'video.other' | 'video.tv_show' | 'video.movie' | 'video.episode';
     title: string;
     description: string;
     url: string;
@@ -1738,115 +1742,80 @@ function pickPrimaryGenresForTitle(
 function buildDramaDetailTitle(
   lang: LanguageCode,
   dramaTitle: string,
-  epCount: number,
-  topGenres: string[],
-  hasSubIndo: boolean,
-  allowDefaultSubIndo = true
+  _epCount: number,
+  _topGenres: string[],
+  _hasSubIndo: boolean,
+  _allowDefaultSubIndo = false
 ): string {
-  const subIndoTail = hasSubIndo || !allowDefaultSubIndo ? '' : ' Sub Indo';
-  const epFullId = epCount > 1 ? ` (${epCount} Episode)` : '';
-  const epShortId = epCount > 1 ? ` (${epCount} Ep)` : '';
-  const epFullEn = epCount > 1 ? ` (${epCount} Eps)` : '';
-  const g1 = topGenres[0] || '';
-  const g2 = topGenres.slice(0, 2).join(', ');
-  const pickUnderLimit = (candidates: string[], fallback: string, limit = 74): string => {
-    for (const candidate of candidates) {
-      if (candidate.length <= limit) return candidate;
-    }
-    return fallback;
-  };
-
-  switch (lang) {
-    case 'id':
-      return pickUnderLimit(
-        [
-          `${dramaTitle}${epFullId} — ${g2 ? `${g2}, ` : ''}Drama Pendek${subIndoTail} Full Episode | KanoDrama`,
-          `${dramaTitle}${epShortId} — ${g1 ? `${g1} ` : ''}Short Drama & Drama Pendek${subIndoTail} | KanoDrama`,
-          `${dramaTitle}${epShortId} — ${g1 ? `${g1} ` : ''}Drama Pendek${subIndoTail} Full Episode | KanoDrama`,
-          `${dramaTitle}${epFullId} — ${g2 ? `${g2}, ` : ''}Drama Pendek${subIndoTail} | KanoDrama`,
-          `${dramaTitle}${epShortId} — ${g1 ? `${g1} ` : ''}Drama Pendek${subIndoTail} | KanoDrama`,
-          `${dramaTitle}${epShortId} — Drama Pendek${subIndoTail} | KanoDrama`,
-          `${dramaTitle}${epShortId}${subIndoTail} | KanoDrama`,
-        ],
-        `${truncateTitleAtWord(dramaTitle, 38)}${epShortId} — Drama Pendek${subIndoTail} | KanoDrama`
-      );
-    case 'en':
-      return pickUnderLimit(
-        [
-          `${dramaTitle}${epFullEn} — ${g2 ? `${g2} ` : ''}Short Drama Full Episodes HD | KanoDrama`,
-          `${dramaTitle}${epFullEn} — ${g1 ? `${g1} ` : ''}Short Drama Watch Online HD | KanoDrama`,
-          `${dramaTitle}${epFullEn} — ${g2 ? `${g2} ` : ''}Short Drama HD | KanoDrama`,
-          `${dramaTitle}${epFullEn} — ${g1 ? `${g1} ` : ''}Short Drama | KanoDrama`,
-          `${dramaTitle}${epFullEn} — Short Drama | KanoDrama`,
-          `${dramaTitle}${epFullEn} | KanoDrama`,
-        ],
-        `${truncateTitleAtWord(dramaTitle, 40)}${epFullEn} — Short Drama | KanoDrama`
-      );
-    case 'cn':
-      return pickUnderLimit(
-        [
-          `${dramaTitle}${epCount > 1 ? ` (${epCount}集)` : ''} — ${g1 ? `${g1}` : ''}热门短剧高清全集 | KanoDrama`,
-          `${dramaTitle}${epCount > 1 ? ` (${epCount}集)` : ''} — 热门短剧 | KanoDrama`,
-        ],
-        `${truncateTitleAtWord(dramaTitle, 32)}${epCount > 1 ? ` (${epCount}集)` : ''} — 热门短剧 | KanoDrama`
-      );
-    case 'vi':
-      return pickUnderLimit(
-        [
-          `${dramaTitle}${epCount > 1 ? ` (${epCount} Tập)` : ''} — ${g1 ? `${g1} ` : ''}Phim Ngắn Vietsub HD | KanoDrama`,
-          `${dramaTitle}${epCount > 1 ? ` (${epCount} Tập)` : ''} — Phim Ngắn HD | KanoDrama`,
-        ],
-        `${truncateTitleAtWord(dramaTitle, 38)}${epCount > 1 ? ` (${epCount} Tập)` : ''} — Phim Ngắn | KanoDrama`
-      );
-    case 'es':
-      return pickUnderLimit(
-        [
-          `${dramaTitle}${epFullEn} — ${g1 ? `${g1} ` : ''}Drama Corto HD | KanoDrama`,
-          `${dramaTitle}${epFullEn} — Drama Corto | KanoDrama`,
-        ],
-        `${truncateTitleAtWord(dramaTitle, 38)}${epFullEn} — Drama Corto | KanoDrama`
-      );
-    case 'ko':
-      return pickUnderLimit(
-        [
-          `${dramaTitle}${epCount > 1 ? ` (${epCount}부작)` : ''} — ${g1 ? `${g1} ` : ''}인기 숏드라마 HD | KanoDrama`,
-          `${dramaTitle}${epCount > 1 ? ` (${epCount}부작)` : ''} — 숏드라마 | KanoDrama`,
-        ],
-        `${truncateTitleAtWord(dramaTitle, 34)}${epCount > 1 ? ` (${epCount}부작)` : ''} — 숏드라마 | KanoDrama`
-      );
-    case 'ja':
-      return pickUnderLimit(
-        [
-          `${dramaTitle}${epCount > 1 ? ` (全${epCount}話)` : ''} — ${g1 ? `${g1} ` : ''}ショートドラマHD | KanoDrama`,
-          `${dramaTitle}${epCount > 1 ? ` (全${epCount}話)` : ''} — ショートドラマ | KanoDrama`,
-        ],
-        `${truncateTitleAtWord(dramaTitle, 34)}${epCount > 1 ? ` (全${epCount}話)` : ''} — ショートドラマ | KanoDrama`
-      );
-    case 'th':
-      return pickUnderLimit(
-        [
-          `${dramaTitle}${epCount > 1 ? ` (${epCount} ตอน)` : ''} — ${g1 ? `${g1} ` : ''}มินิซีรีส์ซับไทย HD | KanoDrama`,
-          `${dramaTitle}${epCount > 1 ? ` (${epCount} ตอน)` : ''} — มินิซีรีส์ HD | KanoDrama`,
-        ],
-        `${truncateTitleAtWord(dramaTitle, 36)}${epCount > 1 ? ` (${epCount} ตอน)` : ''} — มินิซีรีส์ | KanoDrama`
-      );
-    case 'ms':
-      return pickUnderLimit(
-        [
-          `${dramaTitle}${epShortId} — ${g1 ? `${g1} ` : ''}Drama Pendek HD | KanoDrama`,
-          `${dramaTitle}${epShortId} — Drama Pendek | KanoDrama`,
-        ],
-        `${truncateTitleAtWord(dramaTitle, 38)}${epShortId} — Drama Pendek | KanoDrama`
-      );
-    case 'tl':
-      return pickUnderLimit(
-        [
-          `${dramaTitle}${epFullEn} — ${g1 ? `${g1} ` : ''}Short Drama HD | KanoDrama`,
-          `${dramaTitle}${epFullEn} — Short Drama | KanoDrama`,
-        ],
-        `${truncateTitleAtWord(dramaTitle, 38)}${epFullEn} — Short Drama | KanoDrama`
-      );
+  const cleanTitle = sanitizeMetaText(dramaTitle) || 'Drama Pilihan';
+  if (/kano\s?drama/i.test(cleanTitle)) {
+    return cleanTitle;
   }
+
+  if (lang === 'id') {
+    const primary = `${cleanTitle} | Sinopsis dan Episode | KanoDrama`;
+    if (primary.length <= 65) return primary;
+    return `${cleanTitle} | KanoDrama`;
+  }
+
+  if (lang === 'en') {
+    const primary = `${cleanTitle} | Synopsis and Episodes | KanoDrama`;
+    if (primary.length <= 65) return primary;
+    return `${cleanTitle} | KanoDrama`;
+  }
+
+  const suffixByLang: Record<Exclude<LanguageCode, 'id' | 'en'>, string> = {
+    cn: '剧情简介与剧集',
+    vi: 'Tóm Tắt & Tập Phim',
+    es: 'Sinopsis y Episodios',
+    ko: '줄거리 및 회차 정보',
+    ja: 'あらすじ・エピソード',
+    th: 'เรื่องย่อและตอน',
+    ms: 'Sinopsis dan Episod',
+    tl: 'Buod at Mga Episode',
+  };
+  const suffix = suffixByLang[lang];
+  const primary = `${cleanTitle} | ${suffix} | KanoDrama`;
+  if (primary.length <= 65) return primary;
+  return `${cleanTitle} | KanoDrama`;
+}
+
+function trimFactualMetaDescription(raw: string, maxLen = 160): string {
+  const clean = sanitizeMetaText(raw);
+  if (!clean) return '';
+  if (clean.length <= maxLen) return clean;
+
+  const slice = clean.slice(0, maxLen);
+  const minSentenceCut = Math.min(90, Math.floor(maxLen * 0.56));
+  const sentenceEnd = Math.max(
+    slice.lastIndexOf('. '),
+    slice.lastIndexOf('! '),
+    slice.lastIndexOf('? ')
+  );
+  if (sentenceEnd >= minSentenceCut) {
+    return slice.slice(0, sentenceEnd + 1).trim();
+  }
+
+  const wordSlice = clean.slice(0, maxLen - 1);
+  const lastSpace = wordSlice.lastIndexOf(' ');
+  const boundary =
+    lastSpace >= Math.floor((maxLen - 1) * 0.55)
+      ? wordSlice.slice(0, lastSpace)
+      : wordSlice;
+  const trimmed = boundary.replace(/[,:;.\-–—\s]+$/, '').trim();
+  if (!trimmed) return clean.slice(0, maxLen).trim();
+  return /[.!?]$/.test(trimmed) ? trimmed : `${trimmed}.`;
+}
+
+function stripUnverifiedSubtitleClaims(text: string): string {
+  return text
+    .replace(/\bdengan\s+subtitle\s+indonesia\b/gi, '')
+    .replace(/\bsub(?:title)?\s*indo(?:nesia)?\b/gi, '')
+    .replace(/\bindo\s*sub\b/gi, '')
+    .replace(/\bepisode\s+lengkap\b/gi, 'daftar episode')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+([.,;!?])/g, '$1')
+    .trim();
 }
 
 function buildDramaDetailDescription(
@@ -1857,142 +1826,151 @@ function buildDramaDetailDescription(
   providerLabel: string,
   rawDesc: string | undefined,
   hasSubIndo: boolean,
-  allowDefaultSubIndo = true
+  _allowDefaultSubIndo = false,
+  seoSummaryId?: string,
+  status?: string
 ): string {
-  const cleanRaw = sanitizeMetaText(rawDesc);
-  const genreStr = topGenres.slice(0, 2).join(', ');
-  const subIndoTag = hasSubIndo || !allowDefaultSubIndo ? '' : ' Sub Indo';
-  const providerPhraseId = providerLabel ? ` di ${providerLabel}` : '';
-  const providerPhraseEn = providerLabel ? ` from ${providerLabel}` : '';
+  const cleanTitle = sanitizeMetaText(dramaTitle) || 'Drama Pilihan';
+  const cleanProvider =
+    providerLabel && providerLabel !== 'All Providers'
+      ? sanitizeMetaText(providerLabel)
+      : '';
+  const cleanGenres = topGenres
+    .map((g) => sanitizeMetaText(g))
+    .filter(Boolean)
+    .slice(0, 2);
+  const verifiedSub = Boolean(hasSubIndo);
+  const verifiedStatusRaw = sanitizeMetaText(status || '').toLowerCase();
+  const verifiedStatus =
+    verifiedStatusRaw === 'completed' || verifiedStatusRaw === 'tamat'
+      ? 'Tamat'
+      : verifiedStatusRaw === 'ongoing'
+        ? 'Ongoing'
+        : '';
 
-  const parenParts: string[] = [];
-  if (epCount > 1) {
-    parenParts.push(
-      lang === 'id'
-        ? `${epCount} Ep`
-        : lang === 'cn'
-        ? `${epCount}集`
-        : lang === 'vi'
-        ? `${epCount} Tập`
-        : lang === 'ko'
-        ? `${epCount}부작`
-        : lang === 'ja'
-        ? `全${epCount}話`
-        : lang === 'th'
-        ? `${epCount} ตอน`
-        : lang === 'ms'
-        ? `${epCount} Ep`
-        : `${epCount} Eps`
-    );
-  }
-  if (topGenres.length > 0) {
-    parenParts.push(topGenres[0]);
-  }
-  const hasShortKwInRaw =
-    lang === 'id'
-      ? /drama pendek|short drama|sub\s?indo/i.test(cleanRaw)
-      : lang === 'en'
-      ? /short drama|vertical drama|mini-?series/i.test(cleanRaw)
-      : true;
-  if (cleanRaw && !hasShortKwInRaw) {
-    if (lang === 'id') {
-      parenParts.push(`Drama Pendek${subIndoTag}`);
-    } else if (lang === 'en') {
-      parenParts.push('Short Drama');
+  const factualParts: string[] = [];
+  if (epCount > 0) factualParts.push(`${epCount} episode`);
+  if (cleanGenres.length > 0) factualParts.push(cleanGenres.join(', '));
+  if (cleanProvider) factualParts.push(cleanProvider);
+  if (verifiedStatus) factualParts.push(verifiedStatus);
+
+  const normalizeForSubVerification = (txt: string): string => {
+    const cleaned = sanitizeMetaText(txt);
+    if (!cleaned) return '';
+    return verifiedSub ? cleaned : stripUnverifiedSubtitleClaims(cleaned);
+  };
+
+  if (lang !== 'id') {
+    const cleanRawEn = normalizeForSubVerification(rawDesc || '');
+    if (cleanRawEn) {
+      const punctuated = /[.!?]$/.test(cleanRawEn) ? cleanRawEn : `${cleanRawEn}.`;
+      if (punctuated.length >= 135 && punctuated.length <= 160) {
+        return punctuated;
+      }
+      if (punctuated.length < 135) {
+        const tail = ` Check synopsis, genres${cleanProvider ? `, ${cleanProvider}` : ''} & episodes on KanoDrama.`;
+        if ((punctuated + tail).length <= 160) {
+          return `${punctuated}${tail}`;
+        }
+        const shortTail = ' Check episode info on KanoDrama.';
+        if ((punctuated + shortTail).length <= 160) {
+          return `${punctuated}${shortTail}`;
+        }
+      }
+      return trimFactualMetaDescription(punctuated, 160);
     }
-  }
-  const metaParen = parenParts.length > 0 ? ` (${parenParts.join(', ')})` : '';
-
-  const fallbackParenParts: string[] = [];
-  if (epCount > 1) {
-    fallbackParenParts.push(
-      lang === 'id'
-        ? `${epCount} Episode`
-        : lang === 'cn'
-        ? `${epCount}集`
-        : lang === 'vi'
-        ? `${epCount} Tập`
-        : lang === 'ko'
-        ? `${epCount}부작`
-        : lang === 'ja'
-        ? `全${epCount}話`
-        : lang === 'th'
-        ? `${epCount} ตอน`
-        : lang === 'ms'
-        ? `${epCount} Episod`
-        : `${epCount} Episodes`
-    );
-  }
-  if (genreStr) fallbackParenParts.push(genreStr);
-  const fallbackParen =
-    fallbackParenParts.length > 0 ? ` (${fallbackParenParts.join(', ')})` : '';
-
-  const idSubPhrase =
-    allowDefaultSubIndo || hasSubIndo ? ' Sub Indo' : '';
-  const fallbackMap: Record<LanguageCode, string> = {
-    id: `${dramaTitle}${fallbackParen} — Nonton drama pendek${idSubPhrase} full episode online HD${providerPhraseId} gratis tanpa iklan di KanoDrama.`,
-    en: `${dramaTitle}${fallbackParen} — Watch short drama full episodes online ad-free HD${providerPhraseEn} with subtitles on KanoDrama.`,
-    cn: `${dramaTitle}${fallbackParen} — 在 KanoDrama 免费无广告高清观看${providerLabel ? `${providerLabel} ` : ''}热门短剧全集与剧情简介。`,
-    vi: `${dramaTitle}${fallbackParen} — Xem phim ngắn trọn bộ Vietsub HD miễn phí không quảng cáo trên KanoDrama.`,
-    es: `${dramaTitle}${fallbackParen} — Ver drama corto completo gratis en HD sin anuncios con sinopsis en KanoDrama.`,
-    ko: `${dramaTitle}${fallbackParen} — KanoDrama에서 인기 숏드라마 전편과 줄거리를 광고 없이 무료 HD 감상하세요.`,
-    ja: `${dramaTitle}${fallbackParen} — KanoDramaで話題のショートドラマ全話＆あらすじを広告なしHD無料視聴。`,
-    th: `${dramaTitle}${fallbackParen} — ดูฟรีมินิซีรีส์ซับไทยครบทุกตอนระดับ HD ไม่มีโฆษณาที่ KanoDrama`,
-    ms: `${dramaTitle}${fallbackParen} — Tonton drama pendek episod penuh percuma tanpa iklan dalam HD di KanoDrama.`,
-    tl: `${dramaTitle}${fallbackParen} — Panoorin ang buong episode ng vertical short drama nang libre sa HD sa KanoDrama.`,
-  };
-
-  if (!cleanRaw) {
-    return truncateMetaDescription(fallbackMap[lang] || fallbackMap.en, 160);
+    const enDetails = [
+      epCount > 0 ? `${epCount} episodes` : '',
+      cleanGenres.length > 0 ? cleanGenres.join(', ') : '',
+      cleanProvider,
+    ]
+      .filter(Boolean)
+      .join(', ');
+    const enBase = enDetails
+      ? `Read the synopsis for ${cleanTitle} (${enDetails}). Check genres, provider, episode count, and subtitle info on KanoDrama.`
+      : `Read the synopsis for ${cleanTitle}. Check genre, provider, episode count, and available subtitle information on KanoDrama.`;
+    return trimFactualMetaDescription(enBase, 160);
   }
 
-  const startsWithTitle = cleanRaw
-    .toLowerCase()
-    .startsWith(dramaTitle.toLowerCase());
-  const punctuatedRaw = /[.!?]$/.test(cleanRaw) ? cleanRaw : `${cleanRaw}.`;
+  // Priority 1: Cleaned seoSummaryId
+  const cleanSummaryId = normalizeForSubVerification(seoSummaryId || '');
+  // Priority 2: Cleaned synopsis
+  const cleanRawSynopsis = normalizeForSubVerification(rawDesc || '');
 
-  const richCtaMap: Partial<Record<LanguageCode, string>> = {
-    id: 'Nonton online full episode HD di KanoDrama.',
-    en: 'Watch full episodes online HD on KanoDrama.',
-  };
+  const composeWithFactualTail = (sourceText: string): string => {
+    const punctuated = /[.!?]$/.test(sourceText) ? sourceText : `${sourceText}.`;
+    if (punctuated.length >= 140 && punctuated.length <= 160) {
+      return punctuated;
+    }
+    if (punctuated.length > 160) {
+      return trimFactualMetaDescription(punctuated, 160);
+    }
 
-  const shortCtaMap: Record<LanguageCode, string> = {
-    id: 'Nonton HD di KanoDrama.',
-    en: 'Watch HD on KanoDrama.',
-    cn: '在 KanoDrama 免费高清观看。',
-    vi: 'Xem HD tại KanoDrama.',
-    es: 'Ver HD en KanoDrama.',
-    ko: 'KanoDrama 무료 HD 감상.',
-    ja: 'KanoDrama無料HD視聴。',
-    th: 'ดู HD ที่ KanoDrama',
-    ms: 'Tonton HD di KanoDrama.',
-    tl: 'Panoorin sa KanoDrama.',
-  };
+    const detailParens = factualParts.length > 0 ? ` (${factualParts.join(', ')})` : '';
+    const richCandidates = verifiedSub
+      ? [
+          `${punctuated} Tonton ${cleanTitle}${detailParens} dengan subtitle Indonesia di KanoDrama.`,
+          `${punctuated} Tonton dengan subtitle Indonesia di KanoDrama.`,
+          `${punctuated} Cek episode & info di KanoDrama.`,
+        ]
+      : [
+          `${punctuated} Baca sinopsis ${cleanTitle}${detailParens} dan cek episode serta info subtitle di KanoDrama.`,
+          `${punctuated} Cek ${factualParts.length > 0 ? factualParts.join(', ') : 'episode, genre, dan info subtitle'} di KanoDrama.`,
+          `${punctuated} Cek info di KanoDrama.`,
+        ];
 
-  const leadHeader = startsWithTitle
-    ? metaParen && !cleanRaw.includes(String(epCount))
-      ? `${dramaTitle}${metaParen} — ${cleanRaw.slice(dramaTitle.length).replace(/^[\s:—–-]+/, '')}`
-      : cleanRaw
-    : `${dramaTitle}${metaParen}: ${punctuatedRaw}`;
-
-  if (!/kano\s?drama/i.test(leadHeader)) {
-    const baseSentence = /[-.!?:]$/.test(leadHeader)
-      ? leadHeader
-      : `${leadHeader}.`;
-    const richCta = richCtaMap[lang];
-    if (richCta) {
-      const withRichCta = `${baseSentence} ${richCta}`;
-      if (withRichCta.length <= 160) {
-        return withRichCta;
+    for (const candidate of richCandidates) {
+      if (candidate.length >= 135 && candidate.length <= 160) {
+        return candidate;
       }
     }
-    const withCta = `${baseSentence} ${shortCtaMap[lang]}`;
-    if (withCta.length <= 160) {
-      return withCta;
+    for (const candidate of richCandidates) {
+      if (candidate.length <= 160) {
+        return candidate;
+      }
     }
+    return trimFactualMetaDescription(punctuated, 160);
+  };
+
+  if (cleanSummaryId && cleanSummaryId.length >= 18) {
+    return composeWithFactualTail(cleanSummaryId);
+  }
+  if (cleanRawSynopsis && cleanRawSynopsis.length >= 18) {
+    return composeWithFactualTail(cleanRawSynopsis);
   }
 
-  return truncateMetaDescription(leadHeader, 160);
+  // Priority 3: Factual summary from available fields
+  if (factualParts.length > 0) {
+    const detailParens = ` (${factualParts.join(', ')})`;
+    const factualCandidates = verifiedSub
+      ? [
+          `Tonton ${cleanTitle}${detailParens} dengan subtitle Indonesia di KanoDrama. Baca sinopsis, cek episode, genre, dan provider.`,
+          `Tonton ${cleanTitle}${detailParens} dengan subtitle Indonesia di KanoDrama. Baca sinopsis dan cek daftar episode.`,
+          `Tonton ${cleanTitle} dengan subtitle Indonesia di KanoDrama. Baca sinopsis, cek episode, genre, dan provider.`,
+        ]
+      : [
+          `Baca sinopsis ${cleanTitle}${detailParens}. Cek genre, provider, jumlah episode, dan informasi subtitle yang tersedia di KanoDrama.`,
+          `Baca sinopsis ${cleanTitle}${detailParens}. Cek genre, provider, jumlah episode, dan info subtitle di KanoDrama.`,
+          `Baca sinopsis ${cleanTitle}. Cek genre, provider, jumlah episode, dan informasi subtitle yang tersedia di KanoDrama.`,
+        ];
+    for (const candidate of factualCandidates) {
+      if (candidate.length >= 135 && candidate.length <= 160) {
+        return candidate;
+      }
+    }
+    for (const candidate of factualCandidates) {
+      if (candidate.length <= 160) {
+        return candidate;
+      }
+    }
+    return trimFactualMetaDescription(factualCandidates[factualCandidates.length - 1], 160);
+  }
+
+  // Priority 4: Short factual fallback without false claims
+  const fallback = verifiedSub
+    ? `Tonton ${cleanTitle} dengan subtitle Indonesia di KanoDrama. Baca sinopsis, cek episode, genre, dan provider.`
+    : `Baca sinopsis ${cleanTitle}. Cek genre, provider, jumlah episode, dan informasi subtitle yang tersedia di KanoDrama.`;
+  return trimFactualMetaDescription(fallback, 160);
 }
 
 function composeRichMetaDescription(
@@ -2042,8 +2020,16 @@ export function generateMetadata(
   let path = input.pathname || '/';
   let ogType: GeneratedSeoMetadata['openGraph']['type'] = 'website';
 
+  const isDetailPage =
+    (input.page === 'drama' && !input.episodeNumber) ||
+    (input.page === 'movie' &&
+      !(
+        (input.episodeNumber && input.episodeNumber >= 1 ? input.episodeNumber : 0) > 1 ||
+        ((input.episodeCount || 0) > 1 && (input.episodeNumber || 0) >= 1)
+      ));
+
   const providerLabel = formatProviderDisplayName(input.providerName);
-  const allowDefaultSubIndo = input.hasVerifiedSubIndo !== false;
+  const allowDefaultSubIndo = input.hasVerifiedSubIndo === true;
   const watchSuffixMap: Record<LanguageCode, string> = {
     id: providerLabel
       ? allowDefaultSubIndo
@@ -2069,12 +2055,15 @@ export function generateMetadata(
 
   if (input.page === 'drama') {
     const dramaTitle =
-      stripLeadingWatchPrefix(input.title || '') || 'Short Drama';
-    const epCount = Math.max(1, input.episodeCount || 1);
+      stripLeadingWatchPrefix(input.title || '') || 'Drama Pilihan';
+    const epCount =
+      typeof input.episodeCount === 'number' && Number.isFinite(input.episodeCount) && input.episodeCount > 0
+        ? Math.floor(input.episodeCount)
+        : 0;
     const hasSubIndo =
-      input.hasVerifiedSubIndo === true || hasSubOrDubIndoLabel(dramaTitle);
-    const subIndoTag =
-      hasSubIndo || input.hasVerifiedSubIndo === false ? '' : ' Sub Indo';
+      input.hasVerifiedSubIndo === true ||
+      (input.hasVerifiedSubIndo !== false && hasSubOrDubIndoLabel(dramaTitle));
+    const subIndoTag = hasSubIndo ? ' Sub Indo' : '';
     const epTitleClean = sanitizeMetaText(input.episodeTitle);
     const epTitleTag =
       epTitleClean &&
@@ -2086,7 +2075,7 @@ export function generateMetadata(
         : '';
     const providerPhraseId = providerLabel ? ` di ${providerLabel}` : '';
     const providerPhraseEn = providerLabel ? ` from ${providerLabel}` : '';
-    ogType = input.episodeNumber ? 'video.episode' : 'video.tv_show';
+    ogType = input.episodeNumber ? 'video.episode' : 'video.other';
 
     if (input.episodeNumber && input.episodeNumber > 0) {
       const epNum = input.episodeNumber;
@@ -2150,7 +2139,7 @@ export function generateMetadata(
         epCount,
         topGenres,
         hasSubIndo,
-        allowDefaultSubIndo
+        false
       );
       description = buildDramaDetailDescription(
         lang,
@@ -2160,23 +2149,27 @@ export function generateMetadata(
         providerLabel,
         input.description,
         hasSubIndo,
-        allowDefaultSubIndo
+        false,
+        input.seoSummaryId,
+        input.status
       );
     }
   } else if (input.page === 'movie') {
     const movieTitle =
-      stripLeadingWatchPrefix(input.title || '') || 'HD Movie';
-    const epCount = Math.max(1, input.episodeCount || 1);
-    const epsTag = epCount > 1 ? ` (${epCount} Eps)` : '';
+      stripLeadingWatchPrefix(input.title || '') || 'Film Pilihan';
+    const epCount =
+      typeof input.episodeCount === 'number' && Number.isFinite(input.episodeCount) && input.episodeCount > 0
+        ? Math.floor(input.episodeCount)
+        : 0;
     const epNum = input.episodeNumber && input.episodeNumber >= 1 ? input.episodeNumber : 0;
     const isEpisodicWatch = epNum > 1 || (epCount > 1 && epNum >= 1);
     const hasSubIndo =
-      input.hasVerifiedSubIndo === true || hasSubOrDubIndoLabel(movieTitle);
-    const subIndoTag =
-      hasSubIndo || input.hasVerifiedSubIndo === false ? '' : ' Sub Indo';
+      input.hasVerifiedSubIndo === true ||
+      (input.hasVerifiedSubIndo !== false && hasSubOrDubIndoLabel(movieTitle));
+    const subIndoTag = hasSubIndo ? ' Sub Indo' : '';
     const providerPhraseId = providerLabel ? ` (${providerLabel})` : '';
     const providerPhraseEn = providerLabel ? ` via ${providerLabel}` : '';
-    ogType = isEpisodicWatch ? 'video.episode' : 'video.movie';
+    ogType = isEpisodicWatch ? 'video.episode' : 'video.other';
 
     if (isEpisodicWatch) {
       const showTotalCount = epCount > 1 && epCount >= epNum;
@@ -2211,67 +2204,27 @@ export function generateMetadata(
         movieEpDescMap[lang],
         watchSuffixMap[lang]
       );
-    } else if (epCount > 1) {
-      const movieSeriesTitleMap: Record<LanguageCode, string> = {
-        id: `Nonton ${movieTitle}${subIndoTag} Full Episode${epsTag} HD | KanoDrama`,
-        en: `Watch ${movieTitle} Full Series Ad-Free HD${epsTag} | KanoDrama`,
-        cn: `免费观看 ${movieTitle} 高清全集${epsTag} | KanoDrama`,
-        vi: `Xem Miễn Phí ${movieTitle} Trọn Bộ HD${epsTag} | KanoDrama`,
-        es: `Ver Gratis ${movieTitle} Capítulos Completos HD${epsTag} | KanoDrama`,
-        ko: `무료 감상 ${movieTitle} 전편 HD${epsTag} | KanoDrama`,
-        ja: `無料視聴 ${movieTitle} 全話HD${epsTag} | KanoDrama`,
-        th: `ดูฟรี ${movieTitle} ครบทุกตอน HD${epsTag} | KanoDrama`,
-        ms: `Tonton Percuma ${movieTitle} Episod Penuh HD${epsTag} | KanoDrama`,
-        tl: `Panoorin Nang Libre ${movieTitle} Full Episodes HD${epsTag} | KanoDrama`,
-      };
-      const movieSeriesDescMap: Record<LanguageCode, string> = {
-        id: `Sinopsis & nonton ${movieTitle}${subIndoTag} full ${epCount} episode HD${providerPhraseId} gratis tanpa iklan di KanoDrama.`,
-        en: `Watch ${movieTitle} (${epCount} episodes) ad-free in Full HD${providerPhraseEn} with subtitles on KanoDrama.`,
-        cn: `在 KanoDrama 免费高清观看《${movieTitle}》全${epCount}集。`,
-        vi: `Xem miễn phí trọn bộ ${movieTitle} (${epCount} tập) Full HD trên KanoDrama.`,
-        es: `Ver gratis ${movieTitle} (${epCount} episodios) en Full HD en KanoDrama.`,
-        ko: `KanoDrama에서 ${movieTitle} 전편(${epCount}부작)을 Full HD로 무료 감상하세요.`,
-        ja: `KanoDramaで『${movieTitle}』全${epCount}話をFull HDで無料視聴。`,
-        th: `ดูฟรี ${movieTitle} ครบทุกตอน (${epCount} ตอน) Full HD ที่ KanoDrama`,
-        ms: `Tonton percuma ${movieTitle} (${epCount} episod) dalam kualiti Full HD di KanoDrama.`,
-        tl: `Panoorin nang libre ang ${movieTitle} (${epCount} episodes) sa Full HD sa KanoDrama.`,
-      };
-      title = movieSeriesTitleMap[lang];
-      description = composeRichMetaDescription(
-        input.description,
-        movieSeriesDescMap[lang],
-        watchSuffixMap[lang]
-      );
     } else {
-      const movieTitleMap: Record<LanguageCode, string> = {
-        id: `Nonton Film ${movieTitle}${subIndoTag} Full Movie HD | KanoDrama`,
-        en: `Watch ${movieTitle} Full Movie Ad-Free HD | KanoDrama`,
-        cn: `免费观看电影 ${movieTitle} 高清完整版 | KanoDrama`,
-        vi: `Xem Miễn Phí Phim ${movieTitle} Full HD Vietsub | KanoDrama`,
-        es: `Ver Gratis Película ${movieTitle} Completa HD | KanoDrama`,
-        ko: `무료 감상 영화 ${movieTitle} Full HD | KanoDrama`,
-        ja: `無料視聴 映画 ${movieTitle} Full HD | KanoDrama`,
-        th: `ดูฟรีหนัง ${movieTitle} เต็มเรื่อง HD | KanoDrama`,
-        ms: `Tonton Percuma Filem ${movieTitle} Penuh HD | KanoDrama`,
-        tl: `Panoorin Nang Libre ${movieTitle} Full Movie HD | KanoDrama`,
-      };
-      const movieDescMap: Record<LanguageCode, string> = {
-        id: `Nonton gratis film ${movieTitle}${subIndoTag} Full HD${providerPhraseId} tanpa iklan dan baca sinopsis lengkapnya di KanoDrama.`,
-        en: `Watch ${movieTitle} full movie ad-free in HD${providerPhraseEn} with multi-language subtitles on KanoDrama.`,
-        cn: `在 KanoDrama 免费高清在线观看电影《${movieTitle}》剧情简介与正片。`,
-        vi: `Xem miễn phí phim ${movieTitle} chất lượng Full HD trên KanoDrama.`,
-        es: `Ver gratis la película completa ${movieTitle} en Full HD con subtítulos en KanoDrama.`,
-        ko: `KanoDrama에서 영화 ${movieTitle} Full HD 자막 영상을 무료 감상하세요.`,
-        ja: `KanoDramaで映画『${movieTitle}』Full HD字幕付き本編を無料視聴。`,
-        th: `ดูฟรีภาพยนตร์ ${movieTitle} ความคมชัด Full HD พร้อมซับไตเติ้ลที่ KanoDrama`,
-        ms: `Tonton percuma filem ${movieTitle} dalam kualiti Full HD di KanoDrama.`,
-        tl: `Panoorin nang libre ang pelikulang ${movieTitle} sa Full HD sa KanoDrama.`,
-      };
-      title = movieTitleMap[lang];
-      description = composeRichMetaDescription(
+      const topGenres = pickPrimaryGenresForTitle(movieTitle, input.tags || []);
+      title = buildDramaDetailTitle(
+        lang,
+        movieTitle,
+        epCount,
+        topGenres,
+        hasSubIndo,
+        false
+      );
+      description = buildDramaDetailDescription(
+        lang,
+        movieTitle,
+        epCount,
+        topGenres,
+        providerLabel,
         input.description,
-        movieDescMap[lang],
-        watchSuffixMap[lang]
+        hasSubIndo,
+        false,
+        input.seoSummaryId,
+        input.status
       );
     }
   } else if (input.page === 'tag') {
@@ -2415,48 +2368,43 @@ export function generateMetadata(
           ? [
               `${baseTitle} Sub Indo`,
               `Nonton ${baseTitle} Online`,
-              `${baseTitle} Full Episode`,
-              `${baseTitle} Episode Lengkap`,
-              `Streaming Drama ${baseTitle}`,
               `Sinopsis ${baseTitle}`,
+              `Daftar Episode ${baseTitle}`,
+              `Streaming Drama ${baseTitle}`,
               ...(input.page === 'movie'
                 ? [
                     `Nonton Film ${baseTitle} Sub Indo`,
                     'Streaming Film HD Gratis',
-                    'Watch Full Movie Online HD',
                   ]
                 : [
                     'Nonton Drama Pendek Sub Indo',
                     'Streaming Drama Sub Indo',
                     'Short Drama Sub Indo',
                     'Watch Short Drama Online',
-                    'Drama China Sub Indo',
                   ]),
-              'Nonton Gratis Tanpa Iklan',
+              'KanoDrama',
             ]
           : [
               `Nonton ${baseTitle} Online`,
-              `${baseTitle} Full Episode`,
-              `${baseTitle} Episode Lengkap`,
-              `Streaming Drama ${baseTitle}`,
               `Sinopsis ${baseTitle}`,
+              `Daftar Episode ${baseTitle}`,
+              `Streaming Drama ${baseTitle}`,
               ...(input.page === 'movie'
                 ? [
                     `Nonton Film ${baseTitle} HD`,
                     'Streaming Film HD Gratis',
-                    'Watch Full Movie Online HD',
                   ]
                 : [
                     'Nonton Drama Pendek HD',
                     'Streaming Drama HD',
                     'Watch Short Drama Online',
                   ]),
-              'Nonton Gratis Tanpa Iklan',
+              'KanoDrama',
             ],
         en: [
           `${baseTitle} Short Drama`,
           `Watch ${baseTitle} Online`,
-          `Watch ${baseTitle} Full Episodes`,
+          `${baseTitle} Episodes`,
           ...(allowDefaultSubIndo ? [`${baseTitle} Sub Indo`] : []),
           `${baseTitle} Synopsis`,
           `${baseTitle} HD`,
@@ -2693,25 +2641,39 @@ export function generateMetadata(
     ? origin.replace(/^http:\/\//i, 'https://')
     : origin;
   const ogOrigin = isLocalOrigin ? DEFAULT_SITE_ORIGIN : effectiveOrigin;
-  const ogImageUrl = buildOgImageEndpointUrl(
-    input.image || '/og-image.jpg',
-    effectiveOrigin,
-    title
-  );
-  const ogSecureUrl = ogImageUrl.startsWith('https://')
+
+  const hasExplicitDetailImage = isDetailPage
+    ? Boolean(input.image && !/\/og-image\.jpg(?:\?|#|$)/i.test(input.image))
+    : true;
+
+  const ogImageUrl = !hasExplicitDetailImage
+    ? ''
+    : input.directImageUrl
+    ? String(input.image)
+    : buildOgImageEndpointUrl(
+        input.image || '/og-image.jpg',
+        effectiveOrigin,
+        title
+      );
+  const ogSecureUrl = !ogImageUrl
+    ? ''
+    : ogImageUrl.startsWith('https://')
     ? ogImageUrl
     : ogImageUrl.startsWith(`${origin}/`) && !ogOrigin.startsWith('http://')
     ? `${ogOrigin}${ogImageUrl.slice(origin.length)}`
     : ogImageUrl.replace(/^http:\/\//i, 'https://');
 
-  const ogImageMeta: OpenGraphImageMeta = {
-    url: ogImageUrl,
-    secureUrl: ogSecureUrl,
-    width: 1200,
-    height: 630,
-    type: 'image/jpeg',
-    alt: title,
-  };
+  const ogImages: OpenGraphImageMeta[] = ogImageUrl
+    ? [
+        {
+          url: ogImageUrl,
+          secureUrl: ogSecureUrl,
+          ...(isDetailPage ? {} : { width: 1200, height: 630 }),
+          type: 'image/jpeg',
+          alt: input.imageAlt || title,
+        },
+      ]
+    : [];
 
   return {
     title,
@@ -2731,7 +2693,7 @@ export function generateMetadata(
       description: trimmedDesc,
       url: canonicalUrl,
       image: ogImageUrl,
-      images: [ogImageMeta],
+      images: ogImages,
     },
     twitter: {
       card: 'summary_large_image',

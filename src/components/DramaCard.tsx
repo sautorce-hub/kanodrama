@@ -4,6 +4,7 @@ import { ProviderBadge } from './ProviderBadge';
 import { useDramaContext } from '../context/DramaContext';
 import { DEFAULT_SITE_ORIGIN } from '../i18n/helpers';
 import { buildDescriptivePosterAlt, getDramaPath, getWatchPath } from '../utils/seo';
+import { buildPosterRecoveryUrl, toBrowserPosterUrl } from '../utils/posterUrl';
 import type { BadgeStyle, DramaItem } from '../types/drama';
 
 interface DramaCardProps {
@@ -47,12 +48,17 @@ export const DramaCard: React.FC<DramaCardProps> = ({
   onRemoveHistory,
 }) => {
   const { t, isDramaLiked, toggleLikeDrama, getDramaLiveStats } = useDramaContext();
+  const normalizedCover = toBrowserPosterUrl(drama.cover, drama.provider, {
+    bookId: drama.bookId,
+  });
+  const [posterSrc, setPosterSrc] = useState(normalizedCover);
   const [imgFailed, setImgFailed] = useState(false);
   const isLiked = isDramaLiked(drama.bookId, drama.provider);
 
   useEffect(() => {
+    setPosterSrc(normalizedCover);
     setImgFailed(false);
-  }, [drama.cover]);
+  }, [normalizedCover]);
 
   const showRank = typeof rank === 'number';
   const isContinue = typeof continueEpisode === 'number';
@@ -128,9 +134,9 @@ export const DramaCard: React.FC<DramaCardProps> = ({
 
         {/* Vertical Portrait Poster Container (Strict 2:3 Ratio, Crisp object-cover) */}
         <div className="relative w-full aspect-[2/3] rounded-xl overflow-hidden bg-[#121216] border border-[var(--cd-border)] transition-all duration-200 ease-out md:group-hover:scale-[1.02] group-hover:border-[var(--cd-accent)] group-hover:shadow-xl pointer-events-none">
-          {drama.cover && !imgFailed ? (
+          {posterSrc && !imgFailed ? (
             <img
-              src={drama.cover}
+              src={posterSrc}
               alt={buildDescriptivePosterAlt(drama.title, {
                 providerName: drama.provider,
                 isMovie: isMovieItem,
@@ -141,7 +147,18 @@ export const DramaCard: React.FC<DramaCardProps> = ({
               loading="lazy"
               decoding="async"
               referrerPolicy="no-referrer"
-              onError={() => setImgFailed(true)}
+              onError={() => {
+                const retryUrl = buildPosterRecoveryUrl(
+                  posterSrc,
+                  drama.provider,
+                  drama.bookId
+                );
+                if (retryUrl && retryUrl !== posterSrc) {
+                  setPosterSrc(retryUrl);
+                  return;
+                }
+                setImgFailed(true);
+              }}
               className="w-full h-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
             />
           ) : (

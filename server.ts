@@ -164,19 +164,26 @@ import {
 import {
   BRAND_LOGO_ICON_PATH,
   buildDescriptivePosterAlt,
+  buildDramaJsonLd,
+  buildDramaMetaTags,
   buildUniqueIndonesianDetailSummary,
-  cleanImageCaption,
   cleanSeoDescription,
   cleanSynopsis,
   detectDirtyText,
   hasStrictLegacyProviderIdSuffix,
-  hasVerifiedSubIndoLabel,
   isPredominantlyEnglishDramaMetadata,
   resolveCanonicalDramaSlug,
   resolveDramaSeoDescriptionFields,
   resolveFactualSynopsisFallback,
+  resolveVerifiedSubtitleLabel,
   stripLegacyIdSuffixFromSlug,
+  type DramaMetaInput,
 } from './src/utils/seo.ts';
+import {
+  isExpiredSignedPosterUrl,
+  toBrowserPosterUrl,
+  unwrapProxiedPosterUrl,
+} from './src/utils/posterUrl.ts';
 import {
   getAdminPayoutSecret,
   getAllowedGoogleClientIds,
@@ -235,6 +242,8 @@ interface SsrDrama {
   seoSummaryId?: string;
   seoDisambiguator?: string;
   hasSubIndo?: boolean;
+  subtitle?: string | boolean | null;
+  subtitles?: string[] | string | null;
   rating?: number;
   isVip: boolean;
   provider: SsrProviderName;
@@ -250,6 +259,8 @@ function extractVerifiedSsrFields(cached: Record<string, unknown>): {
   seoSummaryId?: string;
   seoDisambiguator?: string;
   hasSubIndo?: boolean;
+  subtitle?: string | boolean | null;
+  subtitles?: string[] | string | null;
   rating?: number;
 } {
   const yearVal = cached.year ?? cached.releaseYear ?? cached.release_year;
@@ -257,6 +268,17 @@ function extractVerifiedSsrFields(cached: Record<string, unknown>): {
   const seoSummaryId =
     rawSummary && !detectDirtyText(rawSummary).dirty ? rawSummary : undefined;
   const rawRating = typeof cached.rating === 'number' ? cached.rating : undefined;
+  const rawSubtitle = cached.subtitle;
+  const subtitle =
+    typeof rawSubtitle === 'boolean' || typeof rawSubtitle === 'string'
+      ? rawSubtitle
+      : undefined;
+  const rawSubtitles = cached.subtitles;
+  const subtitles = Array.isArray(rawSubtitles)
+    ? rawSubtitles.map((s) => String(s)).filter(Boolean)
+    : typeof rawSubtitles === 'string'
+      ? rawSubtitles
+      : undefined;
   return {
     status: cleanText(cached.status) || undefined,
     year:
@@ -269,6 +291,8 @@ function extractVerifiedSsrFields(cached: Record<string, unknown>): {
     seoSummaryId,
     seoDisambiguator: cleanText(cached.seoDisambiguator) || undefined,
     hasSubIndo: typeof cached.hasSubIndo === 'boolean' ? cached.hasSubIndo : undefined,
+    subtitle,
+    subtitles,
     rating:
       rawRating !== undefined && Number.isFinite(rawRating) && rawRating > 0
         ? rawRating
@@ -1332,7 +1356,10 @@ function isSafePublicHttpUrl(parsed: URL): boolean {
   return true;
 }
 
-const heicCache = new Map<string, { buf: Buffer; expiresAt: number }>();
+const heicCache = new Map<
+  string,
+  { buf: Buffer; contentType: string; expiresAt: number }
+>();
 const ogImageCache = new Map<
   string,
   { buf: Buffer; contentType: string; expiresAt: number }
@@ -1371,20 +1398,35 @@ function detectImageMimeType(
   return null;
 }
 
-function isSupportedImageOrHeicBuffer(buf: Buffer): boolean {
-  if (detectImageMimeType(buf)) return true;
-  if (buf.length >= 16 && buf.subarray(4, 8).toString('ascii') === 'ftyp') {
+function isHeicMagicBuffer(buf: Buffer): boolean {
+  if (!buf || buf.length < 16) return false;
+  if (buf.subarray(4, 8).toString('ascii') === 'ftyp') {
     const brand = buf.subarray(8, 12).toString('ascii').toLowerCase();
-    return ['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1', 'avif'].includes(
-      brand
-    );
+    return ['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1'].includes(brand);
   }
   return false;
 }
 
-function convertHeicToWebp(input: Buffer): Promise<Buffer> {
+function isSupportedImageOrHeicBuffer(buf: Buffer): boolean {
+  if (detectImageMimeType(buf)) return true;
+  if (isHeicMagicBuffer(buf)) return true;
+  if (buf.length >= 16 && buf.subarray(4, 8).toString('ascii') === 'ftyp') {
+    const brand = buf.subarray(8, 12).toString('ascii').toLowerCase();
+    return brand === 'avif';
+  }
+  return false;
+}
+
+function runHeicCliConvert(
+  binary: 'convert' | 'magick',
+  input: Buffer
+): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const child = spawn('convert', ['heic:-', '-quality', '84', 'webp:-']);
+    const args =
+      binary === 'magick'
+        ? ['convert', 'heic:-', '-quality', '84', 'webp:-']
+        : ['heic:-', '-quality', '84', 'webp:-'];
+    const child = spawn(binary, args);
     const chunks: Buffer[] = [];
     let settled = false;
 
@@ -1392,7 +1434,7 @@ function convertHeicToWebp(input: Buffer): Promise<Buffer> {
       if (!settled) {
         settled = true;
         child.kill('SIGKILL');
-        reject(new Error('HEIC conversion timeout'));
+        reject(new Error(`${binary} HEIC conversion timeout`));
       }
     }, 8000);
 
@@ -1409,16 +1451,66 @@ function convertHeicToWebp(input: Buffer): Promise<Buffer> {
       clearTimeout(timer);
       if (settled) return;
       settled = true;
-      if (code === 0 && chunks.length > 0) {
-        resolve(Buffer.concat(chunks));
+      const out = Buffer.concat(chunks);
+      if (code === 0 && out.length > 0 && detectImageMimeType(out) === 'image/webp') {
+        resolve(out);
       } else {
-        reject(new Error(`convert exited with code ${code}`));
+        reject(new Error(`${binary} exited with code ${code}`));
       }
     });
 
     child.stdin.write(input);
     child.stdin.end();
   });
+}
+
+async function convertHeicWithPureJs(input: Buffer): Promise<Buffer> {
+  const mod = (await import('heic-convert')) as unknown as {
+    default?: (opts: {
+      buffer: Buffer;
+      format: 'JPEG' | 'PNG';
+      quality?: number;
+    }) => Promise<Uint8Array | ArrayBuffer | Buffer>;
+  };
+  const fn =
+    typeof mod.default === 'function'
+      ? mod.default
+      : (mod as unknown as (opts: {
+          buffer: Buffer;
+          format: 'JPEG' | 'PNG';
+          quality?: number;
+        }) => Promise<Uint8Array | ArrayBuffer | Buffer>);
+  const raw = await fn({
+    buffer: input,
+    format: 'JPEG',
+    quality: 0.85,
+  });
+  const out = Buffer.isBuffer(raw)
+    ? raw
+    : raw instanceof ArrayBuffer
+      ? Buffer.from(raw)
+      : Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+  if (!out.length || detectImageMimeType(out) !== 'image/jpeg') {
+    throw new Error('heic-convert returned empty or invalid JPEG output');
+  }
+  return out;
+}
+
+async function convertHeicForBrowser(
+  input: Buffer
+): Promise<{ buf: Buffer; contentType: string }> {
+  try {
+    const webp = await runHeicCliConvert('convert', input);
+    return { buf: webp, contentType: 'image/webp' };
+  } catch {
+    try {
+      const webp = await runHeicCliConvert('magick', input);
+      return { buf: webp, contentType: 'image/webp' };
+    } catch {
+      const jpeg = await convertHeicWithPureJs(input);
+      return { buf: jpeg, contentType: 'image/jpeg' };
+    }
+  }
 }
 
 function runConvertCommand(input: Buffer, args: string[], timeoutMs = 4500): Promise<Buffer> {
@@ -1504,23 +1596,30 @@ async function convertImageBufferToOgJpeg(input: Buffer): Promise<Buffer> {
     ]);
   } catch {
     // Simpler single-pass resize fallback
-    return runConvertCommand(input, [
-      '-[0]',
-      '-auto-orient',
-      '-resize',
-      '1200x630^',
-      '-gravity',
-      'center',
-      '-extent',
-      '1200x630',
-      '-background',
-      '#090706',
-      '-flatten',
-      '-strip',
-      '-quality',
-      '84',
-      'jpeg:-',
-    ]);
+    try {
+      return await runConvertCommand(input, [
+        '-[0]',
+        '-auto-orient',
+        '-resize',
+        '1200x630^',
+        '-gravity',
+        'center',
+        '-extent',
+        '1200x630',
+        '-background',
+        '#090706',
+        '-flatten',
+        '-strip',
+        '-quality',
+        '84',
+        'jpeg:-',
+      ]);
+    } catch (err) {
+      if (isHeicMagicBuffer(input)) {
+        return convertHeicWithPureJs(input);
+      }
+      throw err;
+    }
   }
 }
 
@@ -1924,14 +2023,9 @@ async function fetchDramaForSsr(
                   raw.poster ??
                   raw.image
               );
-              const normalizedCover =
-                rawCover &&
-                (rawCover.startsWith('http://') ||
-                  (canonicalProvider === 'MeloLoV2' &&
-                    (rawCover.toLowerCase().includes('.heic') ||
-                      rawCover.toLowerCase().includes('fizzopic.org'))))
-                  ? `/api/proxy?url=${encodeURIComponent(rawCover)}`
-                  : rawCover;
+              const normalizedCover = rawCover
+                ? toBrowserPosterUrl(rawCover, canonicalProvider, { bookId })
+                : '';
               const rawUpdatedAt =
                 raw.updatedAt ?? raw.updateTime ?? raw.utime ?? raw.createdAt;
               const rawUpstreamDesc = cleanText(
@@ -2447,7 +2541,9 @@ function isValidSsrDrama(
   const hasEpisodes =
     episodes.length > 0 || (Number(drama.chapterCount) || 0) >= 1;
   const hasCoverOrDesc = Boolean(
-    cleanText(drama.cover) || cleanText(drama.description)
+    cleanText(drama.cover) ||
+      cleanText(drama.description) ||
+      cleanText(drama.seoSummaryId)
   );
   return hasEpisodes && hasCoverOrDesc;
 }
@@ -2693,25 +2789,64 @@ function injectDramaSeoIntoHtml(
   const encodedSlug = encodeURIComponent(slug);
   const provSlug = getProviderRouteSlug(drama.provider);
   const canonicalPath = `/${provSlug}/detail/${encodedSlug}`;
-  const canonicalUrl = `${brandOrigin}${canonicalPath}`;
+  const canonicalUrlHint = `${brandOrigin}${canonicalPath}`;
   const watchPath = `/${provSlug}/watch/${encodedSlug}${safeEp > 1 ? `?ep=${safeEp}` : ''}`;
-  const epWatchUrl =
-    isWatchRoute || safeEp > 1 ? `${brandOrigin}${watchPath}` : canonicalUrl;
-  const epCount = Math.max(1, episodes.length, drama.chapterCount || 1);
+  const verifiedEpCount =
+    episodes.length > 0
+      ? episodes.length
+      : typeof drama.chapterCount === 'number' &&
+          Number.isFinite(drama.chapterCount) &&
+          drama.chapterCount > 0
+        ? Math.floor(drama.chapterCount)
+        : 0;
   const effectiveLang = explicitQueryLang ?? _ssrLang;
   const isId = effectiveLang === 'id';
   const activeEpisode = episodes.find((ep) => Number(ep.episodeNumber) === safeEp);
+  const cleanedSummary = cleanSynopsis(drama.seoSummaryId);
+  const cleanedRawSynopsis = cleanSynopsis(drama.description);
+
+  const dramaMetaInput: DramaMetaInput = {
+    bookId: drama.bookId || bookId,
+    title: drama.title,
+    slug,
+    authoritativeSlug: drama.authoritativeSlug,
+    provider: drama.provider,
+    cover: drama.cover,
+    description: cleanedRawSynopsis || drama.description,
+    seoSummaryId: cleanedSummary || drama.seoSummaryId,
+    seoDisambiguator: drama.seoDisambiguator,
+    tags: drama.tags,
+    subtitle: drama.subtitle,
+    subtitles: drama.subtitles,
+    hasSubIndo: drama.hasSubIndo,
+    status: drama.status,
+    chapterCount: verifiedEpCount > 0 ? verifiedEpCount : undefined,
+    episodes,
+    year: drama.year,
+    area: drama.area,
+    director: drama.director,
+    protagonist: drama.protagonist,
+    mediaType: 'drama',
+    lang: effectiveLang,
+  };
+
+  const built = buildDramaMetaTags(dramaMetaInput, canonicalUrlHint);
+  const pageCanonicalUrl = built.canonicalUrl;
+  const pageCanonicalPath = pageCanonicalUrl.replace(/^https?:\/\/[^/]+/, '');
+  const hasVerifiedSub = Boolean(built.subtitle);
+  const validatedPosterUrl = built.imageUrl;
+
   const { seriesDescription, episodeDescription } =
     resolveDramaSeoDescriptionFields({
       title: drama.title,
       providerName: drama.provider,
-      rawDescription: drama.description,
+      rawDescription: cleanedRawSynopsis || cleanedSummary || built.description,
       episodeNumber: safeEp,
-      episodeCount: epCount,
+      episodeCount: Math.max(1, verifiedEpCount),
       episodeTitle: activeEpisode?.title,
       isMovie: false,
       lang: effectiveLang,
-      tags: drama.tags,
+      tags: built.genre,
     });
   const disambiguator = cleanSeoDescription(drama.seoDisambiguator || '');
   const titleWithDisambig =
@@ -2719,50 +2854,41 @@ function injectDramaSeoIntoHtml(
     !drama.title.toLowerCase().includes(disambiguator.toLowerCase())
       ? `${drama.title} (${disambiguator})`
       : drama.title;
+  const browserPosterUrl =
+    toBrowserPosterUrl(drama.cover || '', drama.provider, {
+      bookId: drama.bookId || bookId,
+    }) ||
+    validatedPosterUrl ||
+    '';
   const normalizedDrama: SsrDrama = {
     ...drama,
     slug,
-    description: seriesDescription,
+    cover: browserPosterUrl,
+    description: cleanedRawSynopsis || built.description,
     ...(typeof drama.rating === 'number' && drama.rating > 0
       ? { rating: drama.rating }
       : { rating: undefined }),
   };
-  const ogImage = toAbsoluteImageUrl(drama.cover || DEFAULT_OG_IMAGE_PATH, brandOrigin);
-  const providerDisplay = formatProviderDisplayName(drama.provider);
-  const explicitNoSubIndo = drama.hasSubIndo === false;
-  const hasVerifiedSub =
-    typeof drama.hasSubIndo === 'boolean'
-      ? drama.hasSubIndo
-      : hasVerifiedSubIndoLabel({
-          tags: drama.tags,
-          title: drama.title,
-        });
+
+  const isWatchOrEpisodeView = isWatchRoute || safeEp > 1;
   const keywordsList = [
     drama.title,
-    isId
-      ? explicitNoSubIndo
-        ? `Nonton ${drama.title} HD`
-        : `Nonton ${drama.title} Sub Indo`
-      : `Watch ${drama.title} HD online`,
-    isId
-      ? `Streaming Drama ${drama.title}`
-      : explicitNoSubIndo
-        ? `${drama.title} Full Series`
-        : `Nonton ${drama.title} Sub Indo`,
-    isId ? `Sinopsis ${drama.title}` : `${drama.title} Synopsis`,
-    isId ? `${drama.title} Episode Lengkap` : `${drama.title} Full Episodes`,
-    isId ? `Watch ${drama.title} Online` : `Watch ${drama.title} Full Series`,
+    ...(hasVerifiedSub
+      ? [
+          isId ? `Nonton ${drama.title} Sub Indo` : `${drama.title} Sub Indo`,
+          isId ? `Streaming ${drama.title} Subtitle Indonesia` : `Watch ${drama.title} with Indonesian Subtitles`,
+        ]
+      : [
+          isId ? `Sinopsis ${drama.title}` : `${drama.title} Synopsis`,
+          isId ? `Nonton ${drama.title} HD` : `Watch ${drama.title} Online`,
+        ]),
     'KanoDrama',
-    'kano-drama.live',
-    providerDisplay,
-    ...drama.tags,
+    built.provider,
+    ...built.genre,
     ...(drama.protagonist
       ? drama.protagonist.split(',').map((s) => s.trim()).filter(Boolean).slice(0, 2)
       : []),
   ].filter(Boolean);
-
-  const pageCanonicalPath = canonicalPath;
-  const pageCanonicalUrl = canonicalUrl;
 
   const meta = generateMetadata({
     page: 'drama',
@@ -2770,33 +2896,77 @@ function injectDramaSeoIntoHtml(
     origin: brandOrigin,
     pathname: pageCanonicalPath,
     title: titleWithDisambig,
-    description:
-      isWatchRoute || safeEp > 1 ? episodeDescription : seriesDescription,
+    description: isWatchOrEpisodeView
+      ? episodeDescription
+      : cleanedRawSynopsis || undefined,
+    seoSummaryId: cleanedSummary || undefined,
+    status: drama.status,
     providerName: drama.provider,
-    episodeCount: epCount,
-    episodeNumber: isWatchRoute || safeEp > 1 ? safeEp : undefined,
-    episodeTitle: isWatchRoute || safeEp > 1 ? activeEpisode?.title : undefined,
-    tags: drama.tags,
-    hasVerifiedSubIndo:
-      typeof drama.hasSubIndo === 'boolean' ? drama.hasSubIndo : undefined,
+    episodeCount: built.episodeCount ?? undefined,
+    episodeNumber: isWatchOrEpisodeView ? safeEp : undefined,
+    episodeTitle: isWatchOrEpisodeView ? activeEpisode?.title : undefined,
+    tags: built.genre,
+    hasVerifiedSubIndo: hasVerifiedSub,
     keywords: keywordsList,
-    image: ogImage,
+    image: validatedPosterUrl || undefined,
+    imageAlt: built.imageAlt || undefined,
+    directImageUrl: Boolean(validatedPosterUrl),
   });
 
-  const pageTitle = meta.title;
-  const desc = meta.description;
+  const pageTitle =
+    !isWatchOrEpisodeView && effectiveLang === 'id' ? built.title : meta.title;
+  const desc =
+    !isWatchOrEpisodeView && effectiveLang === 'id'
+      ? built.description
+      : meta.description;
   const keywords = meta.keywords;
 
-  const dramaActors = drama.protagonist
-    ? drama.protagonist
-        .split(',')
-        .map((name) => name.trim())
-        .filter(Boolean)
-        .map((name) => ({
-          '@type': 'Person',
-          name,
-        }))
-    : [];
+  const jsonLd = buildDramaJsonLd(
+    dramaMetaInput,
+    episodes,
+    brandOrigin,
+    isWatchOrEpisodeView ? safeEp : 1,
+    effectiveLang
+  );
+
+  const ogType = isWatchOrEpisodeView ? 'video.episode' : 'video.other';
+  const imageHeadBlock = validatedPosterUrl
+    ? `
+    <meta property="og:image" content="${escapeHtmlAttr(validatedPosterUrl)}" />
+    <meta property="og:image:secure_url" content="${escapeHtmlAttr(validatedPosterUrl.replace(/^http:\/\//i, 'https://'))}" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:alt" content="${escapeHtmlAttr(built.imageAlt)}" />`
+    : '';
+  const twitterImageHeadLine = validatedPosterUrl
+    ? `\n    <meta name="twitter:image" content="${escapeHtmlAttr(validatedPosterUrl)}" />`
+    : '';
+
+  const seoHeadBlock = `
+    <title>${escapeHtmlAttr(pageTitle)}</title>
+    <meta name="description" content="${escapeHtmlAttr(desc)}" />
+    <meta name="keywords" content="${escapeHtmlAttr(keywords)}" />
+    <meta name="robots" content="${isWatchRoute ? 'noindex, nofollow' : 'index, follow, max-image-preview:large'}" />
+    <link rel="canonical" href="${escapeHtmlAttr(pageCanonicalUrl)}" />
+    <meta property="og:type" content="${ogType}" />
+    <meta property="og:site_name" content="KanoDrama" />
+    <meta property="og:locale" content="${escapeHtmlAttr(meta.ogLocale)}" />
+    <meta property="og:title" content="${escapeHtmlAttr(pageTitle)}" />
+    <meta property="og:description" content="${escapeHtmlAttr(desc)}" />
+    <meta property="og:url" content="${escapeHtmlAttr(pageCanonicalUrl)}" />${imageHeadBlock}
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="${escapeHtmlAttr(pageTitle)}" />
+    <meta name="twitter:description" content="${escapeHtmlAttr(desc)}" />
+    <meta name="twitter:url" content="${escapeHtmlAttr(pageCanonicalUrl)}" />${twitterImageHeadLine}
+    <script type="application/ld+json" id="kano-drama-jsonld">${JSON.stringify(
+      jsonLd
+    ).replace(/<\/script>/gi, '<\\/script>')}</script>
+    <script>window.__INITIAL_DRAMA__=${JSON.stringify({
+      bookId,
+      drama: normalizedDrama,
+      episodes,
+      related: relatedItems,
+    }).replace(/<\/script>/gi, '<\\/script>')};</script>
+  `;
 
   const dramaSsrLabels: Record<
     LanguageCode,
@@ -2805,7 +2975,6 @@ function injectDramaSeoIntoHtml(
       related: string;
       episodesUnit: string;
       epDuration: string;
-      subs: string;
       cast: string;
       genres: string;
       synopsisHeading: string;
@@ -2821,12 +2990,11 @@ function injectDramaSeoIntoHtml(
       related: 'Rekomendasi Drama & Film Terkait',
       episodesUnit: 'Episode',
       epDuration: '~1-2 mnt/ep',
-      subs: 'Dukungan Subtitle di Pemutar',
       cast: 'Pemeran',
       genres: 'Genre',
-      synopsisHeading: 'Sinopsis & Episode Lengkap',
-      watchEp: `Nonton Gratis Episode ${safeEp}`,
-      episodesTitle: 'Daftar Episode Lengkap',
+      synopsisHeading: 'Sinopsis & Informasi Episode',
+      watchEp: `Tonton Episode ${safeEp}`,
+      episodesTitle: 'Daftar Episode',
       explore: 'Jelajahi Drama',
       providers: 'Direktori Provider',
       movies: 'Film HD',
@@ -2836,11 +3004,10 @@ function injectDramaSeoIntoHtml(
       related: 'Related Dramas & Movies',
       episodesUnit: 'Episodes',
       epDuration: '~1-2 min/ep',
-      subs: 'Subtitles Available in Player',
       cast: 'Cast',
       genres: 'Genres',
-      synopsisHeading: 'Synopsis',
-      watchEp: `Watch Free Episode ${safeEp}`,
+      synopsisHeading: 'Synopsis & Episodes',
+      watchEp: `Watch Episode ${safeEp}`,
       episodesTitle: 'Episodes',
       explore: 'Explore Dramas',
       providers: 'All Providers',
@@ -2851,11 +3018,10 @@ function injectDramaSeoIntoHtml(
       related: '相关推荐短剧与电影',
       episodesUnit: '集',
       epDuration: '~1-2 分钟/集',
-      subs: '支持多语言字幕',
       cast: '主演',
       genres: '类型',
       synopsisHeading: '剧情简介',
-      watchEp: `免费观看第 ${safeEp} 集`,
+      watchEp: `观看第 ${safeEp} 集`,
       episodesTitle: '剧集列表',
       explore: '探索短剧',
       providers: '片源平台',
@@ -2866,11 +3032,10 @@ function injectDramaSeoIntoHtml(
       related: 'Phim & Phim ngắn Liên quan',
       episodesUnit: 'Tập',
       epDuration: '~1-2 phút/tập',
-      subs: 'Phụ đề Đa ngôn ngữ',
       cast: 'Diễn viên',
       genres: 'Thể loại',
       synopsisHeading: 'Tóm tắt nội dung',
-      watchEp: `Xem Miễn Phí Tập ${safeEp}`,
+      watchEp: `Xem Tập ${safeEp}`,
       episodesTitle: 'Danh sách Tập',
       explore: 'Khám phá Phim',
       providers: 'Tất cả Nguồn phim',
@@ -2881,11 +3046,10 @@ function injectDramaSeoIntoHtml(
       related: 'Dramas y Películas Relacionadas',
       episodesUnit: 'Episodios',
       epDuration: '~1-2 min/ep',
-      subs: 'Subtítulos Multi-idioma',
       cast: 'Reparto',
       genres: 'Géneros',
       synopsisHeading: 'Sinopsis',
-      watchEp: `Ver Gratis Episodio ${safeEp}`,
+      watchEp: `Ver Episodio ${safeEp}`,
       episodesTitle: 'Episodios',
       explore: 'Explorar Dramas',
       providers: 'Todas las Plataformas',
@@ -2896,11 +3060,10 @@ function injectDramaSeoIntoHtml(
       related: '관련 숏드라마 및 영화',
       episodesUnit: '화',
       epDuration: '~1-2분/화',
-      subs: '한국어 및 다국어 자막',
       cast: '출연',
       genres: '장르',
       synopsisHeading: '줄거리',
-      watchEp: `${safeEp}화 무료 시청`,
+      watchEp: `${safeEp}화 시청`,
       episodesTitle: '에피소드 목록',
       explore: '드라마 탐색',
       providers: '전체 플랫폼',
@@ -2911,11 +3074,10 @@ function injectDramaSeoIntoHtml(
       related: '関連ショートドラマ＆映画',
       episodesUnit: '話',
       epDuration: '約1〜2分/話',
-      subs: '日本語・多言語字幕',
       cast: '出演',
       genres: 'ジャンル',
       synopsisHeading: 'あらすじ',
-      watchEp: `第${safeEp}話を無料視聴`,
+      watchEp: `第${safeEp}話を視聴`,
       episodesTitle: 'エピソード一覧',
       explore: 'ドラマを探す',
       providers: '配信元一覧',
@@ -2926,11 +3088,10 @@ function injectDramaSeoIntoHtml(
       related: 'ซีรีส์และภาพยนตร์ที่เกี่ยวข้อง',
       episodesUnit: 'ตอน',
       epDuration: '~1-2 นาที/ตอน',
-      subs: 'ซับไตเติ้ลหลายภาษา',
       cast: 'นักแสดง',
       genres: 'แนวเรื่อง',
       synopsisHeading: 'เรื่องย่อ',
-      watchEp: `ดูฟรี ตอนที่ ${safeEp}`,
+      watchEp: `ดูตอนที่ ${safeEp}`,
       episodesTitle: 'รายการตอน',
       explore: 'สำรวจซีรีส์',
       providers: 'แพลตฟอร์มทั้งหมด',
@@ -2941,11 +3102,10 @@ function injectDramaSeoIntoHtml(
       related: 'Drama & Filem Berkaitan',
       episodesUnit: 'Episod',
       epDuration: '~1-2 min/ep',
-      subs: 'Sari Kata Berbilang Bahasa',
       cast: 'Pelakon',
       genres: 'Genre',
       synopsisHeading: 'Sinopsis',
-      watchEp: `Tonton Percuma Episod ${safeEp}`,
+      watchEp: `Tonton Episod ${safeEp}`,
       episodesTitle: 'Senarai Episod',
       explore: 'Teroka Drama',
       providers: 'Semua Platform',
@@ -2956,11 +3116,10 @@ function injectDramaSeoIntoHtml(
       related: 'Kaugnay na Dramas at Pelikula',
       episodesUnit: 'Episodes',
       epDuration: '~1-2 min/ep',
-      subs: 'Multi-Language Subtitles',
       cast: 'Mga Artista',
       genres: 'Mga Genre',
       synopsisHeading: 'Buod',
-      watchEp: `Panoorin Nang Libre Episode ${safeEp}`,
+      watchEp: `Panoorin Episode ${safeEp}`,
       episodesTitle: 'Mga Episode',
       explore: 'Mag-explore ng Drama',
       providers: 'Lahat ng Platform',
@@ -2969,175 +3128,33 @@ function injectDramaSeoIntoHtml(
   };
   const dLabels = dramaSsrLabels[effectiveLang] || dramaSsrLabels.en;
 
-  const dramaBreadcrumbs: Array<Record<string, unknown>> = [
-    { '@type': 'ListItem', position: 1, name: dLabels.home, item: `${brandOrigin}/` },
-    {
-      '@type': 'ListItem',
-      position: 2,
-      name: drama.provider,
-      item: `${brandOrigin}/provider/${provSlug}`,
-    },
-    { '@type': 'ListItem', position: 3, name: drama.title, item: canonicalUrl },
-  ];
-  if (isWatchRoute || safeEp > 1) {
-    dramaBreadcrumbs.push({
-      '@type': 'ListItem',
-      position: 4,
-      name: `Episode ${safeEp}`,
-      item: epWatchUrl,
-    });
-  }
-
-  const cleanedDramaCaption = cleanImageCaption(
-    seriesDescription,
-    drama.title,
-    drama.provider,
-    false
-  );
-  const verifiedEpisodeNodes =
-    episodes.length > 0
-      ? episodes.slice(0, 50).map((ep, idx) => {
-          const epNum = Math.max(1, Number(ep.episodeNumber) || idx + 1);
-          const epTitleClean = cleanSynopsis(ep.title);
-          return {
-            '@type': 'Episode',
-            episodeNumber: epNum,
-            name: epTitleClean || `${drama.title} - Episode ${epNum}`,
-            url: `${brandOrigin}/${provSlug}/watch/${encodedSlug}${epNum > 1 ? `?ep=${epNum}` : ''}`,
-          };
-        })
-      : [];
-
-  const jsonLd = {
-    '@context': 'https://schema.org',
-    '@graph': [
-      {
-        '@type': 'WebPage',
-        '@id': `${pageCanonicalUrl}#webpage`,
-        url: pageCanonicalUrl,
-        name: pageTitle,
-        description: desc,
-        inLanguage: meta.inLanguage,
-        mainEntity: { '@id': `${canonicalUrl}#tvseries` },
-        primaryImageOfPage: { '@id': `${canonicalUrl}#primaryimage` },
-        breadcrumb: { '@id': `${canonicalUrl}#breadcrumb` },
-      },
-      {
-        '@type': 'ImageObject',
-        '@id': `${canonicalUrl}#primaryimage`,
-        url: ogImage,
-        contentUrl: ogImage,
-        caption: cleanedDramaCaption,
-      },
-      {
-        '@type': 'TVSeries',
-        '@id': `${canonicalUrl}#tvseries`,
-        name: drama.title,
-        description: seriesDescription,
-        image: { '@id': `${canonicalUrl}#primaryimage` },
-        url: canonicalUrl,
-        inLanguage: meta.inLanguage,
-        numberOfEpisodes: epCount,
-        genre: drama.tags.length > 0 ? drama.tags : isId ? ['Drama Pendek', 'Serial Asia'] : ['Drama', 'Short Series'],
-        ...(dramaActors.length > 0 ? { actor: dramaActors } : {}),
-        containsSeason: {
-          '@type': 'TVSeason',
-          seasonNumber: 1,
-          numberOfEpisodes: epCount,
-          ...(verifiedEpisodeNodes.length > 0 ? { episode: verifiedEpisodeNodes } : {}),
-        },
-        ...(verifiedEpisodeNodes.length > 0 ? { episode: verifiedEpisodeNodes } : {}),
-        potentialAction: {
-          '@type': 'WatchAction',
-          target: epWatchUrl,
-        },
-      },
-      {
-        '@type': 'BreadcrumbList',
-        '@id': `${canonicalUrl}#breadcrumb`,
-        itemListElement: dramaBreadcrumbs,
-      },
-    ],
-  };
-
-  const primaryImg = meta.openGraph.images[0];
-  const resolvedOgImg = buildOgImageEndpointUrl(ogImage, brandOrigin, pageTitle);
-  const ogImageUrl = resolvedOgImg || primaryImg?.url || meta.openGraph.image;
-  const ogSecureUrl = ogImageUrl.replace(/^http:\/\//i, 'https://');
-  const ogImgAlt = primaryImg?.alt || pageTitle;
-
-  const seoHeadBlock = `
-    <title>${escapeHtmlAttr(pageTitle)}</title>
-    <meta name="description" content="${escapeHtmlAttr(desc)}" />
-    <meta name="keywords" content="${escapeHtmlAttr(keywords)}" />
-    <meta name="robots" content="${isWatchRoute ? 'noindex, nofollow' : 'index, follow, max-image-preview:large'}" />
-    <link rel="canonical" href="${escapeHtmlAttr(pageCanonicalUrl)}" />
-${buildHreflangLinksHtml(pageCanonicalUrl)}
-    <meta property="og:site_name" content="KanoDrama" />
-    <meta property="og:locale" content="${escapeHtmlAttr(meta.ogLocale)}" />
-    <meta property="og:type" content="${isWatchRoute || safeEp > 1 ? 'video.episode' : 'video.tv_show'}" />
-    <meta property="og:title" content="${escapeHtmlAttr(pageTitle)}" />
-    <meta property="og:description" content="${escapeHtmlAttr(desc)}" />
-    <meta property="og:url" content="${escapeHtmlAttr(pageCanonicalUrl)}" />
-    <meta property="og:image" content="${escapeHtmlAttr(ogImageUrl)}" />
-    <meta property="og:image:secure_url" content="${escapeHtmlAttr(ogSecureUrl)}" />
-    <meta property="og:image:type" content="${primaryImg?.type ?? 'image/jpeg'}" />
-    <meta property="og:image:width" content="${primaryImg?.width ?? 1200}" />
-    <meta property="og:image:height" content="${primaryImg?.height ?? 630}" />
-    <meta property="og:image:alt" content="${escapeHtmlAttr(ogImgAlt)}" />
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="${escapeHtmlAttr(pageTitle)}" />
-    <meta name="twitter:description" content="${escapeHtmlAttr(desc)}" />
-    <meta name="twitter:image" content="${escapeHtmlAttr(ogImageUrl)}" />
-    <meta name="twitter:url" content="${escapeHtmlAttr(pageCanonicalUrl)}" />
-    <script type="application/ld+json" id="kano-drama-jsonld">${JSON.stringify(
-      jsonLd
-    ).replace(/<\/script>/gi, '<\\/script>')}</script>
-    <script>window.__INITIAL_DRAMA__=${JSON.stringify({
-      bookId,
-      drama: normalizedDrama,
-      episodes,
-      related: relatedItems,
-    }).replace(/<\/script>/gi, '<\\/script>')};</script>
-  `;
-
   const ssrTagLinks = (
-    drama.tags.length > 0 ? drama.tags.slice(0, 8) : ['Drama Pendek']
+    built.genre.length > 0 ? built.genre.slice(0, 8) : []
   )
     .map((tg) => {
-      const tSlug = tg === 'Drama Pendek' ? 'drama' : slugifyTitle(tg);
+      const tSlug = slugifyTitle(tg);
       if (!tSlug) return '';
       return `<a href="${brandOrigin}/genre/${encodeURIComponent(tSlug)}">${escapeHtmlAttr(tg)}</a>`;
     })
     .filter(Boolean)
     .join(' · ');
-  const dramaPosterAlt = buildDescriptivePosterAlt(drama.title, {
-    providerName: drama.provider,
-    isMovie: false,
-  });
-  const cleanedRawSynopsis = cleanSeoDescription(cleanText(drama.description));
-  const persistedIdSummary =
-    typeof drama.seoSummaryId === 'string' &&
-    drama.seoSummaryId.trim().length > 0 &&
-    !detectDirtyText(drama.seoSummaryId).dirty
-      ? drama.seoSummaryId.trim()
-      : '';
+
   const needsIdContextSummary =
     isPredominantlyEnglishDramaMetadata({
       title: drama.title,
       description: cleanedRawSynopsis,
-      tags: drama.tags,
+      tags: built.genre,
       protagonist: drama.protagonist,
       area: drama.area,
-    }) || (!cleanedRawSynopsis && Boolean(persistedIdSummary));
+    }) || (!cleanedRawSynopsis && Boolean(cleanedSummary));
   const generatedIdSummary = needsIdContextSummary
     ? buildUniqueIndonesianDetailSummary({
         title: drama.title,
         slug,
         providerName: drama.provider,
         description: cleanedRawSynopsis,
-        genres: drama.tags,
-        episodeCount: epCount,
+        genres: built.genre,
+        episodeCount: verifiedEpCount > 0 ? verifiedEpCount : undefined,
         status: drama.status,
         year: drama.year,
         area: drama.area,
@@ -3149,16 +3166,16 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
               .filter(Boolean)
           : undefined,
         isMovie: false,
-        hasVerifiedSubIndo: drama.hasSubIndo,
+        hasVerifiedSubIndo: hasVerifiedSub,
       })
     : null;
   const idContextSummary = needsIdContextSummary
-    ? persistedIdSummary
+    ? cleanedSummary
       ? {
           heading:
             generatedIdSummary?.heading ||
             `Ringkasan & Info Drama ${drama.title}`,
-          paragraphs: persistedIdSummary
+          paragraphs: cleanedSummary
             .split(/\n{2,}/)
             .map((p) => p.trim())
             .filter(Boolean),
@@ -3178,10 +3195,12 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
           num: Number(ep.episodeNumber) || 1,
           label: ep.title || `Episode ${Number(ep.episodeNumber) || 1}`,
         }))
-      : Array.from({ length: Math.min(100, epCount) }, (_, idx) => ({
-          num: idx + 1,
-          label: `Episode ${idx + 1}`,
-        }));
+      : verifiedEpCount > 0
+        ? Array.from({ length: Math.min(100, verifiedEpCount) }, (_, idx) => ({
+            num: idx + 1,
+            label: `Episode ${idx + 1}`,
+          }))
+        : [];
   const ssrEpisodeLinks = ssrEpisodeNumbers
     .map(
       (ep) =>
@@ -3199,36 +3218,44 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
           .join('')}</ul></section>`
       : '';
 
-  const ssrMetaDuration = cleanText(drama.duration) || dLabels.epDuration;
-  const ssrSubLabel = explicitNoSubIndo
-    ? ''
-    : hasVerifiedSub && isId
-      ? 'Sub Indo'
-      : dLabels.subs;
+  const ssrMetaDuration = cleanText(drama.duration);
   const ssrMetaLine = [
     `<a href="${brandOrigin}/provider/${provSlug}">${escapeHtmlAttr(drama.provider)}</a>`,
-    `${epCount} ${escapeHtmlAttr(dLabels.episodesUnit)}`,
+    ...(verifiedEpCount > 0 ? [`${verifiedEpCount} ${escapeHtmlAttr(dLabels.episodesUnit)}`] : []),
     ...(drama.status ? [escapeHtmlAttr(drama.status)] : []),
-    escapeHtmlAttr(ssrMetaDuration),
-    ...(ssrSubLabel ? [escapeHtmlAttr(ssrSubLabel)] : []),
+    ...(ssrMetaDuration ? [escapeHtmlAttr(ssrMetaDuration)] : []),
+    ...(built.subtitle ? [escapeHtmlAttr(built.subtitle)] : []),
   ].join(' · ');
+
+  const ssrPosterAlt = buildDescriptivePosterAlt(drama.title, {
+    providerName: drama.provider,
+    isMovie: false,
+  });
+  const ssrPosterSrc = browserPosterUrl || validatedPosterUrl || '';
+  const ssrPosterHtml = ssrPosterSrc
+    ? `<img itemprop="image" src="${escapeHtmlAttr(ssrPosterSrc)}" alt="${escapeHtmlAttr(ssrPosterAlt)}" width="360" height="540" />`
+    : '';
+  const ssrEpisodesSectionHtml =
+    ssrEpisodeLinks
+      ? `<section aria-label="Episodes">
+        <h2>${escapeHtmlAttr(dLabels.episodesTitle)}${verifiedEpCount > 0 ? ` (${verifiedEpCount})` : ''}</h2>
+        <ul>${ssrEpisodeLinks}</ul>
+      </section>`
+      : '';
 
   const ssrDramaRootHtml = `<main class="max-w-5xl mx-auto px-4 py-8 text-[#FAFAFA]">
     <nav aria-label="Breadcrumb"><a href="${brandOrigin}/">${escapeHtmlAttr(dLabels.home)}</a> / <a href="${brandOrigin}/provider/${provSlug}">${escapeHtmlAttr(drama.provider)}</a> / <span>${escapeHtmlAttr(drama.title)}</span></nav>
     <article itemscope itemtype="https://schema.org/TVSeries">
-      <img itemprop="image" src="${escapeHtmlAttr(ogImageUrl)}" alt="${escapeHtmlAttr(dramaPosterAlt)}" width="360" height="540" />
+      ${ssrPosterHtml}
       <h1 itemprop="name">${escapeHtmlAttr(drama.title)}</h1>
       <p>${ssrMetaLine}</p>
       ${drama.protagonist ? `<p>${escapeHtmlAttr(dLabels.cast)}: ${escapeHtmlAttr(drama.protagonist)}</p>` : ''}
       ${ssrTagLinks ? `<p>${escapeHtmlAttr(dLabels.genres)}: ${ssrTagLinks}</p>` : ''}
       <h2>${escapeHtmlAttr(dLabels.synopsisHeading)}</h2>
-      <p itemprop="description">${escapeHtmlAttr(seriesDescription)}</p>
+      <p itemprop="description">${escapeHtmlAttr(cleanedRawSynopsis || seriesDescription)}</p>
       ${ssrIdSummaryHtml}
       <p><a href="${brandOrigin}${escapeHtmlAttr(watchPath)}">${escapeHtmlAttr(dLabels.watchEp)}</a></p>
-      <section aria-label="Episodes">
-        <h2>${escapeHtmlAttr(dLabels.episodesTitle)} (${epCount})</h2>
-        <ul>${ssrEpisodeLinks}</ul>
-      </section>
+      ${ssrEpisodesSectionHtml}
       ${ssrRelatedLinksHtml}
       <nav aria-label="Catalog Navigation"><a href="${brandOrigin}/latest">${isId ? 'Rilis Terbaru' : 'Latest Releases'}</a> · <a href="${brandOrigin}/explore">${escapeHtmlAttr(dLabels.explore)}</a> · <a href="${brandOrigin}/trending">Trending</a> · <a href="${brandOrigin}/providers">${escapeHtmlAttr(dLabels.providers)}</a> · <a href="${brandOrigin}/provider/${provSlug}">${escapeHtmlAttr(drama.provider)}</a> · <a href="${brandOrigin}/movies">${escapeHtmlAttr(dLabels.movies)}</a></nav>
     </article>
@@ -3431,20 +3458,17 @@ function injectMovieSeoIntoHtml(
     .toLowerCase();
   const encodedMovieSlug = encodeURIComponent(movieSlug);
   const canonicalPath = `/movie/detail/${encodedMovieSlug}`;
-  const canonicalUrl = `${brandOrigin}${canonicalPath}`;
+  const canonicalUrlHint = `${brandOrigin}${canonicalPath}`;
   const isSeries = movie.type === 'series' && episodes.length > 1;
+  const isSingleFilm = movie.type !== 'series' && episodes.length <= 1;
   const watchPath = `/movie/watch/${encodedMovieSlug}${isSeries && safeEp > 1 ? `?ep=${safeEp}` : ''}`;
-  const epWatchUrl =
-    isWatchRoute || (isSeries && safeEp > 1)
-      ? `${brandOrigin}${watchPath}`
-      : canonicalUrl;
   const yearTag = movie.year ? ` (${movie.year})` : '';
-  const rawDesc = cleanSeoDescription(movie.synopsis || movie.description || '');
+  const rawDesc = cleanSynopsis(movie.synopsis || movie.description || '');
   const movieProviderLabel = movie.app === 'lookseries' ? 'LookSeries' : 'LK21';
   const effectiveLang = explicitQueryLang ?? _ssrLang;
   const isId = effectiveLang === 'id';
   const cleanMovieBaseTitle =
-    stripLeadingWatchPrefix(movie.title || '') || movie.title || 'HD Movie';
+    stripLeadingWatchPrefix(movie.title || '') || movie.title || 'Film Pilihan';
   const hasYearInTitle = Boolean(
     movie.year &&
       new RegExp(
@@ -3458,39 +3482,100 @@ function injectMovieSeoIntoHtml(
   const activeMovieEp = episodes.find(
     (ep) => Number(ep.order) === safeEp || Number(ep.episode) === safeEp
   );
+
+  const mappedMovieEpisodes = episodes.map((ep, idx) => ({
+    chapterId: String(ep.id || idx + 1),
+    episodeNumber: Number(ep.order) || Number(ep.episode) || idx + 1,
+    title: ep.title || '',
+    isVipLocked: false,
+  }));
+
+  const rawMovieSubFields = movie as unknown as {
+    hasSubIndo?: boolean;
+    subtitle?: string | boolean | null;
+    subtitles?: string[] | string | null;
+  };
+  const verifiedSubLabel = resolveVerifiedSubtitleLabel({
+    hasSubIndo: rawMovieSubFields.hasSubIndo,
+    subtitle: rawMovieSubFields.subtitle,
+    subtitles: rawMovieSubFields.subtitles,
+    title: cleanMovieBaseTitle,
+    genres: movie.genres,
+  });
+
+  const movieMetaInput: DramaMetaInput = {
+    bookId: movieSlug,
+    title: displayMovieTitle,
+    slug: movieSlug,
+    authoritativeSlug: true,
+    provider: movieProviderLabel,
+    poster: movie.poster,
+    cover: movie.cover,
+    coverHz: movie.coverHz,
+    synopsis: rawDesc,
+    genres: movie.genres,
+    hasSubIndo: Boolean(verifiedSubLabel),
+    subtitle: rawMovieSubFields.subtitle,
+    subtitles: rawMovieSubFields.subtitles,
+    type: movie.type,
+    app: movie.app,
+    mediaType: isSingleFilm ? 'movie' : 'drama',
+    episodes: mappedMovieEpisodes,
+    chapterCount:
+      episodes.length > 0 ? episodes.length : isSingleFilm ? 1 : undefined,
+    year: movie.year,
+    area: movie.area,
+    director: movie.director,
+    actors: movie.actors,
+    lang: effectiveLang,
+  };
+
+  const built = buildDramaMetaTags(movieMetaInput, canonicalUrlHint);
+  const pageCanonicalUrl = built.canonicalUrl;
+  const pageCanonicalPath = pageCanonicalUrl.replace(/^https?:\/\/[^/]+/, '');
+  const validatedPosterUrl = built.imageUrl;
+  const hasVerifiedSub = Boolean(built.subtitle);
+
   const { seriesDescription, episodeDescription } =
     resolveDramaSeoDescriptionFields({
-      title: movie.title,
+      title: displayMovieTitle,
       providerName: movieProviderLabel,
-      rawDescription: rawDesc,
+      rawDescription: rawDesc || built.description,
       episodeNumber: safeEp,
       episodeCount: Math.max(1, episodes.length),
       episodeTitle: activeMovieEp?.title,
-      isMovie: true,
+      isMovie: isSingleFilm,
       lang: effectiveLang,
-      tags: movie.genres,
+      tags: built.genre,
     });
-  const ogImage = toAbsoluteImageUrl(
-    movie.poster || movie.cover || DEFAULT_OG_IMAGE_PATH,
-    brandOrigin
-  );
+
+  const isWatchOrEpisodeView = isWatchRoute || (isSeries && safeEp > 1);
   const keywordsList = [
-    isId
-      ? `Nonton ${cleanMovieBaseTitle} Sub Indo`
-      : `Watch ${cleanMovieBaseTitle} HD online`,
-    isId ? `Streaming ${cleanMovieBaseTitle} Sub Indo` : `${cleanMovieBaseTitle} full movie HD`,
-    isId ? `Sinopsis ${cleanMovieBaseTitle}` : `${cleanMovieBaseTitle} Synopsis`,
+    cleanMovieBaseTitle,
+    ...(hasVerifiedSub
+      ? [
+          isId
+            ? `Nonton ${cleanMovieBaseTitle} Sub Indo`
+            : `${cleanMovieBaseTitle} Indonesian Subtitles`,
+          isId
+            ? `Streaming ${cleanMovieBaseTitle} Subtitle Indonesia`
+            : `Watch ${cleanMovieBaseTitle} Online`,
+        ]
+      : [
+          isId
+            ? `Sinopsis ${cleanMovieBaseTitle}`
+            : `${cleanMovieBaseTitle} Synopsis`,
+          isId
+            ? `Nonton ${cleanMovieBaseTitle} HD`
+            : `Watch ${cleanMovieBaseTitle} HD`,
+        ]),
     'KanoDrama',
-    'kano-drama.live',
     movieProviderLabel,
-    ...movie.genres,
+    ...built.genre,
     movie.area,
     movie.year,
     movie.director,
   ].filter(Boolean);
-
-  const pageCanonicalPath = canonicalPath;
-  const pageCanonicalUrl = canonicalUrl;
 
   const meta = generateMetadata({
     page: 'movie',
@@ -3498,71 +3583,74 @@ function injectMovieSeoIntoHtml(
     origin: brandOrigin,
     pathname: pageCanonicalPath,
     title: displayMovieTitle,
-    description:
-      isWatchRoute || (isSeries && safeEp > 1)
-        ? episodeDescription
-        : seriesDescription,
+    description: isWatchOrEpisodeView
+      ? episodeDescription
+      : rawDesc || undefined,
     providerName: movieProviderLabel,
-    episodeCount: Math.max(1, episodes.length),
-    episodeNumber: isSeries && (isWatchRoute || safeEp > 1) ? safeEp : undefined,
-    episodeTitle: isSeries && (isWatchRoute || safeEp > 1) ? activeMovieEp?.title : undefined,
-    tags: movie.genres,
+    episodeCount: built.episodeCount ?? undefined,
+    episodeNumber: isSeries && isWatchOrEpisodeView ? safeEp : undefined,
+    episodeTitle:
+      isSeries && isWatchOrEpisodeView ? activeMovieEp?.title : undefined,
+    tags: built.genre,
+    hasVerifiedSubIndo: hasVerifiedSub,
     keywords: keywordsList,
-    image: ogImage,
+    image: validatedPosterUrl || undefined,
+    imageAlt: built.imageAlt || undefined,
+    directImageUrl: Boolean(validatedPosterUrl),
   });
 
-  const pageTitle = meta.title;
-  const desc = meta.description;
+  const pageTitle =
+    !isWatchOrEpisodeView && effectiveLang === 'id' ? built.title : meta.title;
+  const desc =
+    !isWatchOrEpisodeView && effectiveLang === 'id'
+      ? built.description
+      : meta.description;
   const keywords = meta.keywords;
 
-  const movieActors = (movie.actors || [])
-    .map((name) => String(name || '').trim())
-    .filter(Boolean)
-    .map((name) => ({ '@type': 'Person', name }));
+  const jsonLd = buildDramaJsonLd(
+    movieMetaInput,
+    mappedMovieEpisodes,
+    brandOrigin,
+    isSeries && isWatchOrEpisodeView ? safeEp : 1,
+    effectiveLang
+  );
 
-  const movieSchema =
-    isSeries
-      ? {
-          '@type': 'TVSeries',
-          '@id': `${canonicalUrl}#tvseries`,
-          name: movie.title,
-          description: seriesDescription,
-          image: ogImage,
-          url: canonicalUrl,
-          inLanguage: meta.inLanguage,
-          numberOfEpisodes: episodes.length,
-          datePublished: movie.year ? `${movie.year}-01-01` : undefined,
-          genre: movie.genres.length > 0 ? movie.genres : isId ? ['Drama', 'Serial Asia'] : ['Drama', 'Series'],
-          director: movie.director
-            ? { '@type': 'Person', name: movie.director }
-            : undefined,
-          ...(movieActors.length > 0 ? { actor: movieActors } : {}),
-          containsSeason: {
-            '@type': 'TVSeason',
-            seasonNumber: 1,
-            numberOfEpisodes: episodes.length,
-          },
-          potentialAction: { '@type': 'WatchAction', target: epWatchUrl },
-        }
-      : {
-          '@type': 'Movie',
-          '@id': `${canonicalUrl}#movie`,
-          name: movie.title,
-          description: seriesDescription,
-          image: ogImage,
-          url: canonicalUrl,
-          inLanguage: meta.inLanguage,
-          dateCreated: movie.year || undefined,
-          countryOfOrigin: movie.area
-            ? { '@type': 'Country', name: movie.area }
-            : undefined,
-          genre: movie.genres.length > 0 ? movie.genres : isId ? ['Film Layar Lebar'] : ['Feature Film'],
-          director: movie.director
-            ? { '@type': 'Person', name: movie.director }
-            : undefined,
-          ...(movieActors.length > 0 ? { actor: movieActors } : {}),
-          potentialAction: { '@type': 'WatchAction', target: epWatchUrl },
-        };
+  const ogType = isSeries && isWatchOrEpisodeView ? 'video.episode' : 'video.other';
+  const imageHeadBlock = validatedPosterUrl
+    ? `
+    <meta property="og:image" content="${escapeHtmlAttr(validatedPosterUrl)}" />
+    <meta property="og:image:secure_url" content="${escapeHtmlAttr(validatedPosterUrl.replace(/^http:\/\//i, 'https://'))}" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:alt" content="${escapeHtmlAttr(built.imageAlt)}" />`
+    : '';
+  const twitterImageHeadLine = validatedPosterUrl
+    ? `\n    <meta name="twitter:image" content="${escapeHtmlAttr(validatedPosterUrl)}" />`
+    : '';
+
+  const seoHeadBlock = `
+    <title>${escapeHtmlAttr(pageTitle)}</title>
+    <meta name="description" content="${escapeHtmlAttr(desc)}" />
+    <meta name="keywords" content="${escapeHtmlAttr(keywords)}" />
+    <meta name="robots" content="${isWatchRoute ? 'noindex, nofollow' : 'index, follow, max-image-preview:large'}" />
+    <link rel="canonical" href="${escapeHtmlAttr(pageCanonicalUrl)}" />
+    <meta property="og:type" content="${ogType}" />
+    <meta property="og:site_name" content="KanoDrama" />
+    <meta property="og:locale" content="${escapeHtmlAttr(meta.ogLocale)}" />
+    <meta property="og:title" content="${escapeHtmlAttr(pageTitle)}" />
+    <meta property="og:description" content="${escapeHtmlAttr(desc)}" />
+    <meta property="og:url" content="${escapeHtmlAttr(pageCanonicalUrl)}" />${imageHeadBlock}
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="${escapeHtmlAttr(pageTitle)}" />
+    <meta name="twitter:description" content="${escapeHtmlAttr(desc)}" />
+    <meta name="twitter:url" content="${escapeHtmlAttr(pageCanonicalUrl)}" />${twitterImageHeadLine}
+    <script type="application/ld+json" id="kano-drama-jsonld">${JSON.stringify(
+      jsonLd
+    ).replace(/<\/script>/gi, '<\\/script>')}</script>
+    <script>window.__INITIAL_MOVIE__=${JSON.stringify({
+      movie: { ...movie, slug: movieSlug },
+      episodes,
+    }).replace(/<\/script>/gi, '<\\/script>')};</script>
+  `;
 
   const movieSsrLabels: Record<
     LanguageCode,
@@ -3570,7 +3658,6 @@ function injectMovieSeoIntoHtml(
       home: string;
       movies: string;
       related: string;
-      subs: string;
       genres: string;
       director: string;
       cast: string;
@@ -3585,12 +3672,11 @@ function injectMovieSeoIntoHtml(
       home: 'Beranda',
       movies: 'Film',
       related: 'Rekomendasi Film & Drama Terkait',
-      subs: 'Subtitle Indonesia & Multi-Bahasa',
       genres: 'Genre',
       director: 'Sutradara',
       cast: 'Pemeran',
-      synopsisHeading: 'Sinopsis & Info Lengkap',
-      watchNow: 'Nonton Gratis Sekarang',
+      synopsisHeading: 'Sinopsis & Informasi Tayangan',
+      watchNow: 'Tonton Sekarang',
       allMovies: 'Semua Film HD',
       explore: 'Jelajahi Drama',
       providers: 'Direktori Provider',
@@ -3599,12 +3685,11 @@ function injectMovieSeoIntoHtml(
       home: 'Home',
       movies: 'Movies',
       related: 'Related Movies & Dramas',
-      subs: 'Indonesian & Multi-Language Subtitles',
       genres: 'Genres',
       director: 'Director',
       cast: 'Cast',
       synopsisHeading: 'Synopsis',
-      watchNow: 'Watch Free Now',
+      watchNow: 'Watch Now',
       allMovies: 'All HD Movies',
       explore: 'Explore Dramas',
       providers: 'All Providers',
@@ -3613,12 +3698,11 @@ function injectMovieSeoIntoHtml(
       home: '首页',
       movies: '电影',
       related: '相关推荐电影与短剧',
-      subs: '支持多语言字幕',
       genres: '类型',
       director: '导演',
       cast: '主演',
       synopsisHeading: '剧情简介',
-      watchNow: '立即免费观看',
+      watchNow: '立即观看',
       allMovies: '全部高清电影',
       explore: '探索短剧',
       providers: '片源平台',
@@ -3627,12 +3711,11 @@ function injectMovieSeoIntoHtml(
       home: 'Trang chủ',
       movies: 'Phim Lẻ',
       related: 'Phim & Phim ngắn Liên quan',
-      subs: 'Phụ đề Đa ngôn ngữ',
       genres: 'Thể loại',
       director: 'Đạo diễn',
       cast: 'Diễn viên',
       synopsisHeading: 'Tóm tắt nội dung',
-      watchNow: 'Xem Miễn Phí Ngay',
+      watchNow: 'Xem Ngay',
       allMovies: 'Tất cả Phim HD',
       explore: 'Khám phá Phim',
       providers: 'Tất cả Nguồn phim',
@@ -3641,12 +3724,11 @@ function injectMovieSeoIntoHtml(
       home: 'Inicio',
       movies: 'Películas',
       related: 'Películas y Dramas Relacionados',
-      subs: 'Subtítulos Multi-idioma',
       genres: 'Géneros',
       director: 'Director',
       cast: 'Reparto',
       synopsisHeading: 'Sinopsis',
-      watchNow: 'Ver Gratis Ahora',
+      watchNow: 'Ver Ahora',
       allMovies: 'Todas las Películas HD',
       explore: 'Explorar Dramas',
       providers: 'Todas las Plataformas',
@@ -3655,12 +3737,11 @@ function injectMovieSeoIntoHtml(
       home: '홈',
       movies: '영화',
       related: '관련 영화 및 숏드라마',
-      subs: '한국어 및 다국어 자막',
       genres: '장르',
       director: '감독',
       cast: '출연',
       synopsisHeading: '줄거리',
-      watchNow: '지금 무료 시청',
+      watchNow: '지금 시청',
       allMovies: '전체 HD 영화',
       explore: '드라마 탐색',
       providers: '전체 플랫폼',
@@ -3669,12 +3750,11 @@ function injectMovieSeoIntoHtml(
       home: 'ホーム',
       movies: '映画',
       related: '関連映画＆ショートドラマ',
-      subs: '日本語・多言語字幕',
       genres: 'ジャンル',
       director: '監督',
       cast: '出演',
       synopsisHeading: 'あらすじ',
-      watchNow: '今すぐ無料視聴',
+      watchNow: '今すぐ視聴',
       allMovies: 'すべてのHD映画',
       explore: 'ドラマを探す',
       providers: '配信元一覧',
@@ -3683,12 +3763,11 @@ function injectMovieSeoIntoHtml(
       home: 'หน้าแรก',
       movies: 'ภาพยนตร์',
       related: 'ภาพยนตร์และซีรีส์ที่เกี่ยวข้อง',
-      subs: 'ซับไตเติ้ลหลายภาษา',
       genres: 'แนวเรื่อง',
       director: 'ผู้กำกับ',
       cast: 'นักแสดง',
       synopsisHeading: 'เรื่องย่อ',
-      watchNow: 'ดูฟรีตอนนี้',
+      watchNow: 'ดูตอนนี้',
       allMovies: 'หนัง HD ทั้งหมด',
       explore: 'สำรวจซีรีส์',
       providers: 'แพลตฟอร์มทั้งหมด',
@@ -3697,12 +3776,11 @@ function injectMovieSeoIntoHtml(
       home: 'Utama',
       movies: 'Filem',
       related: 'Filem & Drama Berkaitan',
-      subs: 'Sari Kata Berbilang Bahasa',
       genres: 'Genre',
       director: 'Pengarah',
       cast: 'Pelakon',
       synopsisHeading: 'Sinopsis',
-      watchNow: 'Tonton Percuma Sekarang',
+      watchNow: 'Tonton Sekarang',
       allMovies: 'Semua Filem HD',
       explore: 'Teroka Drama',
       providers: 'Semua Platform',
@@ -3711,129 +3789,17 @@ function injectMovieSeoIntoHtml(
       home: 'Tahanan',
       movies: 'Mga Pelikula',
       related: 'Kaugnay na Pelikula at Drama',
-      subs: 'Multi-Language Subtitles',
       genres: 'Mga Genre',
       director: 'Direktor',
       cast: 'Mga Artista',
       synopsisHeading: 'Buod',
-      watchNow: 'Panoorin Nang Libre Ngayon',
+      watchNow: 'Panoorin Ngayon',
       allMovies: 'Lahat ng HD Pelikula',
       explore: 'Mag-explore ng Drama',
       providers: 'Lahat ng Platform',
     },
   };
   const mLabels = movieSsrLabels[effectiveLang] || movieSsrLabels.en;
-
-  const movieBreadcrumbs: Array<Record<string, unknown>> = [
-    { '@type': 'ListItem', position: 1, name: mLabels.home, item: `${brandOrigin}/` },
-    { '@type': 'ListItem', position: 2, name: mLabels.movies, item: `${brandOrigin}/movies` },
-    { '@type': 'ListItem', position: 3, name: movie.title, item: canonicalUrl },
-  ];
-  if (isSeries && (isWatchRoute || safeEp > 1)) {
-    movieBreadcrumbs.push({
-      '@type': 'ListItem',
-      position: 4,
-      name: `Episode ${safeEp}`,
-      item: epWatchUrl,
-    });
-  }
-
-  const cleanedMovieCaption = cleanImageCaption(
-    seriesDescription,
-    displayMovieTitle,
-    movieProviderLabel,
-    !isSeries
-  );
-  const verifiedMovieEpNodes =
-    isSeries && episodes.length > 0
-      ? episodes.slice(0, 50).map((ep, idx) => {
-          const epNum = Number(ep.order) || Number(ep.episode) || idx + 1;
-          const epTitleClean = cleanSynopsis(ep.title);
-          return {
-            '@type': 'Episode',
-            episodeNumber: epNum,
-            name: epTitleClean || `${displayMovieTitle} - Episode ${epNum}`,
-            url: `${brandOrigin}/movie/watch/${encodedMovieSlug}${epNum > 1 ? `?ep=${epNum}` : ''}`,
-          };
-        })
-      : [];
-
-  const jsonLd = {
-    '@context': 'https://schema.org',
-    '@graph': [
-      {
-        '@type': 'WebPage',
-        '@id': `${pageCanonicalUrl}#webpage`,
-        url: pageCanonicalUrl,
-        name: pageTitle,
-        description: desc,
-        inLanguage: meta.inLanguage,
-        mainEntity: { '@id': isSeries ? `${canonicalUrl}#tvseries` : `${canonicalUrl}#movie` },
-        primaryImageOfPage: { '@id': `${canonicalUrl}#primaryimage` },
-        breadcrumb: { '@id': `${canonicalUrl}#breadcrumb` },
-      },
-      {
-        '@type': 'ImageObject',
-        '@id': `${canonicalUrl}#primaryimage`,
-        url: ogImage,
-        contentUrl: ogImage,
-        caption: cleanedMovieCaption,
-      },
-      {
-        ...movieSchema,
-        image: { '@id': `${canonicalUrl}#primaryimage` },
-        ...(verifiedMovieEpNodes.length > 0 ? { episode: verifiedMovieEpNodes } : {}),
-      },
-      {
-        '@type': 'BreadcrumbList',
-        '@id': `${canonicalUrl}#breadcrumb`,
-        itemListElement: movieBreadcrumbs,
-      },
-    ],
-  };
-
-  const primaryImg = meta.openGraph.images[0];
-  const resolvedOgImg = buildOgImageEndpointUrl(
-    ogImage,
-    brandOrigin,
-    pageTitle
-  );
-  const ogImageUrl = resolvedOgImg || primaryImg?.url || meta.openGraph.image;
-  const ogSecureUrl = ogImageUrl.replace(/^http:\/\//i, 'https://');
-  const ogImgAlt = primaryImg?.alt || pageTitle;
-
-  const seoHeadBlock = `
-    <title>${escapeHtmlAttr(pageTitle)}</title>
-    <meta name="description" content="${escapeHtmlAttr(desc)}" />
-    <meta name="keywords" content="${escapeHtmlAttr(keywords)}" />
-    <meta name="robots" content="${isWatchRoute ? 'noindex, nofollow' : 'index, follow, max-image-preview:large'}" />
-    <link rel="canonical" href="${escapeHtmlAttr(pageCanonicalUrl)}" />
-${buildHreflangLinksHtml(pageCanonicalUrl)}
-    <meta property="og:site_name" content="KanoDrama" />
-    <meta property="og:locale" content="${escapeHtmlAttr(meta.ogLocale)}" />
-    <meta property="og:type" content="${isSeries && (isWatchRoute || safeEp > 1) ? 'video.episode' : 'video.movie'}" />
-    <meta property="og:title" content="${escapeHtmlAttr(pageTitle)}" />
-    <meta property="og:description" content="${escapeHtmlAttr(desc)}" />
-    <meta property="og:url" content="${escapeHtmlAttr(pageCanonicalUrl)}" />
-    <meta property="og:image" content="${escapeHtmlAttr(ogImageUrl)}" />
-    <meta property="og:image:secure_url" content="${escapeHtmlAttr(ogSecureUrl)}" />
-    <meta property="og:image:type" content="image/jpeg" />
-    <meta property="og:image:width" content="${primaryImg?.width ?? 1200}" />
-    <meta property="og:image:height" content="${primaryImg?.height ?? 630}" />
-    <meta property="og:image:alt" content="${escapeHtmlAttr(ogImgAlt)}" />
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="${escapeHtmlAttr(pageTitle)}" />
-    <meta name="twitter:description" content="${escapeHtmlAttr(desc)}" />
-    <meta name="twitter:image" content="${escapeHtmlAttr(ogImageUrl)}" />
-    <meta name="twitter:url" content="${escapeHtmlAttr(pageCanonicalUrl)}" />
-    <script type="application/ld+json" id="kano-drama-jsonld">${JSON.stringify(
-      jsonLd
-    ).replace(/<\/script>/gi, '<\\/script>')}</script>
-    <script>window.__INITIAL_MOVIE__=${JSON.stringify({
-      movie: { ...movie, slug: movieSlug },
-      episodes,
-    }).replace(/<\/script>/gi, '<\\/script>')};</script>
-  `;
 
   const movieEpLinks =
     isSeries && episodes.length > 0
@@ -3847,7 +3813,7 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
           .join('')}</ul>`
       : '';
   const movieGenreLinks = (
-    movie.genres.length > 0 ? movie.genres.slice(0, 6) : ['Drama']
+    built.genre.length > 0 ? built.genre.slice(0, 6) : []
   )
     .map((g) => {
       const gSlug = slugifyTitle(g);
@@ -3856,14 +3822,10 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
         : escapeHtmlAttr(g);
     })
     .join(' · ');
-  const moviePosterAlt = buildDescriptivePosterAlt(displayMovieTitle, {
-    providerName: movieProviderLabel,
-    isMovie: true,
-  });
   const needsMovieIdSummary = isPredominantlyEnglishDramaMetadata({
     title: cleanMovieBaseTitle,
     description: rawDesc,
-    tags: movie.genres,
+    tags: built.genre,
     area: movie.area,
   });
   const movieIdSummary = needsMovieIdSummary
@@ -3872,13 +3834,14 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
         slug: movieSlug,
         providerName: movieProviderLabel,
         description: rawDesc,
-        genres: movie.genres,
+        genres: built.genre,
         episodeCount: isSeries ? episodes.length : 1,
         year: movie.year,
         area: movie.area,
         director: movie.director,
         cast: movie.actors,
-        isMovie: !isSeries,
+        isMovie: isSingleFilm,
+        hasVerifiedSubIndo: hasVerifiedSub,
       })
     : null;
   const ssrMovieIdSummaryHtml = movieIdSummary
@@ -3897,17 +3860,35 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
           )
           .join('')}</ul></section>`
       : '';
+  const ssrMoviePosterAlt = buildDescriptivePosterAlt(displayMovieTitle, {
+    providerName: movieProviderLabel,
+    isMovie: isSingleFilm,
+  });
+  const ssrMoviePosterHtml = validatedPosterUrl
+    ? `<img itemprop="image" src="${escapeHtmlAttr(validatedPosterUrl)}" alt="${escapeHtmlAttr(ssrMoviePosterAlt)}" width="360" height="540" />`
+    : '';
+  const ssrMovieMetaLine = [
+    movieProviderLabel,
+    movie.quality || '',
+    'duration' in movie && typeof movie.duration === 'string' ? movie.duration : '',
+    movie.year,
+    movie.area,
+    built.subtitle || '',
+  ]
+    .filter((v): v is string => Boolean(v))
+    .map((v) => escapeHtmlAttr(v))
+    .join(' · ');
   const ssrMovieRootHtml = `<main class="max-w-5xl mx-auto px-4 py-8 text-[#FAFAFA]">
     <nav aria-label="Breadcrumb"><a href="${brandOrigin}/">${escapeHtmlAttr(mLabels.home)}</a> / <a href="${brandOrigin}/movies">${escapeHtmlAttr(mLabels.movies)}</a> / <span>${escapeHtmlAttr(displayMovieTitle)}</span></nav>
-    <article itemscope itemtype="${isSeries ? 'https://schema.org/TVSeries' : 'https://schema.org/Movie'}">
-      <img itemprop="image" src="${escapeHtmlAttr(ogImageUrl)}" alt="${escapeHtmlAttr(moviePosterAlt)}" width="360" height="540" />
+    <article itemscope itemtype="${isSingleFilm ? 'https://schema.org/Movie' : 'https://schema.org/TVSeries'}">
+      ${ssrMoviePosterHtml}
       <h1 itemprop="name">${escapeHtmlAttr(displayMovieTitle)}</h1>
-      <p>${[movieProviderLabel, movie.quality || 'HD', 'duration' in movie && typeof movie.duration === 'string' ? movie.duration : '', movie.year, movie.area, mLabels.subs].filter((v): v is string => Boolean(v)).map((v) => escapeHtmlAttr(v)).join(' · ')}</p>
+      <p>${ssrMovieMetaLine}</p>
       ${movieGenreLinks ? `<p>${escapeHtmlAttr(mLabels.genres)}: ${movieGenreLinks}</p>` : ''}
       ${movie.director ? `<p>${escapeHtmlAttr(mLabels.director)}: ${escapeHtmlAttr(movie.director)}</p>` : ''}
       ${movie.actors?.length ? `<p>${escapeHtmlAttr(mLabels.cast)}: ${escapeHtmlAttr(movie.actors.slice(0, 8).join(', '))}</p>` : ''}
       <h2>${escapeHtmlAttr(mLabels.synopsisHeading)}</h2>
-      <p itemprop="description">${escapeHtmlAttr(seriesDescription)}</p>
+      <p itemprop="description">${escapeHtmlAttr(rawDesc || seriesDescription)}</p>
       ${ssrMovieIdSummaryHtml}
       <p><a href="${brandOrigin}${escapeHtmlAttr(watchPath)}">${escapeHtmlAttr(mLabels.watchNow)}</a></p>
       ${movieEpLinks}
@@ -6437,9 +6418,101 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
   });
 
   const ALLOWED_PROXY_HOSTS =
-    /(^|\.)(molatv\.id|assetsy\.de|playcdn\.de|videonode\.de|netshort\.com|dramaboxdb\.com|dramabox\.com|hwztchapter\.com|anyreel\.app|fizzopic\.org|melolostatic\.com|vidivo\.me|shortswave\.com|meloshort\.com|petadrama\.com|wolftv\.online|ibyteimg\.com|bytedrama\.com|bytedance\.com|byteoversea\.com|ibytedtos\.com|toutiaovod\.com|snssdk\.com|kalostv\.com|stardusttv\.cc|stardust-tv\.com|miniepisode\.media|aliyuncs\.com|aliyundrive\.com|ydstatic\.com|cloudfront\.net|my-drama\.tv|kjcdn\.com|drt768\.com|cdreader\.com|blinkdrama\.life|shorttv\.live|wetvinfo\.com|cubetv\.cc|janzhoutec\.com|flareflow\.tv|nsstorage\.space|freeshort\.xyz|toonshort\.com|tqshort\.com|dramadash\.app|cloudflarestream\.com|storyreel\.life|vibeshort\.live|farsunpteltd\.com|mydramawave\.com|tiktokcdn\.com|flextv\.cc|vigloo\.com|idrama\.video|goodshort\.com|crazymaplestudios\.com|joyreels\.com|jinchuanlingyun\.com|cloudonward\.net|iqiyipic\.com|iqiyi\.com|akamaized\.net|b-cdn\.net|bunnycdn\.com|fastly\.net|vimeocdn\.com|googleapis\.com)$/i;
+    /(^|\.)(molatv\.id|assetsy\.de|playcdn\.de|videonode\.de|netshort\.com|dramaboxdb\.com|dramabox\.com|hwztchapter\.com|anyreel\.app|fizzopic\.org|fizzopic\.net|melolostatic\.com|melolo\.com|melolo\.net|vidivo\.me|shortswave\.com|meloshort\.com|petadrama\.com|wolftv\.online|ibyteimg\.com|bytedrama\.com|bytedance\.com|byteoversea\.com|ibytedtos\.com|byteimg\.com|pstatp\.com|bytecdn\.cn|bytegoofy\.com|ttwstatic\.com|bytegecko\.com|byteeffecttos\.com|toutiaovod\.com|snssdk\.com|kalostv\.com|stardusttv\.cc|stardust-tv\.com|miniepisode\.media|aliyuncs\.com|aliyundrive\.com|ydstatic\.com|cloudfront\.net|my-drama\.tv|kjcdn\.com|drt768\.com|cdreader\.com|blinkdrama\.life|shorttv\.live|wetvinfo\.com|cubetv\.cc|janzhoutec\.com|flareflow\.tv|nsstorage\.space|freeshort\.xyz|toonshort\.com|tqshort\.com|dramadash\.app|cloudflarestream\.com|storyreel\.life|vibeshort\.live|farsunpteltd\.com|mydramawave\.com|tiktokcdn\.com|flextv\.cc|vigloo\.com|idrama\.video|goodshort\.com|crazymaplestudios\.com|joyreels\.com|jinchuanlingyun\.com|cloudonward\.net|iqiyipic\.com|iqiyi\.com|akamaized\.net|b-cdn\.net|bunnycdn\.com|fastly\.net|vimeocdn\.com|googleapis\.com)$/i;
   const ALLOWED_HTTP_HOSTS =
-    /(^|\.)(bytedrama\.com|bytedance\.com|iqiyipic\.com|iqiyi\.com)$/i;
+    /(^|\.)(bytedrama\.com|bytedance\.com|iqiyipic\.com|iqiyi\.com|fizzopic\.org|melolostatic\.com|ibyteimg\.com|byteoversea\.com)$/i;
+  const MAX_PROXY_IMAGE_BYTES = 15 * 1024 * 1024;
+
+  const isPrivateOrBlockedProxyHost = (hostname: string): boolean => {
+    const h = hostname.trim().toLowerCase();
+    if (!h) return true;
+    if (
+      h === 'localhost' ||
+      h === '::1' ||
+      h === '[::1]' ||
+      h.endsWith('.local') ||
+      h.endsWith('.internal') ||
+      h.startsWith('127.') ||
+      h.startsWith('10.') ||
+      h.startsWith('192.168.') ||
+      h.startsWith('169.254.') ||
+      h === '0.0.0.0'
+    ) {
+      return true;
+    }
+    const ipv4Match = h.match(/^172\.(\d{1,3})\./);
+    if (ipv4Match) {
+      const second = Number(ipv4Match[1]);
+      if (second >= 16 && second <= 31) return true;
+    }
+    return false;
+  };
+
+  const isPermittedProxyUrl = (candidateUrl: URL): boolean => {
+    const isAllowedProto =
+      candidateUrl.protocol === 'https:' ||
+      (candidateUrl.protocol === 'http:' &&
+        ALLOWED_HTTP_HOSTS.test(candidateUrl.hostname));
+    return (
+      isAllowedProto &&
+      !isPrivateOrBlockedProxyHost(candidateUrl.hostname) &&
+      ALLOWED_PROXY_HOSTS.test(candidateUrl.hostname)
+    );
+  };
+
+  const buildProxyUpstreamHeaders = (
+    targetUrl: URL,
+    req: Request
+  ): Record<string, string> => {
+    const isPlaylistOrVideo = /\.(?:m3u8|mp4|webm|ts|m4s)(?:$|\?)/i.test(
+      targetUrl.pathname
+    );
+    const headers: Record<string, string> = {
+      Accept: isPlaylistOrVideo
+        ? req.get('accept') || '*/*'
+        : 'image/webp,image/png,image/jpeg,image/avif,image/*;q=0.8,*/*;q=0.5',
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    };
+    const rangeHeader = req.get('range');
+    if (rangeHeader) {
+      headers.Range = rangeHeader;
+    }
+    if (targetUrl.hostname.endsWith('cdreader.com')) {
+      headers.Referer = 'https://www.moboreels.com/';
+      headers.Origin = 'https://www.moboreels.com';
+    }
+    return headers;
+  };
+
+  const sendCachedProxyImage = (
+    res: Response,
+    buf: Buffer,
+    contentType: string
+  ) => {
+    res.status(200);
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(buf);
+  };
+
+  const storeProxyHeicCache = (
+    cacheKey: string,
+    buf: Buffer,
+    contentType: string,
+    ttlMs = 30 * 60 * 1000
+  ) => {
+    if (heicCache.size >= 150) {
+      const firstKey = heicCache.keys().next().value;
+      if (firstKey) heicCache.delete(firstKey);
+    }
+    heicCache.set(cacheKey, {
+      buf,
+      contentType,
+      expiresAt: Date.now() + ttlMs,
+    });
+  };
 
   app.get('/api/proxy', async (req: Request, res: Response) => {
     res.setHeader('X-Robots-Tag', 'noindex, nofollow');
@@ -6457,64 +6530,117 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       return;
     }
 
-    const isAllowedProto =
-      parsed.protocol === 'https:' ||
-      (parsed.protocol === 'http:' && ALLOWED_HTTP_HOSTS.test(parsed.hostname));
-
-    if (!isAllowedProto || !ALLOWED_PROXY_HOSTS.test(parsed.hostname)) {
+    if (!isPermittedProxyUrl(parsed)) {
       res.status(403).json({ error: 'Target host is not permitted' });
       return;
     }
 
+    const rawProviderParam =
+      typeof req.query.provider === 'string' ? req.query.provider.trim() : '';
+    const rawBookIdParam =
+      typeof req.query.bookId === 'string' ? req.query.bookId.trim() : '';
+    const safeBookIdParam = /^[a-zA-Z0-9_-]{1,128}$/.test(rawBookIdParam)
+      ? rawBookIdParam
+      : '';
+    const shouldRefreshCover =
+      req.query.refresh === '1' &&
+      Boolean(rawProviderParam) &&
+      Boolean(safeBookIdParam);
+
     const cacheHit = heicCache.get(parsed.toString());
     if (cacheHit && Date.now() < cacheHit.expiresAt) {
-      res.status(200);
-      res.setHeader('Content-Type', 'image/webp');
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.send(cacheHit.buf);
+      sendCachedProxyImage(res, cacheHit.buf, cacheHit.contentType);
       return;
     }
 
-    try {
-      const upstreamHeaders: Record<string, string> = {
-        Accept: req.get('accept') || '*/*',
-      };
-      if (
-        parsed.hostname === 'api.molatv.id' ||
-        parsed.hostname.endsWith('.molatv.id')
-      ) {
-        upstreamHeaders['User-Agent'] =
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-      }
-      const rangeHeader = req.get('range');
-      if (rangeHeader) {
-        upstreamHeaders.Range = rangeHeader;
-      }
-      if (parsed.hostname.endsWith('cdreader.com')) {
-        upstreamHeaders.Referer = 'https://www.moboreels.com/';
-        upstreamHeaders.Origin = 'https://www.moboreels.com';
-      }
-
-      const upstream = await fetch(parsed.toString(), {
+    const fetchAndMaybeConvertImage = async (
+      targetUrl: URL
+    ): Promise<{
+      upstream: globalThis.Response;
+      contentType: string;
+      isM3u8: boolean;
+    }> => {
+      const upstream = await fetch(targetUrl.toString(), {
         method: 'GET',
-        headers: upstreamHeaders,
+        headers: buildProxyUpstreamHeaders(targetUrl, req),
         signal: AbortSignal.timeout(15000),
       });
-
       const contentType =
         upstream.headers.get('content-type') || 'application/octet-stream';
-
       const isM3u8 =
-        parsed.pathname.toLowerCase().endsWith('.m3u8') ||
+        targetUrl.pathname.toLowerCase().endsWith('.m3u8') ||
         contentType.toLowerCase().includes('mpegurl');
+      return { upstream, contentType, isM3u8 };
+    };
+
+    const resolveRecoveredCoverUrl = async (): Promise<URL | null> => {
+      if (!rawProviderParam || !safeBookIdParam) return null;
+      try {
+        const ssrProv = parseSsrProviderName(rawProviderParam);
+        const refreshed = await fetchDramaForSsr(safeBookIdParam, ssrProv);
+        const freshRaw = unwrapProxiedPosterUrl(refreshed.drama?.cover || '');
+        if (!freshRaw || freshRaw === parsed.toString()) return null;
+        const freshUrl = new URL(freshRaw);
+        return isPermittedProxyUrl(freshUrl) ? freshUrl : null;
+      } catch {
+        return null;
+      }
+    };
+
+    try {
+      let activeUrl = parsed;
+      const preExpired =
+        shouldRefreshCover && isExpiredSignedPosterUrl(parsed.toString());
+      if (preExpired) {
+        const recovered = await resolveRecoveredCoverUrl();
+        if (recovered) activeUrl = recovered;
+      }
+
+      let fetched: {
+        upstream: globalThis.Response;
+        contentType: string;
+        isM3u8: boolean;
+      };
+      try {
+        fetched = await fetchAndMaybeConvertImage(activeUrl);
+      } catch (firstErr) {
+        if (rawProviderParam && safeBookIdParam) {
+          const recovered = await resolveRecoveredCoverUrl();
+          if (recovered) {
+            activeUrl = recovered;
+            fetched = await fetchAndMaybeConvertImage(activeUrl);
+          } else {
+            throw firstErr;
+          }
+        } else {
+          throw firstErr;
+        }
+      }
+
+      if (
+        !fetched.upstream.ok &&
+        rawProviderParam &&
+        safeBookIdParam &&
+        activeUrl.toString() === parsed.toString()
+      ) {
+        const recovered = await resolveRecoveredCoverUrl();
+        if (recovered) {
+          const retried = await fetchAndMaybeConvertImage(recovered);
+          if (retried.upstream.ok) {
+            activeUrl = recovered;
+            fetched = retried;
+          }
+        }
+      }
+
+      const { upstream, contentType, isM3u8 } = fetched;
 
       if (upstream.ok && isM3u8) {
         const rawPlaylist = await upstream.text();
         if (rawPlaylist.length > 0) {
           const wrapProxy = (target: string) => {
             try {
-              const abs = new URL(target, parsed.toString()).toString();
+              const abs = new URL(target, activeUrl.toString()).toString();
               return `/api/proxy?url=${encodeURIComponent(abs)}`;
             } catch {
               return target;
@@ -6542,37 +6668,63 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         }
       }
 
-      const isHeic =
-        contentType.toLowerCase().includes('image/heic') ||
-        contentType.toLowerCase().includes('image/heif') ||
-        parsed.pathname.toLowerCase().endsWith('.heic');
+      const lowerCt = contentType.toLowerCase();
+      const lowerPath = activeUrl.pathname.toLowerCase();
+      const maybeHeicOrImageBuffer =
+        lowerCt.includes('image/heic') ||
+        lowerCt.includes('image/heif') ||
+        lowerPath.endsWith('.heic') ||
+        lowerPath.endsWith('.heif') ||
+        (upstream.ok &&
+          (lowerCt.includes('octet-stream') ||
+            lowerCt.startsWith('image/') ||
+            activeUrl.hostname.toLowerCase().includes('fizzopic') ||
+            activeUrl.hostname.toLowerCase().includes('ibyteimg') ||
+            activeUrl.hostname.toLowerCase().includes('melolo')));
 
-      if (upstream.ok && isHeic) {
+      const contentLenHeader = Number(upstream.headers.get('content-length') || 0);
+      if (
+        upstream.ok &&
+        maybeHeicOrImageBuffer &&
+        (!contentLenHeader || contentLenHeader <= MAX_PROXY_IMAGE_BYTES)
+      ) {
         const bodyBuffer = Buffer.from(await upstream.arrayBuffer());
         if (bodyBuffer.length > 0) {
-          try {
-            const webpBuffer = await convertHeicToWebp(bodyBuffer);
-            if (heicCache.size >= 150) {
-              const firstKey = heicCache.keys().next().value;
-              if (firstKey) heicCache.delete(firstKey);
+          const isHeicPayload =
+            lowerCt.includes('image/heic') ||
+            lowerCt.includes('image/heif') ||
+            lowerPath.endsWith('.heic') ||
+            lowerPath.endsWith('.heif') ||
+            isHeicMagicBuffer(bodyBuffer);
+
+          if (isHeicPayload) {
+            try {
+              const converted = await convertHeicForBrowser(bodyBuffer);
+              storeProxyHeicCache(activeUrl.toString(), converted.buf, converted.contentType);
+              if (activeUrl.toString() !== parsed.toString()) {
+                storeProxyHeicCache(
+                  parsed.toString(),
+                  converted.buf,
+                  converted.contentType,
+                  10 * 60 * 1000
+                );
+              }
+              sendCachedProxyImage(res, converted.buf, converted.contentType);
+              return;
+            } catch {
+              const fallbackMime = detectImageMimeType(bodyBuffer);
+              if (fallbackMime) {
+                sendCachedProxyImage(res, bodyBuffer, fallbackMime);
+                return;
+              }
+              res.status(502).json({ error: 'Failed to decode HEIC image for browser' });
+              return;
             }
-            heicCache.set(parsed.toString(), {
-              buf: webpBuffer,
-              expiresAt: Date.now() + 30 * 60 * 1000,
-            });
-            res.status(200);
-            res.setHeader('Content-Type', 'image/webp');
-            res.setHeader('Access-Control-Allow-Origin', '*');
-            res.setHeader('Cache-Control', 'public, max-age=86400');
-            res.send(webpBuffer);
-            return;
-          } catch {
-            res.status(upstream.status);
-            res.setHeader('Content-Type', contentType);
-            res.setHeader('Access-Control-Allow-Origin', '*');
-            res.send(bodyBuffer);
-            return;
           }
+
+          const sniffedMime = detectImageMimeType(bodyBuffer) || contentType;
+          sendCachedProxyImage(res, bodyBuffer, sniffedMime);
+          return;
         }
       }
 
@@ -9428,7 +9580,12 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       const itemsWithBadges = attachLiveBadgesToItems(
         enrichedItems as unknown as CachedDramaItem[],
         statsMap
-      );
+      ).map((item) => ({
+        ...item,
+        cover: toBrowserPosterUrl(item.cover || '', item.provider, {
+          bookId: item.bookId,
+        }),
+      }));
 
       res.json({
         ok: true,
@@ -9524,7 +9681,12 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       const itemsWithBadges = attachLiveBadgesToItems(
         result.items as unknown as CachedDramaItem[],
         statsMap
-      );
+      ).map((item) => ({
+        ...item,
+        cover: toBrowserPosterUrl(item.cover || '', item.provider, {
+          bookId: item.bookId,
+        }),
+      }));
 
       res.json({
         ok: true,
@@ -11024,10 +11186,10 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                   slug: dbResolved.slug,
                   authoritativeSlug: hasCleanDbSlug,
                   cover:
-                    (!live.drama.cover || /\/api\/proxy\b/i.test(live.drama.cover)) &&
-                    cachedCleanCover
-                      ? cachedCleanCover
-                      : live.drama.cover,
+                    live.drama.cover ||
+                    toBrowserPosterUrl(cachedCleanCover, dbProv, {
+                      bookId: dbResolved.dramaId,
+                    }),
                   status: live.drama.status ?? cachedExtra.status,
                   year: live.drama.year ?? cachedExtra.year,
                   area: live.drama.area ?? cachedExtra.area,
@@ -11036,6 +11198,8 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                   seoSummaryId: cachedExtra.seoSummaryId,
                   seoDisambiguator: cachedExtra.seoDisambiguator,
                   hasSubIndo: cachedExtra.hasSubIndo,
+                  subtitle: cachedExtra.subtitle,
+                  subtitles: cachedExtra.subtitles,
                   rating:
                     typeof live.drama.rating === 'number' && live.drama.rating > 0
                       ? live.drama.rating
@@ -11046,7 +11210,9 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                   title: cleanText(cached.title ?? cached.bookName ?? cached.name),
                   slug: dbResolved.slug,
                   authoritativeSlug: hasCleanDbSlug,
-                  cover: cachedCleanCover,
+                  cover: toBrowserPosterUrl(cachedCleanCover, dbProv, {
+                    bookId: dbResolved.dramaId,
+                  }),
                   description: cleanSynopsis(cachedRawDesc),
                   chapterCount: Number(cached.chapterCount) || 1,
                   tags: Array.isArray(cached.tags)

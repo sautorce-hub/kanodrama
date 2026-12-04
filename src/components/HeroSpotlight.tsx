@@ -11,6 +11,7 @@ import {
   slugifyDramaTitle,
 } from '../utils/seo';
 import { DEFAULT_SITE_ORIGIN, formatProviderDisplayName } from '../i18n/helpers';
+import { buildPosterRecoveryUrl, toBrowserPosterUrl } from '../utils/posterUrl';
 import type { DramaItem } from '../types/drama';
 
 interface HeroSpotlightProps {
@@ -33,8 +34,30 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
   const [activeIndex, setActiveIndex] = useState(0);
   const [isPaused, setIsPaused] = useState(false);
   const [failedCovers, setFailedCovers] = useState<Record<string, boolean>>({});
+  const [recoveredCovers, setRecoveredCovers] = useState<Record<string, string>>({});
   const trackRef = useRef<HTMLDivElement>(null);
   const isProgrammaticScrollRef = useRef(false);
+
+  const handleCoverError = useCallback(
+    (coverKey: string, currentSrc: string, item: DramaItem) => {
+      const retryUrl = buildPosterRecoveryUrl(
+        currentSrc,
+        item.provider,
+        item.bookId
+      );
+      if (retryUrl && retryUrl !== currentSrc) {
+        setRecoveredCovers((prev) =>
+          prev[coverKey] === retryUrl ? prev : { ...prev, [coverKey]: retryUrl }
+        );
+        return;
+      }
+      setFailedCovers((prev) => ({
+        ...prev,
+        [coverKey]: true,
+      }));
+    },
+    []
+  );
 
   const scrollToSlide = useCallback(
     (index: number, behavior: ScrollBehavior = 'smooth') => {
@@ -56,14 +79,21 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
 
   useEffect(() => {
     setActiveIndex(0);
+    setFailedCovers({});
+    setRecoveredCovers({});
     if (trackRef.current) {
       trackRef.current.scrollTo({ left: 0, behavior: 'auto' });
     }
   }, [spotlights]);
 
   // Core Web Vitals (LCP): preload the primary hero poster immediately
+  const primaryHeroCover = slides[0]
+    ? toBrowserPosterUrl(slides[0].cover, slides[0].provider, {
+        bookId: slides[0].bookId,
+      })
+    : '';
   useEffect(() => {
-    const primaryCover = slides[0]?.cover;
+    const primaryCover = primaryHeroCover;
     if (!primaryCover || typeof document === 'undefined') return;
     let link = document.head.querySelector<HTMLLinkElement>(
       'link[rel="preload"][data-hero-preload="true"]'
@@ -79,7 +109,7 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
     } else {
       link.href = primaryCover;
     }
-  }, [slides[0]?.cover]);
+  }, [primaryHeroCover]);
 
   useEffect(() => {
     if (slides.length <= 1 || isPaused) return;
@@ -178,7 +208,12 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
         >
           {slides.map((item, idx) => {
             const coverKey = `${item.provider}:${item.bookId}`;
-            const showCover = Boolean(item.cover) && !failedCovers[coverKey];
+            const posterSrc =
+              recoveredCovers[coverKey] ??
+              toBrowserPosterUrl(item.cover, item.provider, {
+                bookId: item.bookId,
+              });
+            const showCover = Boolean(posterSrc) && !failedCovers[coverKey];
             const isSaved = isDramaSaved(item.bookId, item.provider);
             const episodeCount = Math.max(1, item.chapterCount || 1);
             const displayTags = item.tags.filter(Boolean).slice(0, 3);
@@ -193,7 +228,7 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
                   <>
                     {/* Subtle Ambient Color Atmosphere Behind Left Scrim on Desktop */}
                     <img
-                      src={item.cover}
+                      src={posterSrc}
                       alt=""
                       aria-hidden="true"
                       width={360}
@@ -201,18 +236,13 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
                       loading={idx === 0 ? 'eager' : 'lazy'}
                       decoding="async"
                       referrerPolicy="no-referrer"
-                      onError={() =>
-                        setFailedCovers((prev) => ({
-                          ...prev,
-                          [coverKey]: true,
-                        }))
-                      }
+                      onError={() => handleCoverError(coverKey, posterSrc, item)}
                       className="hidden sm:block absolute inset-0 w-full h-full object-cover object-center scale-110 blur-2xl opacity-30 saturate-125 pointer-events-none"
                     />
 
                     {/* Mobile: Full Sharp Portrait Poster */}
                     <img
-                      src={item.cover}
+                      src={posterSrc}
                       alt={buildDescriptivePosterAlt(item.title, {
                         providerName: item.provider,
                         isMovie:
@@ -227,19 +257,14 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
                       decoding="async"
                       fetchPriority={idx === 0 ? 'high' : 'auto'}
                       referrerPolicy="no-referrer"
-                      onError={() =>
-                        setFailedCovers((prev) => ({
-                          ...prev,
-                          [coverKey]: true,
-                        }))
-                      }
+                      onError={() => handleCoverError(coverKey, posterSrc, item)}
                       className="sm:hidden absolute inset-0 w-full h-full object-cover object-top"
                     />
 
                     {/* Desktop: Full-Height Sharp Right-Anchored Artwork Seamlessly Feathered Into Scrim */}
                     <div className="hidden sm:block absolute inset-y-0 right-0 w-[64%] md:w-[58%] lg:w-[54%] overflow-hidden pointer-events-none">
                       <img
-                        src={item.cover}
+                        src={posterSrc}
                         alt={buildDescriptivePosterAlt(item.title, {
                           providerName: item.provider,
                           isMovie:
@@ -254,12 +279,7 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
                         decoding="async"
                         fetchPriority={idx === 0 ? 'high' : 'auto'}
                         referrerPolicy="no-referrer"
-                        onError={() =>
-                          setFailedCovers((prev) => ({
-                            ...prev,
-                            [coverKey]: true,
-                          }))
-                        }
+                        onError={() => handleCoverError(coverKey, posterSrc, item)}
                         className="w-full h-full object-cover object-[center_18%]"
                       />
                       {/* Left-Edge Feather Gradient to Eliminate Any Seam */}

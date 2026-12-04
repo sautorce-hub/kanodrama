@@ -8,6 +8,7 @@ import type {
 } from '../types/drama.ts';
 import {
   getProviderRouteSlug,
+  normalizeMediaProviderName,
   PROVIDER_SLUG_MAP,
 } from '../constants/providerLogos.ts';
 import {
@@ -962,6 +963,113 @@ export function classifyPosterUrl(
   return 'valid';
 }
 
+const STRICT_POSTER_PRIVATE_HOST_RE =
+  /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|::1|\[::1\]|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+)$/i;
+const STRICT_POSTER_172_HOST_RE = /^172\.(\d+)\.\d+\.\d+$/;
+const STRICT_POSTER_PATH_SEGMENT_RE =
+  /(?:^|\/)(?:token|session|sessionid|session_id|api_key|apikey|embed|proxy)(?:\/|$)/i;
+const STRICT_POSTER_QUERY_KEY_RE =
+  /^(?:token|session|sessionid|session_id|api_key|apikey|access_token|auth_key|wssecret|auth|secret|cookie|st|embed|proxy)$/i;
+const STRICT_POSTER_INVALID_PROXY_PATH_RE =
+  /\/api\/(?:stream|mola|lk21\/proxy|lookseries\/proxy)|api\.molatv\.id/i;
+
+export function validateDramaPosterUrl(rawCover: unknown): string | null {
+  if (typeof rawCover !== 'string') return null;
+  let candidate = rawCover.trim();
+  if (!candidate || PLACEHOLDER_ONLY_SYNOPSIS_RE.test(candidate)) return null;
+  if (candidate === '/og-image.jpg' || candidate.endsWith('/og-image.jpg')) {
+    return null;
+  }
+  if (STRICT_POSTER_INVALID_PROXY_PATH_RE.test(candidate)) {
+    return null;
+  }
+
+  // Unwrap valid /api/proxy?url= or /api/og?url= wrappers; reject bare or broken proxies
+  for (let depth = 0; depth < 2; depth += 1) {
+    const looksLikeWrapper =
+      candidate.startsWith('/api/proxy') ||
+      candidate.startsWith('/api/og') ||
+      /\/api\/(?:proxy|og)(?:[/?#]|$)/i.test(candidate) ||
+      /(?:^|\/)proxy(?:[/?#]|$)/i.test(candidate);
+    if (!looksLikeWrapper) break;
+    try {
+      const parsedWrapper = new URL(candidate, DEFAULT_SITE_ORIGIN);
+      const isAllowedWrapper =
+        parsedWrapper.pathname === '/api/proxy' ||
+        parsedWrapper.pathname === '/api/og';
+      if (!isAllowedWrapper) return null;
+      const inner = parsedWrapper.searchParams.get('url')?.trim() || '';
+      if (
+        !inner ||
+        inner === '/og-image.jpg' ||
+        inner.endsWith('/og-image.jpg') ||
+        STRICT_POSTER_INVALID_PROXY_PATH_RE.test(inner)
+      ) {
+        return null;
+      }
+      candidate = inner;
+    } catch {
+      return null;
+    }
+  }
+
+  if (candidate.startsWith('//')) {
+    candidate = `https:${candidate}`;
+  } else if (candidate.startsWith('/')) {
+    if (candidate.startsWith('/api/') || candidate.startsWith('/proxy')) {
+      return null;
+    }
+    candidate = `${DEFAULT_SITE_ORIGIN}${candidate}`;
+  }
+
+  const category = classifyPosterUrl(candidate);
+  if (category !== 'valid') {
+    return null;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return null;
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (
+    !host ||
+    STRICT_POSTER_PRIVATE_HOST_RE.test(host) ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    LEGACY_SLUGS_BRAND_RE.test(host)
+  ) {
+    return null;
+  }
+  const m172 = host.match(STRICT_POSTER_172_HOST_RE);
+  if (m172) {
+    const second = Number(m172[1]);
+    if (second >= 16 && second <= 31) return null;
+  }
+
+  if (STRICT_POSTER_PATH_SEGMENT_RE.test(parsed.pathname)) {
+    return null;
+  }
+  for (const key of parsed.searchParams.keys()) {
+    if (STRICT_POSTER_QUERY_KEY_RE.test(key.trim())) {
+      return null;
+    }
+  }
+
+  if (parsed.protocol === 'http:') {
+    return `${DEFAULT_SITE_ORIGIN}/api/og?url=${encodeURIComponent(parsed.toString())}`;
+  }
+
+  return parsed.toString();
+}
+
 export type DuplicateTitleCategory =
   | 'identical_duplicate'
   | 'distinct_same_title'
@@ -1227,10 +1335,37 @@ export function detectDuplicateOrWeakMetadata(
 
 export function hasVerifiedSubIndoLabel(drama: {
   hasSubIndo?: boolean;
+  subtitle?: string | boolean | null;
+  subtitles?: string[] | string | null;
   title?: string;
   tags?: string[];
+  genres?: string[];
+  genre?: string[];
 }): boolean {
-  if (typeof drama.hasSubIndo === 'boolean') return drama.hasSubIndo;
+  if (drama.hasSubIndo === false || drama.subtitle === false) return false;
+  if (drama.hasSubIndo === true || drama.subtitle === true) return true;
+
+  const negSubRe =
+    /^(?:none|no|false|unknown|unverified|unavailable|belum\s+tersedia|n\/a|na|-)$/i;
+  const posSubRe =
+    /\b(?:sub\s*indo|subtitle\s*indonesia|indonesia(?:n)?|indo\s*sub|dub\s*indo|dubbing\s*indonesia|dubbed\s*indonesia)\b|^id$/i;
+
+  if (typeof drama.subtitle === 'string') {
+    const cleanSub = drama.subtitle.trim();
+    if (!cleanSub || negSubRe.test(cleanSub)) return false;
+    if (posSubRe.test(cleanSub)) return true;
+  }
+
+  if (Array.isArray(drama.subtitles)) {
+    for (const entry of drama.subtitles) {
+      const s = String(entry || '').trim();
+      if (s && !negSubRe.test(s) && posSubRe.test(s)) return true;
+    }
+  } else if (typeof drama.subtitles === 'string') {
+    const s = drama.subtitles.trim();
+    if (s && !negSubRe.test(s) && posSubRe.test(s)) return true;
+  }
+
   const cleanTitle = cleanSeoDescription(drama.title || '');
   if (
     /\b(?:sub\s*indo|subtitle\s*indonesia|indo\s*sub|dub\s*indo|dubbing\s*indonesia)\b/i.test(
@@ -1239,40 +1374,137 @@ export function hasVerifiedSubIndoLabel(drama: {
   ) {
     return true;
   }
-  const tagStr = (drama.tags || []).join(' ');
+  const allTags = [
+    ...(drama.tags || []),
+    ...(drama.genres || []),
+    ...(drama.genre || []),
+  ].join(' ');
   return /\b(?:sub\s*indo|subtitle\s*indonesia|indo\s*sub|dub\s*indo|dubbing\s*indonesia|dubbed\s*indonesia)\b/i.test(
-    tagStr
+    allTags
   );
 }
 
+export function resolveVerifiedSubtitleLabel(drama: {
+  hasSubIndo?: boolean;
+  subtitle?: string | boolean | null;
+  subtitles?: string[] | string | null;
+  title?: string;
+  tags?: string[];
+  genres?: string[];
+  genre?: string[];
+}): string | null {
+  if (!hasVerifiedSubIndoLabel(drama)) return null;
+  if (typeof drama.subtitle === 'string') {
+    const clean = cleanSeoDescription(drama.subtitle);
+    if (clean) return clean;
+  }
+  return 'Subtitle Indonesia';
+}
+
+export interface DramaMetaInput {
+  bookId?: string;
+  id?: string;
+  title?: string;
+  slug?: string;
+  authoritativeSlug?: boolean;
+  provider?: MediaProviderName | string;
+  providerSlug?: string;
+  cover?: string;
+  poster?: string;
+  coverHz?: string;
+  description?: string | null;
+  synopsis?: string | null;
+  seoSummaryId?: string | null;
+  seoDisambiguator?: string | null;
+  tags?: string[];
+  genres?: string[];
+  genre?: string[];
+  subtitle?: string | boolean | null;
+  subtitles?: string[] | string | null;
+  hasSubIndo?: boolean;
+  status?: string;
+  chapterCount?: number;
+  episodeCount?: number;
+  episodes?: Array<unknown>;
+  year?: string | number;
+  area?: string;
+  director?: string;
+  protagonist?: string;
+  actors?: string[];
+  mediaType?: 'drama' | 'movie';
+  type?: 'movie' | 'series';
+  app?: 'lk21' | 'lookseries';
+  disambiguator?: string;
+  lang?: LanguageCode;
+}
+
+export interface BuiltDramaMetaTags {
+  title: string;
+  description: string;
+  canonicalUrl: string;
+  imageUrl: string | null;
+  imageAlt: string;
+  provider: string;
+  genre: string[];
+  subtitle: string | null;
+  episodeCount: number | null;
+}
+
+function cleanMetaTitleInput(rawTitle: unknown, fallback = 'Drama Pilihan'): string {
+  const rawStr = typeof rawTitle === 'string' ? rawTitle : '';
+  const cleaned = cleanSeoDescription(rawStr) || stripLeadingWatchPrefix(rawStr);
+  const withoutBrand = cleaned
+    .replace(/\s*\|\s*Sinopsis dan Episode\s*\|\s*KanoDrama\s*$/i, '')
+    .replace(/\s*\|\s*KanoDrama\s*$/i, '')
+    .trim();
+  return withoutBrand || fallback;
+}
+
 export function generateUniqueTitle(
-  drama: Partial<DramaItem> & { title: string; disambiguator?: string },
+  drama: Omit<
+    Partial<DramaItem>,
+    'description' | 'seoSummaryId' | 'seoDisambiguator' | 'year' | 'provider' | 'status'
+  > &
+    Partial<DramaMetaInput> & {
+      title: string;
+    },
   lang?: LanguageCode,
   originUrl: string = DEFAULT_SITE_ORIGIN
 ): string {
-  const cleanTitle = cleanSeoDescription(drama.title) || drama.title || 'Short Drama';
-  const epCount =
-    typeof drama.chapterCount === 'number' && Number.isFinite(drama.chapterCount) && drama.chapterCount > 1
-      ? Math.floor(drama.chapterCount)
-      : 1;
   const isMovie =
     drama.mediaType === 'movie' ||
+    drama.type === 'movie' ||
     drama.provider === 'LK21' ||
-    drama.provider === 'LookSeries';
-  const effectiveLang = lang ?? detectLanguageFromContent(drama, 'id');
+    drama.provider === 'LookSeries' ||
+    drama.app === 'lk21' ||
+    drama.app === 'lookseries';
+  const cleanTitle = cleanMetaTitleInput(
+    drama.title,
+    isMovie ? 'Film Pilihan' : 'Drama Pilihan'
+  );
+  const epCount =
+    typeof drama.chapterCount === 'number' &&
+    Number.isFinite(drama.chapterCount) &&
+    drama.chapterCount > 0
+      ? Math.floor(drama.chapterCount)
+      : 0;
+  const effectiveLang: LanguageCode = lang ?? 'id';
   const rawDisambiguator = cleanSeoDescription(
     drama.disambiguator || drama.seoDisambiguator || ''
   );
   const baseDisplayTitle = isMovie
-    ? formatMovieDisplayTitle(cleanTitle, drama.year)
+    ? formatMovieDisplayTitle(cleanTitle, drama.year ? String(drama.year) : undefined)
     : cleanTitle;
   const displayTitle =
     rawDisambiguator &&
     !baseDisplayTitle.toLowerCase().includes(rawDisambiguator.toLowerCase())
       ? `${baseDisplayTitle} (${rawDisambiguator})`
       : baseDisplayTitle;
+  const normalizedProv = drama.provider
+    ? normalizeMediaProviderName(drama.provider)
+    : undefined;
   const path = drama.bookId
-    ? getDramaPath(drama.bookId, cleanTitle, drama.provider, drama.slug)
+    ? getDramaPath(drama.bookId, cleanTitle, normalizedProv, drama.slug)
     : `/dramaboxv2/detail/${slugifyDramaTitle(cleanTitle)}`;
   const meta = generateMetadata({
     page: isMovie ? 'movie' : 'drama',
@@ -1281,76 +1513,280 @@ export function generateUniqueTitle(
     pathname: path,
     title: displayTitle,
     providerName: drama.provider,
-    episodeCount: epCount,
-    tags: drama.tags || [],
+    episodeCount: epCount > 0 ? epCount : undefined,
+    tags: drama.tags || drama.genres || drama.genre || [],
     hasVerifiedSubIndo: hasVerifiedSubIndoLabel(drama),
   });
   return meta.title;
 }
 
 export function generateUniqueMetaDescription(
-  drama: Partial<DramaItem> & { title: string; disambiguator?: string },
+  drama: Omit<
+    Partial<DramaItem>,
+    'description' | 'seoSummaryId' | 'seoDisambiguator' | 'year' | 'provider' | 'status'
+  > &
+    Partial<DramaMetaInput> & { title: string; disambiguator?: string },
   lang?: LanguageCode,
   originUrl: string = DEFAULT_SITE_ORIGIN
 ): string {
-  const cleanTitle = cleanSeoDescription(drama.title) || drama.title || 'Short Drama';
-  const epCount =
-    typeof drama.chapterCount === 'number' && Number.isFinite(drama.chapterCount) && drama.chapterCount > 1
-      ? Math.floor(drama.chapterCount)
-      : 1;
   const isMovie =
     drama.mediaType === 'movie' ||
+    drama.type === 'movie' ||
     drama.provider === 'LK21' ||
-    drama.provider === 'LookSeries';
-  const effectiveLang = lang ?? detectLanguageFromContent(drama, 'id');
+    drama.provider === 'LookSeries' ||
+    drama.app === 'lk21' ||
+    drama.app === 'lookseries';
+  const cleanTitle = cleanMetaTitleInput(
+    drama.title,
+    isMovie ? 'Film Pilihan' : 'Drama Pilihan'
+  );
+  const epCount =
+    (Array.isArray(drama.episodes) && drama.episodes.length > 0
+      ? drama.episodes.length
+      : 0) ||
+    (typeof drama.chapterCount === 'number' &&
+    Number.isFinite(drama.chapterCount) &&
+    drama.chapterCount > 0
+      ? Math.floor(drama.chapterCount)
+      : 0) ||
+    (typeof drama.episodeCount === 'number' &&
+    Number.isFinite(drama.episodeCount) &&
+    drama.episodeCount > 0
+      ? Math.floor(drama.episodeCount)
+      : 0);
+  const effectiveLang: LanguageCode = lang ?? 'id';
   const rawDisambiguator = cleanSeoDescription(
     drama.disambiguator || drama.seoDisambiguator || ''
   );
-  const cleanRaw = cleanSynopsis(drama.description);
-  const factualDesc =
-    cleanRaw ||
-    resolveFactualSynopsisFallback({
-      title: cleanTitle,
-      rawDescription: drama.description,
-      providerName: drama.provider,
-      tags: drama.tags,
-      episodeCount: epCount,
-      year: drama.year,
-      area: drama.area,
-      status: drama.status,
-      isMovie,
-      lang: effectiveLang,
-    }).synopsis;
-  const disambigTag = rawDisambiguator ? ` (${rawDisambiguator})` : '';
+  const cleanedSummaryId = cleanSynopsis(drama.seoSummaryId);
+  const cleanedRawSynopsis = cleanSynopsis(drama.description ?? drama.synopsis);
+  const combinedTags = Array.from(
+    new Set(
+      [
+        ...(drama.tags || []),
+        ...(drama.genres || []),
+        ...(drama.genre || []),
+      ]
+        .map((t) => cleanSeoDescription(String(t || '')))
+        .filter(Boolean)
+    )
+  );
+  const hasVerifiedSub = hasVerifiedSubIndoLabel({
+    hasSubIndo: drama.hasSubIndo,
+    subtitle: drama.subtitle,
+    subtitles: drama.subtitles,
+    title: cleanTitle,
+    tags: combinedTags,
+  });
+
+  const normalizedProv = drama.provider
+    ? normalizeMediaProviderName(drama.provider)
+    : undefined;
   const path = drama.bookId
-    ? getDramaPath(drama.bookId, cleanTitle, drama.provider, drama.slug)
+    ? getDramaPath(drama.bookId, cleanTitle, normalizedProv, drama.slug)
     : `/dramaboxv2/detail/${slugifyDramaTitle(cleanTitle)}`;
   const meta = generateMetadata({
     page: isMovie ? 'movie' : 'drama',
     lang: effectiveLang,
     origin: originUrl,
     pathname: path,
-    title: isMovie ? formatMovieDisplayTitle(cleanTitle, drama.year) : cleanTitle,
-    description: factualDesc,
+    title: isMovie
+      ? formatMovieDisplayTitle(cleanTitle, drama.year ? String(drama.year) : undefined)
+      : cleanTitle,
+    description: cleanedRawSynopsis || undefined,
+    seoSummaryId: cleanedSummaryId || undefined,
+    status: cleanSeoDescription(drama.status || '') || undefined,
     providerName: drama.provider,
-    episodeCount: epCount,
-    tags: drama.tags || [],
-    hasVerifiedSubIndo: hasVerifiedSubIndoLabel(drama),
+    episodeCount: epCount > 0 ? epCount : undefined,
+    tags: combinedTags,
+    hasVerifiedSubIndo: hasVerifiedSub,
   });
+
+  let finalDesc = meta.description;
   if (
-    disambigTag &&
-    !meta.description.toLowerCase().includes(rawDisambiguator.toLowerCase())
+    rawDisambiguator &&
+    !finalDesc.toLowerCase().includes(rawDisambiguator.toLowerCase())
   ) {
+    const disambigTag = ` (${rawDisambiguator})`;
     const budget = Math.max(40, 159 - disambigTag.length);
-    let base = meta.description.replace(/[.!?]+$/, '');
+    let base = finalDesc.replace(/[.!?]+$/, '');
     if (base.length > budget) {
       const slice = base.slice(0, budget);
       const cutAt = slice.lastIndexOf(' ');
-      base = (cutAt >= 30 ? slice.slice(0, cutAt) : slice).replace(/[,:;.\-–—\s]+$/, '');
+      base = (cutAt >= 30 ? slice.slice(0, cutAt) : slice).replace(
+        /[,:;.\-–—\s]+$/,
+        ''
+      );
     }
-    return `${base}${disambigTag}.`;
+    finalDesc = `${base}${disambigTag}.`;
   }
-  return meta.description;
+  return finalDesc;
+}
+
+export function buildDramaMetaTags(
+  drama: DramaMetaInput,
+  requestUrl: string = DEFAULT_SITE_ORIGIN
+): BuiltDramaMetaTags {
+  let reqProvSlug = '';
+  let reqSlug = '';
+  if (requestUrl && typeof requestUrl === 'string') {
+    try {
+      const parsedReq = new URL(requestUrl, DEFAULT_SITE_ORIGIN);
+      const reqMatch = parsedReq.pathname.match(
+        /^\/([^/]+)\/(?:detail|watch)\/([^/?#]+)/i
+      );
+      if (reqMatch) {
+        reqProvSlug = decodeURIComponent(reqMatch[1]).trim().toLowerCase();
+        reqSlug = decodeURIComponent(reqMatch[2]).trim().toLowerCase();
+      }
+    } catch {
+      // Ignore malformed requestUrl
+    }
+  }
+
+  const rawProv = String(
+    drama.provider ||
+      (drama.app === 'lookseries'
+        ? 'LookSeries'
+        : drama.app === 'lk21'
+          ? 'LK21'
+          : '') ||
+      drama.providerSlug ||
+      reqProvSlug ||
+      'DramaBoxV2'
+  ).trim();
+  const isMovieProvider =
+    rawProv.toUpperCase() === 'LK21' ||
+    rawProv.toUpperCase() === 'LOOKSERIES' ||
+    rawProv.toLowerCase() === 'movie' ||
+    rawProv.toLowerCase() === 'movies' ||
+    drama.mediaType === 'movie' ||
+    drama.type === 'movie' ||
+    drama.app === 'lk21' ||
+    drama.app === 'lookseries';
+  const normalizedProvider: MediaProviderName =
+    rawProv.toLowerCase() === 'lookseries' ||
+    drama.app === 'lookseries' ||
+    (isMovieProvider && /^ls-/i.test(String(drama.slug || reqSlug)))
+      ? 'LookSeries'
+      : isMovieProvider
+        ? 'LK21'
+        : normalizeMediaProviderName(rawProv);
+  const providerSlug = isMovieProvider
+    ? 'movie'
+    : getProviderRouteSlug(normalizedProvider);
+  const providerDisplay = formatProviderDisplayName(normalizedProvider);
+
+  const cleanTitle = cleanMetaTitleInput(
+    drama.title,
+    isMovieProvider ? 'Film Pilihan' : 'Drama Pilihan'
+  );
+  const rawSlug = String(drama.slug || reqSlug || '')
+    .split(/[?#]/)[0]
+    .trim()
+    .toLowerCase();
+  const hasValidAuthoritativeSlug =
+    Boolean(drama.authoritativeSlug) &&
+    Boolean(rawSlug) &&
+    !RESERVED_DRAMA_SLUGS.has(rawSlug) &&
+    !/[\s/?#\\<>%"'`]/.test(rawSlug) &&
+    !LEGACY_SLUGS_BRAND_RE.test(rawSlug) &&
+    !hasStrictLegacyProviderIdSuffix(rawSlug);
+  const canonicalSlug = hasValidAuthoritativeSlug
+    ? rawSlug
+    : resolveCanonicalDramaSlug({
+        title: cleanTitle,
+        slug: rawSlug,
+        bookId: drama.bookId || drama.id,
+        provider: normalizedProvider,
+      });
+  const canonicalUrl = `${DEFAULT_SITE_ORIGIN}/${providerSlug}/detail/${encodeURIComponent(canonicalSlug)}`;
+
+  const imageUrl = validateDramaPosterUrl(
+    drama.poster || drama.cover || drama.coverHz || ''
+  );
+  const imageAlt = imageUrl ? `Poster ${cleanTitle}` : '';
+
+  const genre = Array.from(
+    new Set(
+      [
+        ...(drama.tags || []),
+        ...(drama.genres || []),
+        ...(drama.genre || []),
+      ]
+        .map((g) => cleanSeoDescription(String(g || '')))
+        .filter(Boolean)
+    )
+  );
+  const subtitle = resolveVerifiedSubtitleLabel({
+    hasSubIndo: drama.hasSubIndo,
+    subtitle: drama.subtitle,
+    subtitles: drama.subtitles,
+    title: cleanTitle,
+    tags: genre,
+  });
+
+  const rawEpCount =
+    (Array.isArray(drama.episodes) && drama.episodes.length > 0
+      ? drama.episodes.length
+      : 0) ||
+    (typeof drama.chapterCount === 'number' &&
+    Number.isFinite(drama.chapterCount) &&
+    drama.chapterCount > 0
+      ? Math.floor(drama.chapterCount)
+      : 0) ||
+    (typeof drama.episodeCount === 'number' &&
+    Number.isFinite(drama.episodeCount) &&
+    drama.episodeCount > 0
+      ? Math.floor(drama.episodeCount)
+      : 0);
+  const episodeCount = rawEpCount > 0 ? rawEpCount : null;
+
+  const title = generateUniqueTitle(
+    {
+      ...drama,
+      title: cleanTitle,
+      slug: canonicalSlug,
+      bookId: drama.bookId || drama.id || canonicalSlug,
+      provider: normalizedProvider,
+      mediaType: isMovieProvider ? 'movie' : 'drama',
+      chapterCount: episodeCount ?? undefined,
+      tags: genre,
+      hasSubIndo: Boolean(subtitle),
+    },
+    'id',
+    DEFAULT_SITE_ORIGIN
+  );
+
+  const description = generateUniqueMetaDescription(
+    {
+      ...drama,
+      title: cleanTitle,
+      slug: canonicalSlug,
+      bookId: drama.bookId || drama.id || canonicalSlug,
+      provider: normalizedProvider,
+      mediaType: isMovieProvider ? 'movie' : 'drama',
+      description: drama.description ?? drama.synopsis ?? '',
+      seoSummaryId: drama.seoSummaryId ?? undefined,
+      chapterCount: episodeCount ?? undefined,
+      tags: genre,
+      hasSubIndo: Boolean(subtitle),
+    },
+    'id',
+    DEFAULT_SITE_ORIGIN
+  );
+
+  return {
+    title,
+    description,
+    canonicalUrl,
+    imageUrl,
+    imageAlt,
+    provider: providerDisplay,
+    genre,
+    subtitle,
+    episodeCount,
+  };
 }
 
 function isGenericEpisodeLabel(rawTitle: string, episodeNumber: number): boolean {
@@ -1865,62 +2301,54 @@ export const generateSeoSummaryId = buildUniqueIndonesianDetailSummary;
 
 export function buildDramaSeoMetadata(
   drama: DramaItem,
-  originUrl: string,
+  originUrl: string = DEFAULT_SITE_ORIGIN,
   lang?: LanguageCode
 ) {
-  const cleanOrigin = originUrl.replace(/\/$/, '');
-  const path = getDramaPath(drama.bookId, drama.title, drama.provider, drama.slug);
-  const epCount = Math.max(1, drama.chapterCount || 1);
+  const effectiveLang: LanguageCode = lang ?? 'id';
+  const built = buildDramaMetaTags(drama, originUrl);
   const isMovie =
     drama.mediaType === 'movie' ||
     drama.provider === 'LK21' ||
     drama.provider === 'LookSeries';
-  const effectiveLang = lang ?? detectLanguageFromContent(drama, 'id');
-  const rawDesc =
-    cleanSeoDescription(drama.description) ||
-    buildDramaFallbackDescription({
-      title: drama.title,
-      providerName: drama.provider,
-      episodeCount: epCount,
-      isMovie,
-      lang: effectiveLang,
-      tags: drama.tags,
-    });
+  const cleanTitle = cleanMetaTitleInput(
+    drama.title,
+    isMovie ? 'Film Pilihan' : 'Drama Pilihan'
+  );
   const disambig = cleanSeoDescription(drama.seoDisambiguator || '');
   const baseDisplayTitle = isMovie
-    ? formatMovieDisplayTitle(drama.title, drama.year)
-    : drama.title;
+    ? formatMovieDisplayTitle(cleanTitle, drama.year)
+    : cleanTitle;
   const displayTitle =
     disambig && !baseDisplayTitle.toLowerCase().includes(disambig.toLowerCase())
       ? `${baseDisplayTitle} (${disambig})`
       : baseDisplayTitle;
+  const path = built.canonicalUrl.replace(/^https?:\/\/[^/]+/, '');
+  const hasVerifiedSub = Boolean(built.subtitle);
+  const cleanOrigin = (originUrl || DEFAULT_SITE_ORIGIN).replace(/\/+$/, '');
   const meta = generateMetadata({
     page: isMovie ? 'movie' : 'drama',
     lang: effectiveLang,
     origin: cleanOrigin,
     pathname: path,
     title: displayTitle,
-    description: rawDesc,
+    description: cleanSynopsis(drama.description) || undefined,
+    seoSummaryId: cleanSynopsis(drama.seoSummaryId) || undefined,
+    status: cleanSeoDescription(drama.status || '') || undefined,
     providerName: drama.provider,
-    episodeCount: epCount,
-    tags: drama.tags,
-    hasVerifiedSubIndo: typeof drama.hasSubIndo === 'boolean' ? drama.hasSubIndo : undefined,
-    image: toAbsoluteOgImage(drama.cover, cleanOrigin),
+    episodeCount: built.episodeCount ?? undefined,
+    tags: built.genre,
+    hasVerifiedSubIndo: hasVerifiedSub,
+    image: built.imageUrl || undefined,
+    imageAlt: built.imageAlt || undefined,
+    directImageUrl: true,
     keywords: [
-      drama.title,
-      effectiveLang === 'id'
-        ? drama.hasSubIndo === false
-          ? `Nonton ${drama.title} HD`
-          : `Nonton ${drama.title} Sub Indo`
-        : `Watch ${drama.title} HD online`,
-      effectiveLang === 'id'
-        ? `Watch ${drama.title} Online`
-        : drama.hasSubIndo === false
-          ? `Nonton ${drama.title} HD`
-          : `Nonton ${drama.title} Sub Indo`,
+      cleanTitle,
+      ...(hasVerifiedSub
+        ? [`Nonton ${cleanTitle} Sub Indo`, `Streaming ${cleanTitle} Subtitle Indonesia`]
+        : [`Sinopsis ${cleanTitle}`, `Nonton ${cleanTitle} HD`]),
       'KanoDrama',
-      formatProviderDisplayName(drama.provider),
-      ...drama.tags,
+      built.provider,
+      ...built.genre,
       ...(drama.year ? [String(drama.year)] : []),
       ...(drama.area ? [drama.area] : []),
       ...(drama.director ? [drama.director] : []),
@@ -1931,16 +2359,19 @@ export function buildDramaSeoMetadata(
   });
 
   return {
-    title: meta.title,
-    description: meta.description,
+    title: effectiveLang === 'id' ? built.title : meta.title,
+    description: effectiveLang === 'id' ? built.description : meta.description,
     keywords: meta.keywords,
-    canonicalUrl: meta.canonicalUrl,
-    image: meta.image,
+    canonicalUrl: built.canonicalUrl,
+    image: built.imageUrl || '',
+    imageAlt: built.imageAlt,
+    openGraph: meta.openGraph,
+    twitter: meta.twitter,
   };
 }
 
 export function buildDramaJsonLd(
-  drama: DramaItem,
+  drama: DramaItem | DramaMetaInput,
   episodes: EpisodeItem[],
   _originUrl: string,
   episodeNumber = 1,
@@ -1948,66 +2379,72 @@ export function buildDramaJsonLd(
 ) {
   const brandOrigin = DEFAULT_SITE_ORIGIN;
   const safeEpisodeNumber = Math.max(1, Math.floor(Number(episodeNumber) || 1));
-  const detailPath = getDramaPath(
-    drama.bookId,
-    drama.title,
-    drama.provider,
-    drama.slug
+  const metaInput = drama as DramaMetaInput;
+  const built = buildDramaMetaTags(metaInput, brandOrigin);
+  const dramaUrl = built.canonicalUrl;
+  const dramaTitle = cleanMetaTitleInput(metaInput.title, 'Drama Pilihan');
+  const rawSlug = dramaUrl.split('/detail/')[1] || slugifyDramaTitle(dramaTitle);
+  const provSlug = getProviderRouteSlug(
+    (metaInput.provider as MediaProviderName) || 'DramaBoxV2'
   );
-  const watchPath = getWatchPath(
-    drama.bookId,
-    drama.title,
-    drama.provider,
-    drama.slug,
-    safeEpisodeNumber
-  );
-  const dramaUrl = `${brandOrigin}${detailPath}`;
-  const epWatchUrl = `${brandOrigin}${watchPath}`;
-  const episodeCount = Math.max(1, episodes.length, drama.chapterCount || 1);
-  const coverImage = buildOgImageEndpointUrl(drama.cover, brandOrigin, drama.title);
+  const epWatchUrl = `${brandOrigin}/${provSlug}/watch/${rawSlug}${safeEpisodeNumber > 1 ? `?ep=${safeEpisodeNumber}` : ''}`;
+
+  const factualEpCount =
+    episodes.length > 0
+      ? episodes.length
+      : built.episodeCount && built.episodeCount > 0
+        ? built.episodeCount
+        : 0;
 
   const isMovie =
-    drama.mediaType === 'movie' ||
-    drama.provider === 'LK21' ||
-    drama.provider === 'LookSeries';
-  const isSingleMovie = isMovie && episodeCount <= 1 && safeEpisodeNumber <= 1;
+    metaInput.mediaType === 'movie' ||
+    metaInput.type === 'movie' ||
+    metaInput.provider === 'LK21' ||
+    metaInput.provider === 'LookSeries' ||
+    metaInput.app === 'lk21' ||
+    metaInput.app === 'lookseries';
+  const isSingleMovie =
+    isMovie &&
+    metaInput.type !== 'series' &&
+    factualEpCount <= 1 &&
+    safeEpisodeNumber <= 1;
 
-  const activeEpisode = episodes.find(
-    (ep) => Number(ep.episodeNumber) === safeEpisodeNumber
-  );
-  const { seriesDescription } = resolveDramaSeoDescriptionFields({
-    title: drama.title,
-    rawDescription: drama.description,
-    episodeNumber: safeEpisodeNumber,
-    episodeCount,
-    episodeTitle: activeEpisode?.title,
-    isMovie,
-    lang,
-    tags: drama.tags,
-  });
+  const validatedCoverImage = built.imageUrl;
+  const cleanedRawSynopsis =
+    cleanSynopsis(metaInput.seoSummaryId) ||
+    cleanSynopsis(metaInput.description ?? metaInput.synopsis) ||
+    built.description;
 
-  const actorList = drama.protagonist
-    ? drama.protagonist
-        .split(',')
-        .map((name) => name.trim())
-        .filter(Boolean)
-        .map((name) => ({
-          '@type': 'Person',
-          name,
-        }))
-    : [];
+  const rawProtagonist =
+    typeof metaInput.protagonist === 'string' && metaInput.protagonist.trim()
+      ? metaInput.protagonist.split(',').map((s) => s.trim()).filter(Boolean)
+      : Array.isArray(metaInput.actors)
+        ? metaInput.actors.map((s) => String(s || '').trim()).filter(Boolean)
+        : [];
+  const actorList = rawProtagonist.map((name) => ({
+    '@type': 'Person',
+    name,
+  }));
 
-  const provSlug = getProviderRouteSlug(drama.provider);
   const isId = lang === 'id';
   const breadcrumbItems: Array<Record<string, unknown>> = [
-    { '@type': 'ListItem', position: 1, name: isId ? 'Beranda' : 'Home', item: `${brandOrigin}/` },
+    {
+      '@type': 'ListItem',
+      position: 1,
+      name: isId ? 'Beranda' : 'Home',
+      item: `${brandOrigin}/`,
+    },
     {
       '@type': 'ListItem',
       position: 2,
-      name: isMovie ? (isId ? 'Film HD' : 'Movies') : formatProviderDisplayName(drama.provider),
+      name: isMovie
+        ? isId
+          ? 'Film HD'
+          : 'Movies'
+        : built.provider || formatProviderDisplayName(drama.provider),
       item: `${brandOrigin}/${isMovie ? 'movies' : `provider/${provSlug}`}`,
     },
-    { '@type': 'ListItem', position: 3, name: drama.title, item: dramaUrl },
+    { '@type': 'ListItem', position: 3, name: dramaTitle, item: dramaUrl },
   ];
 
   if (!isSingleMovie && safeEpisodeNumber > 1) {
@@ -2023,12 +2460,15 @@ export function buildDramaJsonLd(
   const imageId = `${dramaUrl}#primaryimage`;
   const breadcrumbId = `${dramaUrl}#breadcrumb`;
   const webPageId = `${dramaUrl}#webpage`;
-  const posterCaption = cleanImageCaption(
-    drama.description,
-    drama.title,
-    drama.provider,
-    isMovie
-  );
+  const posterCaption = validatedCoverImage
+    ? cleanImageCaption(
+        cleanedRawSynopsis,
+        dramaTitle,
+        drama.provider,
+        isSingleMovie
+      )
+    : '';
+
   const verifiedEpisodeNodes =
     !isSingleMovie && episodes.length > 0
       ? episodes
@@ -2048,15 +2488,9 @@ export function buildDramaJsonLd(
               '@type': 'Episode',
               episodeNumber: epNum,
               name: hasDistinctName
-                ? `${drama.title} - Episode ${epNum}: ${rawEpTitle}`
-                : `${drama.title} - Episode ${epNum}`,
-              url: `${brandOrigin}${getWatchPath(
-                drama.bookId,
-                drama.title,
-                drama.provider,
-                drama.slug,
-                epNum
-              )}`,
+                ? `${dramaTitle} - Episode ${epNum}: ${rawEpTitle}`
+                : `${dramaTitle} - Episode ${epNum}`,
+              url: `${brandOrigin}/${provSlug}/watch/${rawSlug}${epNum > 1 ? `?ep=${epNum}` : ''}`,
               partOfSeries: {
                 '@id': seriesId,
               },
@@ -2064,94 +2498,110 @@ export function buildDramaJsonLd(
           })
       : [];
 
+  const graphNodes: Array<Record<string, unknown>> = [
+    {
+      '@type': 'WebPage',
+      '@id': webPageId,
+      url: dramaUrl,
+      mainEntityOfPage: dramaUrl,
+      name: built.title,
+      description: built.description,
+      inLanguage: getHtmlLangTag(lang),
+      ...(validatedCoverImage
+        ? {
+            primaryImageOfPage: {
+              '@id': imageId,
+            },
+          }
+        : {}),
+      mainEntity: {
+        '@id': seriesId,
+      },
+      breadcrumb: {
+        '@id': breadcrumbId,
+      },
+      isPartOf: {
+        '@type': 'WebSite',
+        name: 'KanoDrama',
+        url: `${brandOrigin}/`,
+      },
+    },
+  ];
+
+  if (validatedCoverImage) {
+    graphNodes.push({
+      '@type': 'ImageObject',
+      '@id': imageId,
+      url: validatedCoverImage,
+      contentUrl: validatedCoverImage,
+      caption: posterCaption || built.imageAlt,
+      representativeOfPage: true,
+    });
+  }
+
+  graphNodes.push({
+    '@type': isSingleMovie ? 'Movie' : 'TVSeries',
+    '@id': seriesId,
+    name: dramaTitle,
+    description: cleanedRawSynopsis,
+    ...(validatedCoverImage ? { image: validatedCoverImage } : {}),
+    url: dramaUrl,
+    mainEntityOfPage: dramaUrl,
+    inLanguage: getHtmlLangTag(lang),
+    ...(!isSingleMovie && factualEpCount > 0
+      ? { numberOfEpisodes: factualEpCount }
+      : {}),
+    ...(built.genre.length > 0
+      ? { genre: built.genre }
+      : isSingleMovie
+        ? { genre: isId ? ['Film Layar Lebar'] : ['Feature Film'] }
+        : { genre: isId ? ['Drama Pendek'] : ['Drama'] }),
+    ...(drama.director
+      ? { director: { '@type': 'Person', name: drama.director } }
+      : {}),
+    ...(isSingleMovie && drama.area
+      ? { countryOfOrigin: { '@type': 'Country', name: drama.area } }
+      : {}),
+    ...(actorList.length > 0 ? { actor: actorList } : {}),
+    ...(drama.year
+      ? isSingleMovie
+        ? { dateCreated: String(drama.year) }
+        : { datePublished: `${drama.year}-01-01` }
+      : {}),
+    ...(!isSingleMovie && factualEpCount > 0
+      ? {
+          containsSeason: {
+            '@type': 'TVSeason',
+            seasonNumber: 1,
+            numberOfEpisodes: factualEpCount,
+          },
+        }
+      : {}),
+    ...(verifiedEpisodeNodes.length > 0
+      ? { episode: verifiedEpisodeNodes }
+      : {}),
+    potentialAction: {
+      '@type': 'WatchAction',
+      target: epWatchUrl,
+    },
+  });
+
+  graphNodes.push({
+    '@type': 'BreadcrumbList',
+    '@id': breadcrumbId,
+    itemListElement: breadcrumbItems,
+  });
+
   return {
     '@context': 'https://schema.org',
-    '@graph': [
-      {
-        '@type': 'WebPage',
-        '@id': webPageId,
-        url: dramaUrl,
-        name: drama.title,
-        description: seriesDescription,
-        inLanguage: getHtmlLangTag(lang),
-        primaryImageOfPage: {
-          '@id': imageId,
-        },
-        mainEntity: {
-          '@id': seriesId,
-        },
-        breadcrumb: {
-          '@id': breadcrumbId,
-        },
-        isPartOf: {
-          '@type': 'WebSite',
-          name: 'KanoDrama',
-          url: `${brandOrigin}/`,
-        },
-      },
-      {
-        '@type': 'ImageObject',
-        '@id': imageId,
-        url: coverImage,
-        contentUrl: coverImage,
-        caption: posterCaption,
-        representativeOfPage: true,
-      },
-      {
-        '@type': isSingleMovie ? 'Movie' : 'TVSeries',
-        '@id': seriesId,
-        name: drama.title,
-        description: seriesDescription,
-        image: coverImage,
-        url: dramaUrl,
-        inLanguage: getHtmlLangTag(lang),
-        ...(isSingleMovie ? {} : { numberOfEpisodes: episodeCount }),
-        genre:
-          drama.tags.length > 0
-            ? drama.tags
-            : isMovie
-            ? isId
-              ? ['Film Layar Lebar']
-              : ['Feature Film']
-            : isId
-              ? ['Drama Pendek', 'Serial Asia']
-              : ['Drama', 'Short Series'],
-        ...(drama.director
-          ? { director: { '@type': 'Person', name: drama.director } }
-          : {}),
-        ...(isSingleMovie && drama.area
-          ? { countryOfOrigin: { '@type': 'Country', name: drama.area } }
-          : {}),
-        ...(actorList.length > 0 ? { actor: actorList } : {}),
-        ...(drama.year
-          ? isSingleMovie
-            ? { dateCreated: String(drama.year) }
-            : { datePublished: `${drama.year}-01-01` }
-          : {}),
-        ...(isSingleMovie
-          ? {}
-          : {
-              containsSeason: {
-                '@type': 'TVSeason',
-                seasonNumber: 1,
-                numberOfEpisodes: episodeCount,
-              },
-            }),
-        ...(verifiedEpisodeNodes.length > 0
-          ? { episode: verifiedEpisodeNodes }
-          : {}),
-        potentialAction: {
-          '@type': 'WatchAction',
-          target: epWatchUrl,
-        },
-      },
-      {
-        '@type': 'BreadcrumbList',
-        '@id': breadcrumbId,
-        itemListElement: breadcrumbItems,
-      },
-    ],
+    '@graph': graphNodes,
   };
+}
+
+function removeMetaTag(selectorAttr: 'name' | 'property', attrValue: string) {
+  document.head
+    .querySelectorAll(`meta[${selectorAttr}="${attrValue}"]`)
+    .forEach((el) => el.remove());
 }
 
 function upsertMetaTag(
@@ -2159,9 +2609,15 @@ function upsertMetaTag(
   attrValue: string,
   content: string
 ) {
-  let el = document.head.querySelector<HTMLMetaElement>(
-    `meta[${selectorAttr}="${attrValue}"]`
+  const existing = Array.from(
+    document.head.querySelectorAll<HTMLMetaElement>(
+      `meta[${selectorAttr}="${attrValue}"]`
+    )
   );
+  let el = existing[0] ?? null;
+  if (existing.length > 1) {
+    existing.slice(1).forEach((dup) => dup.remove());
+  }
   if (!el) {
     el = document.createElement('meta');
     el.setAttribute(selectorAttr, attrValue);
@@ -2193,6 +2649,11 @@ function upsertHreflangLinks(_href: string) {
 }
 
 function upsertJsonLdScript(data: Record<string, unknown>) {
+  document.head
+    .querySelectorAll('script[type="application/ld+json"]')
+    .forEach((el) => {
+      if (el.id !== 'kano-drama-jsonld') el.remove();
+    });
   let script = document.head.querySelector<HTMLScriptElement>(
     'script#kano-drama-jsonld[type="application/ld+json"]'
   );
@@ -2212,6 +2673,7 @@ function applyMetadataToDocument(
 ) {
   if (typeof document === 'undefined') return;
   const primaryImg = meta.openGraph.images[0];
+  const resolvedImgUrl = primaryImg?.url || meta.openGraph.image || '';
   document.documentElement.lang = meta.htmlLang;
   document.title = meta.title;
   upsertMetaTag('name', 'description', meta.description);
@@ -2227,18 +2689,41 @@ function applyMetadataToDocument(
   upsertMetaTag('property', 'og:description', meta.openGraph.description);
   upsertMetaTag('property', 'og:type', meta.openGraph.type);
   upsertMetaTag('property', 'og:url', meta.openGraph.url);
-  upsertMetaTag('property', 'og:image', primaryImg?.url || meta.openGraph.image);
-  if (primaryImg) {
-    upsertMetaTag('property', 'og:image:secure_url', primaryImg.secureUrl);
-    upsertMetaTag('property', 'og:image:type', primaryImg.type);
-    upsertMetaTag('property', 'og:image:width', String(primaryImg.width));
-    upsertMetaTag('property', 'og:image:height', String(primaryImg.height));
-    upsertMetaTag('property', 'og:image:alt', primaryImg.alt);
+  if (resolvedImgUrl) {
+    upsertMetaTag('property', 'og:image', resolvedImgUrl);
+    upsertMetaTag(
+      'property',
+      'og:image:secure_url',
+      primaryImg?.secureUrl || resolvedImgUrl
+    );
+    upsertMetaTag('property', 'og:image:type', primaryImg?.type || 'image/jpeg');
+    if (primaryImg?.width) {
+      upsertMetaTag('property', 'og:image:width', String(primaryImg.width));
+    } else {
+      removeMetaTag('property', 'og:image:width');
+    }
+    if (primaryImg?.height) {
+      upsertMetaTag('property', 'og:image:height', String(primaryImg.height));
+    } else {
+      removeMetaTag('property', 'og:image:height');
+    }
+    upsertMetaTag('property', 'og:image:alt', primaryImg?.alt || meta.openGraph.title);
+  } else {
+    removeMetaTag('property', 'og:image');
+    removeMetaTag('property', 'og:image:secure_url');
+    removeMetaTag('property', 'og:image:type');
+    removeMetaTag('property', 'og:image:width');
+    removeMetaTag('property', 'og:image:height');
+    removeMetaTag('property', 'og:image:alt');
   }
   upsertMetaTag('name', 'twitter:card', meta.twitter.card);
   upsertMetaTag('name', 'twitter:title', meta.twitter.title);
   upsertMetaTag('name', 'twitter:description', meta.twitter.description);
-  upsertMetaTag('name', 'twitter:image', meta.twitter.image);
+  if (resolvedImgUrl && meta.twitter.image) {
+    upsertMetaTag('name', 'twitter:image', meta.twitter.image);
+  } else {
+    removeMetaTag('name', 'twitter:image');
+  }
   upsertMetaTag('name', 'twitter:url', meta.openGraph.url);
   upsertCanonicalLink(meta.canonicalUrl);
   upsertHreflangLinks(meta.canonicalUrl);
@@ -2637,62 +3122,53 @@ export function syncDramaDocumentSeo(
     drama.mediaType === 'movie' ||
     drama.provider === 'LK21' ||
     drama.provider === 'LookSeries';
-  const effectiveLang = lang ?? detectLanguageFromContent(drama, 'id');
-  const path = getDramaPath(drama.bookId, drama.title, drama.provider, drama.slug);
-  const epCount = Math.max(1, episodes.length, drama.chapterCount || 1);
-  const urlEpRaw = Number(new URLSearchParams(window.location.search).get('ep'));
-  const activeEp =
-    Number.isFinite(urlEpRaw) && urlEpRaw >= 1 ? Math.floor(urlEpRaw) : 1;
-  const activeEpTitle = episodes.find((e) => Number(e.episodeNumber) === activeEp)?.title;
-  const { seriesDescription, episodeDescription } =
-    resolveDramaSeoDescriptionFields({
-      title: drama.title,
-      providerName: drama.provider,
-      rawDescription: drama.description,
-      episodeNumber: activeEp,
-      episodeCount: epCount,
-      episodeTitle: activeEpTitle,
-      isMovie,
-      lang: effectiveLang,
-      tags: drama.tags,
-    });
+  const effectiveLang = lang ?? 'id';
+  const built = buildDramaMetaTags(
+    {
+      ...drama,
+      episodes,
+    },
+    typeof window !== 'undefined' ? window.location.href : origin
+  );
+  const path = built.canonicalUrl.replace(/^https?:\/\/[^/]+/, '');
+  const hasVerifiedSub = Boolean(built.subtitle);
+  const cleanTitle = cleanMetaTitleInput(
+    drama.title,
+    isMovie ? 'Film Pilihan' : 'Drama Pilihan'
+  );
   const disambig = cleanSeoDescription(drama.seoDisambiguator || '');
   const baseDisplayTitle = isMovie
-    ? formatMovieDisplayTitle(drama.title, drama.year)
-    : drama.title;
+    ? formatMovieDisplayTitle(cleanTitle, drama.year)
+    : cleanTitle;
   const displayTitle =
     disambig && !baseDisplayTitle.toLowerCase().includes(disambig.toLowerCase())
       ? `${baseDisplayTitle} (${disambig})`
       : baseDisplayTitle;
+
   const meta = generateMetadata({
     page: isMovie ? 'movie' : 'drama',
     lang: effectiveLang,
     origin,
     pathname: path,
     title: displayTitle,
-    description: activeEp > 1 ? episodeDescription : seriesDescription,
+    description: cleanSynopsis(drama.description) || undefined,
+    seoSummaryId: cleanSynopsis(drama.seoSummaryId) || undefined,
+    status: cleanSeoDescription(drama.status || '') || undefined,
     providerName: drama.provider,
-    episodeCount: epCount,
-    episodeNumber: activeEp > 1 ? activeEp : undefined,
-    episodeTitle: activeEp > 1 ? activeEpTitle : undefined,
-    tags: drama.tags,
-    hasVerifiedSubIndo: typeof drama.hasSubIndo === 'boolean' ? drama.hasSubIndo : undefined,
-    image: toAbsoluteOgImage(drama.cover, origin),
+    episodeCount: built.episodeCount ?? undefined,
+    tags: built.genre,
+    hasVerifiedSubIndo: hasVerifiedSub,
+    image: built.imageUrl || undefined,
+    imageAlt: built.imageAlt || undefined,
+    directImageUrl: true,
     keywords: [
-      drama.title,
-      effectiveLang === 'id'
-        ? drama.hasSubIndo === false
-          ? `Nonton ${drama.title} HD`
-          : `Nonton ${drama.title} Sub Indo`
-        : `Watch ${drama.title} HD online`,
-      effectiveLang === 'id'
-        ? `Watch ${drama.title} Online`
-        : drama.hasSubIndo === false
-          ? `Nonton ${drama.title} HD`
-          : `Nonton ${drama.title} Sub Indo`,
+      cleanTitle,
+      ...(hasVerifiedSub
+        ? [`Nonton ${cleanTitle} Sub Indo`, `Streaming ${cleanTitle} Subtitle Indonesia`]
+        : [`Sinopsis ${cleanTitle}`, `Nonton ${cleanTitle} HD`]),
       'KanoDrama',
-      formatProviderDisplayName(drama.provider),
-      ...drama.tags,
+      built.provider,
+      ...built.genre,
       ...(drama.year ? [String(drama.year)] : []),
       ...(drama.area ? [drama.area] : []),
       ...(drama.director ? [drama.director] : []),
@@ -2703,7 +3179,13 @@ export function syncDramaDocumentSeo(
   });
   applyMetadataToDocument(meta);
   upsertJsonLdScript(
-    buildDramaJsonLd(drama, episodes, origin, activeEp, effectiveLang)
+    buildDramaJsonLd(
+      { ...drama, episodes } as DramaItem & DramaMetaInput,
+      episodes,
+      origin,
+      1,
+      effectiveLang
+    )
   );
 }
 
@@ -2726,14 +3208,6 @@ export function syncEpisodePlayerSeo(
     drama.provider,
     drama.slug
   );
-  const watchPath = getWatchPath(
-    drama.bookId,
-    drama.title,
-    drama.provider,
-    drama.slug,
-    safeEpisodeNumber
-  );
-  const watchUrl = `${origin}${watchPath}`;
   const epCount = Math.max(1, episodes.length, drama.chapterCount || 1);
   const activeEp = episodes.find(
     (ep) => Number(ep.episodeNumber) === safeEpisodeNumber
@@ -2757,6 +3231,8 @@ export function syncEpisodePlayerSeo(
     disambig && !baseDisplayTitle.toLowerCase().includes(disambig.toLowerCase())
       ? `${baseDisplayTitle} (${disambig})`
       : baseDisplayTitle;
+  const validatedCover = validateDramaPosterUrl(drama.cover || '');
+  const hasVerifiedSub = hasVerifiedSubIndoLabel(drama);
   const meta = generateMetadata({
     page: isMovie ? 'movie' : 'drama',
     lang: effectiveLang,
@@ -2769,20 +3245,15 @@ export function syncEpisodePlayerSeo(
     episodeNumber: isMovie && epCount <= 1 && safeEpisodeNumber <= 1 ? undefined : safeEpisodeNumber,
     episodeTitle: activeEp?.title,
     tags: drama.tags,
-    hasVerifiedSubIndo: typeof drama.hasSubIndo === 'boolean' ? drama.hasSubIndo : undefined,
-    image: toAbsoluteOgImage(drama.cover, origin),
+    hasVerifiedSubIndo: hasVerifiedSub,
+    image: validatedCover || undefined,
+    imageAlt: validatedCover ? `Poster ${cleanMetaTitleInput(drama.title)}` : undefined,
+    directImageUrl: Boolean(validatedCover),
     keywords: [
       drama.title,
-      effectiveLang === 'id'
-        ? drama.hasSubIndo === false
-          ? `Nonton ${drama.title} HD`
-          : `Nonton ${drama.title} Sub Indo`
-        : `Watch ${drama.title} HD online`,
-      effectiveLang === 'id'
-        ? `Watch ${drama.title} Online`
-        : drama.hasSubIndo === false
-          ? `Nonton ${drama.title} HD`
-          : `Nonton ${drama.title} Sub Indo`,
+      ...(hasVerifiedSub
+        ? [`Nonton ${drama.title} Sub Indo`]
+        : [`Nonton ${drama.title} HD`]),
       'KanoDrama',
       formatProviderDisplayName(drama.provider),
       ...drama.tags,
@@ -2804,16 +3275,24 @@ export function syncEpisodePlayerSeo(
   upsertMetaTag('property', 'og:description', meta.description);
   upsertMetaTag('property', 'og:type', 'video.episode');
   upsertMetaTag('property', 'og:url', meta.canonicalUrl);
-  upsertMetaTag('property', 'og:image', primaryImg?.url || meta.image);
-  if (primaryImg) {
+  if (validatedCover && primaryImg?.url) {
+    upsertMetaTag('property', 'og:image', primaryImg.url);
     upsertMetaTag('property', 'og:image:secure_url', primaryImg.secureUrl);
     upsertMetaTag('property', 'og:image:type', primaryImg.type);
-    upsertMetaTag('property', 'og:image:width', String(primaryImg.width));
-    upsertMetaTag('property', 'og:image:height', String(primaryImg.height));
     upsertMetaTag('property', 'og:image:alt', primaryImg.alt);
+    removeMetaTag('property', 'og:image:width');
+    removeMetaTag('property', 'og:image:height');
+    upsertMetaTag('name', 'twitter:image', primaryImg.url);
+  } else {
+    removeMetaTag('property', 'og:image');
+    removeMetaTag('property', 'og:image:secure_url');
+    removeMetaTag('property', 'og:image:type');
+    removeMetaTag('property', 'og:image:width');
+    removeMetaTag('property', 'og:image:height');
+    removeMetaTag('property', 'og:image:alt');
+    removeMetaTag('name', 'twitter:image');
   }
   upsertMetaTag('name', 'twitter:card', meta.twitter.card);
-  upsertMetaTag('name', 'twitter:image', meta.image);
   upsertMetaTag('name', 'twitter:title', meta.title);
   upsertMetaTag('name', 'twitter:description', meta.description);
   upsertMetaTag('name', 'twitter:url', meta.canonicalUrl);

@@ -27,6 +27,7 @@ import {
   isLikelyIdSuffixTail,
   resolveCanonicalDramaSlug,
 } from '../src/utils/seo.ts';
+import { toBrowserPosterUrl } from '../src/utils/posterUrl.ts';
 
 export type HomeLangCode = 'en' | 'id' | 'cn' | 'vi';
 
@@ -338,6 +339,9 @@ export function attachLiveBadgesToItems(
     }
     return {
       ...item,
+      cover: toBrowserPosterUrl(item.cover, item.provider, {
+        bookId: item.bookId,
+      }),
       dailyViews: stat ? stat.dailyViews : item.dailyViews,
       totalViews: stat ? stat.totalViews : item.totalViews,
       trendBadge,
@@ -362,7 +366,10 @@ function hydrateWatchedRecordToCachedItem(
   const raw = row.item || {};
   const title = cleanText(raw.title) || fallback?.title || '';
   if (!title) return null;
-  const cover = cleanText(raw.cover) || fallback?.cover || '';
+  const rawCover = cleanText(raw.cover) || fallback?.cover || '';
+  const cover = toBrowserPosterUrl(rawCover, row.provider, {
+    bookId: row.dramaId,
+  });
   const isMovie =
     row.mediaType === 'movie' ||
     row.provider === 'LK21' ||
@@ -572,17 +579,7 @@ function normalizeDrama(
       raw.thumb
   );
 
-  const needsProxy =
-    Boolean(rawCover) &&
-    !rawCover.startsWith('/api/proxy') &&
-    (rawCover.startsWith('http://') ||
-      (provider === 'MeloLoV2' &&
-        (rawCover.toLowerCase().includes('.heic') ||
-          rawCover.toLowerCase().includes('fizzopic.org'))));
-
-  const cover = needsProxy
-    ? `/api/proxy?url=${encodeURIComponent(rawCover)}`
-    : rawCover;
+  const cover = toBrowserPosterUrl(rawCover, provider, { bookId });
 
   const defaultDesc =
     lang === 'id'
@@ -1621,21 +1618,26 @@ async function buildFallbackHomePayload(
         (provider === 'All' || normalizeMediaProviderName(r.provider) === provider)
     );
     if (matching.length > 0) {
-      const items: CachedDramaItem[] = matching.slice(0, 24).map((r, idx) => ({
-        id: r.dramaId,
-        bookId: r.dramaId,
-        title: r.title,
-        slug: r.slug,
-        cover: r.cover || '',
-        description: r.description || `Watch ${r.title} in HD on KanoDrama.`,
-        chapterCount: Math.max(1, r.chapterCount || 1),
-        episodes: Math.max(1, r.chapterCount || 1),
-        tags: r.genres.slice(0, 5),
-        isVip: false,
-        provider: normalizeMediaProviderName(r.provider),
-        rank: idx + 1,
-        status: (r.chapterCount || 1) >= 20 ? 'Completed' : 'Ongoing',
-      }));
+      const items: CachedDramaItem[] = matching.slice(0, 24).map((r, idx) => {
+        const normalizedProvider = normalizeMediaProviderName(r.provider);
+        return {
+          id: r.dramaId,
+          bookId: r.dramaId,
+          title: r.title,
+          slug: r.slug,
+          cover: toBrowserPosterUrl(r.cover || '', normalizedProvider, {
+            bookId: r.dramaId,
+          }),
+          description: r.description || `Watch ${r.title} in HD on KanoDrama.`,
+          chapterCount: Math.max(1, r.chapterCount || 1),
+          episodes: Math.max(1, r.chapterCount || 1),
+          tags: r.genres.slice(0, 5),
+          isVip: false,
+          provider: normalizedProvider,
+          rank: idx + 1,
+          status: (r.chapterCount || 1) >= 20 ? 'Completed' : 'Ongoing',
+        };
+      });
       return {
         lang,
         provider,
@@ -1853,8 +1855,19 @@ export async function peekCachedHomeDataForSsr(
     return null;
   }
 
+  const normalizeCover = (item: CachedDramaItem): CachedDramaItem => ({
+    ...item,
+    cover: toBrowserPosterUrl(item.cover, item.provider, {
+      bookId: item.bookId,
+    }),
+  });
+
   return {
     ...cached.payload,
+    heroSpotlights: (cached.payload.heroSpotlights || []).map(normalizeCover),
+    trendingTop: (cached.payload.trendingTop || []).map(normalizeCover),
+    hotReleases: (cached.payload.hotReleases || []).map(normalizeCover),
+    catalogGrid: (cached.payload.catalogGrid || []).map(normalizeCover),
     updatedAt: cached.updatedAt,
     expiresAt: cached.expiresAt,
     cached: true,
@@ -2501,6 +2514,9 @@ export async function findDramaBySlugInHomeCache(
       if (check.matched) {
         const normalized: CachedDramaItem = {
           ...item,
+          cover: toBrowserPosterUrl(item.cover, item.provider, {
+            bookId: item.bookId,
+          }),
           slug: check.canonicalSlug,
         };
         if (!normHint || normalizeMediaProviderName(item.provider) === normHint) {

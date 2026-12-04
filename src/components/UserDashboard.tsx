@@ -33,6 +33,7 @@ import {
   getDramaPath,
   getWatchPath,
 } from '../utils/seo';
+import { buildPosterRecoveryUrl, toBrowserPosterUrl } from '../utils/posterUrl';
 import type {
   AccentThemeId,
   DramaItem,
@@ -158,6 +159,8 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
   >([]);
   const [commentsLoading, setCommentsLoading] = useState(false);
   const [avatarBroken, setAvatarBroken] = useState(false);
+  const [recoveredCovers, setRecoveredCovers] = useState<Record<string, string>>({});
+  const [failedCovers, setFailedCovers] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     setAvatarBroken(false);
@@ -848,17 +851,44 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                       }}
                       className="w-20 aspect-[3/4] rounded-xl overflow-hidden bg-[#18181D] shrink-0 block"
                     >
-                      {drama.cover ? (
-                        <img
-                          src={drama.cover}
-                          alt={buildDescriptivePosterAlt(drama.title, {
-                            providerName: drama.provider,
-                            isMovie: isSingleMovie,
-                          })}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
-                      ) : null}
+                      {(() => {
+                        const coverKey = `wl:${drama.provider}:${drama.bookId}`;
+                        const posterSrc =
+                          recoveredCovers[coverKey] ??
+                          toBrowserPosterUrl(drama.cover, drama.provider, {
+                            bookId: drama.bookId,
+                          });
+                        return posterSrc && !failedCovers[coverKey] ? (
+                          <img
+                            src={posterSrc}
+                            alt={buildDescriptivePosterAlt(drama.title, {
+                              providerName: drama.provider,
+                              isMovie: isSingleMovie,
+                            })}
+                            referrerPolicy="no-referrer"
+                            onError={() => {
+                              const retryUrl = buildPosterRecoveryUrl(
+                                posterSrc,
+                                drama.provider,
+                                drama.bookId
+                              );
+                              if (retryUrl && retryUrl !== posterSrc) {
+                                setRecoveredCovers((prev) =>
+                                  prev[coverKey] === retryUrl
+                                    ? prev
+                                    : { ...prev, [coverKey]: retryUrl }
+                                );
+                                return;
+                              }
+                              setFailedCovers((prev) => ({
+                                ...prev,
+                                [coverKey]: true,
+                              }));
+                            }}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : null;
+                      })()}
                     </a>
 
                     <div className="min-w-0 flex-1 flex flex-col justify-between gap-2">
@@ -991,20 +1021,49 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                     }}
                     className="w-20 aspect-[3/4] rounded-xl overflow-hidden bg-[#18181D] shrink-0 relative group block"
                   >
-                    {entry.cover ? (
-                      <img
-                        src={entry.cover}
-                        alt={buildDescriptivePosterAlt(entry.title, {
-                          providerName: entry.drama.provider,
-                          isMovie:
-                            entry.drama.mediaType === 'movie' ||
-                            entry.drama.provider === 'LK21' ||
-                            entry.drama.provider === 'LookSeries',
-                        })}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : null}
+                    {(() => {
+                      const coverKey = `hist:${entry.provider}:${entry.bookId}`;
+                      const posterSrc =
+                        recoveredCovers[coverKey] ??
+                        toBrowserPosterUrl(
+                          entry.cover,
+                          entry.drama.provider || entry.provider,
+                          { bookId: entry.drama.bookId || entry.bookId }
+                        );
+                      return posterSrc && !failedCovers[coverKey] ? (
+                        <img
+                          src={posterSrc}
+                          alt={buildDescriptivePosterAlt(entry.title, {
+                            providerName: entry.drama.provider,
+                            isMovie:
+                              entry.drama.mediaType === 'movie' ||
+                              entry.drama.provider === 'LK21' ||
+                              entry.drama.provider === 'LookSeries',
+                          })}
+                          referrerPolicy="no-referrer"
+                          onError={() => {
+                            const retryUrl = buildPosterRecoveryUrl(
+                              posterSrc,
+                              entry.drama.provider || entry.provider,
+                              entry.drama.bookId || entry.bookId
+                            );
+                            if (retryUrl && retryUrl !== posterSrc) {
+                              setRecoveredCovers((prev) =>
+                                prev[coverKey] === retryUrl
+                                  ? prev
+                                  : { ...prev, [coverKey]: retryUrl }
+                              );
+                              return;
+                            }
+                            setFailedCovers((prev) => ({
+                              ...prev,
+                              [coverKey]: true,
+                            }));
+                          }}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : null;
+                    })()}
                     <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
                       <Play className="w-5 h-5 text-white fill-white" />
                     </div>
