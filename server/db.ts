@@ -15,6 +15,7 @@ import {
 } from './config.ts';
 import {
   extractLegacySlugLookupCandidates,
+  isCanonicalProviderDisambiguatedSlug,
   isLikelyIdSuffixTail,
   resolveCanonicalDramaSlug,
   slugifyDramaTitle,
@@ -3326,9 +3327,10 @@ export async function upsertDramaCatalogBatchInDb(
       const prevIsCleanCollision =
         Boolean(prevCleanSlug) &&
         (prevCleanSlug === effectiveBaseSlug ||
-          new RegExp(`^${escapedBase}-([2-9]|[1-9]\\d{1,2})$`).test(prevCleanSlug));
+          new RegExp(`^${escapedBase}-([2-9]|[1-9]\\d{1,2})$`).test(prevCleanSlug) ||
+          isCanonicalProviderDisambiguatedSlug(prevCleanSlug, item.provider));
 
-      // Keep clean title slug by default; only append -2, -3, etc. on genuine title collision
+      // Keep clean title slug by default; only append disambiguation on genuine title collision
       let candidateSlug = (
         prevIsCleanCollision ? prevCleanSlug : effectiveBaseSlug
       ).slice(0, 110);
@@ -3365,9 +3367,21 @@ export async function upsertDramaCatalogBatchInDb(
       }
 
       const nextChapterCount = Math.max(1, item.chapterCount);
+      const existingPrevSlugs = Array.isArray(item.dramaJson?.previousSlugs)
+        ? (item.dramaJson.previousSlugs as unknown[])
+            .map((s) => String(s || '').trim().toLowerCase())
+            .filter(Boolean)
+        : [];
+      const mergedPrevSlugs =
+        prevCleanSlug &&
+        prevCleanSlug !== candidateSlug &&
+        !prevCleanSlug.startsWith('__cleanup_tmp_')
+          ? Array.from(new Set([...existingPrevSlugs, prevCleanSlug])).slice(-20)
+          : existingPrevSlugs;
       const dramaWithSlug = {
         ...item.dramaJson,
         slug: candidateSlug,
+        ...(mergedPrevSlugs.length > 0 ? { previousSlugs: mergedPrevSlugs } : {}),
         status: item.status,
         rating: item.rating,
       };
@@ -3546,6 +3560,48 @@ export async function resolveDramaBySlugFromDb(
       : [candidateList, rawTrimmed, clean]
   );
   const row = exactRes?.rows[0];
+  const isStrongExactMatch =
+    isValidCatalogRow(row) &&
+    (row!.slug.toLowerCase() === clean ||
+      String(row!.drama_id) === rawTrimmed ||
+      !cleanProvider ||
+      row!.provider.toLowerCase() === cleanProvider.toLowerCase());
+  if (isStrongExactMatch) {
+    return normalizeDbRowResult(row!);
+  }
+
+  // Historical previousSlugs redirect resolution (saved inside drama_json by safe SEO cleanup)
+  const aliasRes = await dbQuery<{
+    drama_id: string;
+    provider: string;
+    slug: string;
+    title?: string;
+    drama_json: Record<string, unknown>;
+  }>(
+    cleanProvider
+      ? `SELECT drama_id, provider, slug, title, drama_json
+         FROM drama_catalog
+         WHERE COALESCE(drama_json->'previousSlugs', '[]'::jsonb) ?| $1::text[]
+           AND UPPER(provider) NOT IN ('LK21', 'LOOKSERIES')
+           AND COALESCE(TRIM(title), '') <> ''
+         ORDER BY
+           CASE WHEN LOWER(provider) = LOWER($2) THEN 0 ELSE 1 END,
+           popularity_score DESC
+         LIMIT 1`
+      : `SELECT drama_id, provider, slug, title, drama_json
+         FROM drama_catalog
+         WHERE COALESCE(drama_json->'previousSlugs', '[]'::jsonb) ?| $1::text[]
+           AND UPPER(provider) NOT IN ('LK21', 'LOOKSERIES')
+           AND COALESCE(TRIM(title), '') <> ''
+         ORDER BY popularity_score DESC
+         LIMIT 1`,
+    cleanProvider ? [candidateList, cleanProvider] : [candidateList]
+  );
+  const aliasRow = aliasRes?.rows[0];
+  if (isValidCatalogRow(aliasRow)) {
+    return normalizeDbRowResult(aliasRow!);
+  }
+
   if (isValidCatalogRow(row)) {
     return normalizeDbRowResult(row!);
   }

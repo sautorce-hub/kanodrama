@@ -25,6 +25,7 @@ import {
   cleanSynopsis,
   classifyPosterUrl,
   hasStrictLegacyProviderIdSuffix,
+  isCanonicalProviderDisambiguatedSlug,
   resolveCanonicalDramaSlug,
 } from '../src/utils/seo.ts';
 
@@ -510,8 +511,10 @@ export function sanitizeSitemapLoc(
   if (dramaDetailMatch && dramaDetailMatch[1].toLowerCase() !== 'movie') {
     const slugPart = dramaDetailMatch[2];
     if (
-      LEGACY_ID_SUFFIX_SLUG_RE.test(slugPart) ||
-      hasStrictLegacyProviderIdSuffix(slugPart)
+      slugPart.startsWith('__cleanup_tmp_') ||
+      ((!isCanonicalProviderDisambiguatedSlug(slugPart) &&
+        LEGACY_ID_SUFFIX_SLUG_RE.test(slugPart)) ||
+        hasStrictLegacyProviderIdSuffix(slugPart))
     ) {
       return null;
     }
@@ -988,8 +991,10 @@ export function buildSitemapSnapshotFromCatalog(
       !cleanTitle ||
       cleanTitle.length < 2 ||
       !isValidSitemapSlug(cleanSlug) ||
+      cleanSlug.startsWith('__cleanup_tmp_') ||
       hasStrictLegacyProviderIdSuffix(cleanSlug) ||
-      LEGACY_ID_SUFFIX_SLUG_RE.test(cleanSlug) ||
+      (!isCanonicalProviderDisambiguatedSlug(cleanSlug, row.provider) &&
+        LEGACY_ID_SUFFIX_SLUG_RE.test(cleanSlug)) ||
       epCount < 1 ||
       !effectiveRawCover
     ) {
@@ -1431,8 +1436,10 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           !cleanTitle ||
           cleanTitle.length < 2 ||
           !isValidSitemapSlug(cleanSlug) ||
+          cleanSlug.startsWith('__cleanup_tmp_') ||
           hasStrictLegacyProviderIdSuffix(cleanSlug) ||
-          LEGACY_ID_SUFFIX_SLUG_RE.test(cleanSlug) ||
+          (!isCanonicalProviderDisambiguatedSlug(cleanSlug, input.provider) &&
+            LEGACY_ID_SUFFIX_SLUG_RE.test(cleanSlug)) ||
           epCount < 1 ||
           !effectiveRawCover
         ) {

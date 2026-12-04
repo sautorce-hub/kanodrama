@@ -30,6 +30,7 @@ import {
   type DuplicateAuditGroup,
   type DuplicateTitleCategory,
   hasStrictLegacyProviderIdSuffix,
+  isCanonicalProviderDisambiguatedSlug,
   type PosterUrlCategory,
   resolveCanonicalDramaSlug,
   resolveFactualSynopsisFallback,
@@ -505,7 +506,8 @@ export async function runCatalogSeoAudit(
     }
     if (
       hasStrictLegacyProviderIdSuffix(canonicalSlug) ||
-      LEGACY_ID_SUFFIX_RE.test(canonicalSlug)
+      (!isCanonicalProviderDisambiguatedSlug(canonicalSlug, item.provider) &&
+        LEGACY_ID_SUFFIX_RE.test(canonicalSlug))
     ) {
       exclusionBreakdown.legacyIdSlug += 1;
       reasons.push('legacy_id_slug');

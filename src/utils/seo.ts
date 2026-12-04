@@ -68,15 +68,180 @@ export const DEFAULT_OG_IMAGE_PATH = '/og-image.jpg';
 export const BRAND_LOGO_ICON_PATH =
   '/assets/aistudio/file_000000005860821188dbaf696e0dbfa6_1a485403.png';
 
-export function slugifyDramaTitle(title: string): string {
-  const slug = title
+export function normalizeSlug(rawInput: string, maxLength = 80): string {
+  const safeMax = Math.max(8, Math.min(110, Math.floor(maxLength)));
+  const slug = String(rawInput || '')
     .toLowerCase()
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-z0-9]+/g, '-')
+    .replace(/-{2,}/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 80);
-  return slug || 'series';
+    .slice(0, safeMax)
+    .replace(/-+$/g, '');
+  return slug;
+}
+
+export function slugifyDramaTitle(title: string): string {
+  return normalizeSlug(title, 80) || 'series';
+}
+
+export const RESERVED_DRAMA_SLUGS = new Set<string>([
+  'series',
+  'watch-drama',
+  'hd-movie',
+  'unknown',
+  'null',
+  'undefined',
+  'none',
+  'error',
+  '404',
+  'explore',
+  'trending',
+  'latest',
+  'movies',
+  'providers',
+  'vip',
+  'rewards',
+  'account',
+  'watchlist',
+  'dashboard',
+  'watch',
+  'detail',
+  'genre',
+  'tag',
+  'category',
+  'provider',
+  'api',
+  'embed',
+  'sitemaps',
+  'sitemap',
+  'robots',
+  'ai-catalog',
+  'admin',
+  'login',
+]);
+
+const CANONICAL_PROVIDER_ROUTE_SLUGS = new Set<string>(
+  Object.entries(PROVIDER_SLUG_MAP)
+    .filter(([name]) => name !== 'LK21' && name !== 'LookSeries')
+    .map(([, slug]) => slug.toLowerCase())
+);
+
+const LEGACY_SLUGS_BRAND_RE = /(?:housedrama|house-drama|kano-drama\.xyz)/i;
+
+export function parseCanonicalProviderDisambiguatedSlug(
+  rawSlug: string,
+  expectedProvider?: MediaProviderName | string
+): { basePart: string; providerSlug: string; idPart: string } | null {
+  const clean = String(rawSlug || '').trim().toLowerCase();
+  if (!clean || clean.length > 110 || LEGACY_SLUGS_BRAND_RE.test(clean)) return null;
+  if (/[^a-z0-9-]/.test(clean) || /^-|-$|--/.test(clean)) return null;
+  const parts = clean.split('-');
+  if (parts.length < 3) return null;
+  const idPart = parts[parts.length - 1];
+  const providerSlug = parts[parts.length - 2];
+  const basePart = parts.slice(0, -2).join('-');
+  if (basePart.length < 2) return null;
+  if (!CANONICAL_PROVIDER_ROUTE_SLUGS.has(providerSlug)) return null;
+  if (expectedProvider) {
+    const expectedProvSlug = getProviderRouteSlug(expectedProvider as MediaProviderName).toLowerCase();
+    if (providerSlug !== expectedProvSlug) return null;
+  }
+  if (!/^[a-z0-9]{2,40}$/.test(idPart)) return null;
+  return { basePart, providerSlug, idPart };
+}
+
+export function isCanonicalProviderDisambiguatedSlug(
+  rawSlug: string,
+  expectedProvider?: MediaProviderName | string
+): boolean {
+  return Boolean(parseCanonicalProviderDisambiguatedSlug(rawSlug, expectedProvider));
+}
+
+export function getStableDramaIdentity(record: {
+  id?: string | number;
+  dramaId?: string;
+  provider?: string;
+  title?: string;
+  chapterCount?: number;
+  dramaJson?: Record<string, unknown>;
+  externalId?: string;
+}): {
+  identityKey: string;
+  providerSlug: string;
+  stableId: string;
+  source: 'external_id' | 'provider_drama_id' | 'database_id' | 'title_provider_chapters';
+} {
+  const rawProv = String(record.provider || 'DramaBoxV2').trim() || 'DramaBoxV2';
+  const provSlug = getProviderRouteSlug(rawProv as MediaProviderName).toLowerCase() || 'dramaboxv2';
+  const json = record.dramaJson || {};
+  const candidateExternal = [
+    record.externalId,
+    json.externalId,
+    json.external_id,
+    json.providerDramaId,
+    json.bookId,
+    json.book_id,
+  ]
+    .map((v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : ''))
+    .find((v) => Boolean(v) && v !== 'undefined' && v !== 'null');
+
+  const toStableToken = (rawVal: string): string => {
+    const cleanAlnum = rawVal.toLowerCase().replace(/[^a-z0-9]+/g, '');
+    if (cleanAlnum.length >= 2 && cleanAlnum.length <= 28) {
+      return cleanAlnum;
+    }
+    let h = 2166136261;
+    for (let i = 0; i < rawVal.length; i += 1) {
+      h ^= rawVal.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    const hex = (h >>> 0).toString(36);
+    const prefix = cleanAlnum.slice(0, 14) || 'id';
+    return `${prefix}${hex}`;
+  };
+
+  if (candidateExternal) {
+    const stableId = toStableToken(candidateExternal);
+    return {
+      identityKey: `${provSlug}:ext:${candidateExternal.toLowerCase()}`,
+      providerSlug: provSlug,
+      stableId,
+      source: 'external_id',
+    };
+  }
+
+  const dramaId = String(record.dramaId || '').trim();
+  if (dramaId) {
+    const stableId = toStableToken(dramaId);
+    return {
+      identityKey: `${provSlug}:id:${dramaId.toLowerCase()}`,
+      providerSlug: provSlug,
+      stableId,
+      source: 'provider_drama_id',
+    };
+  }
+
+  if (record.id !== undefined && record.id !== null && String(record.id).trim()) {
+    const dbId = String(record.id).trim();
+    return {
+      identityKey: `${provSlug}:db:${dbId.toLowerCase()}`,
+      providerSlug: provSlug,
+      stableId: toStableToken(dbId),
+      source: 'database_id',
+    };
+  }
+
+  const normTitle = normalizeSlug(String(record.title || ''), 64) || 'series';
+  const ch = Math.max(0, Math.floor(Number(record.chapterCount) || 0));
+  const composite = `${normTitle}:${provSlug}:${ch}`;
+  return {
+    identityKey: composite,
+    providerSlug: provSlug,
+    stableId: toStableToken(composite),
+    source: 'title_provider_chapters',
+  };
 }
 
 const KNOWN_PROVIDER_ID_PREFIXES = new Set<string>([
@@ -151,6 +316,9 @@ export function isLikelyIdSuffixTail(
 
 export function hasStrictLegacyProviderIdSuffix(rawSlug: string): boolean {
   const clean = rawSlug.trim().toLowerCase();
+  if (isCanonicalProviderDisambiguatedSlug(clean)) {
+    return false;
+  }
   const match = clean.match(/^(.+?)-([a-z]{3,6})-([a-z0-9]{3,8})$/);
   if (!match) return false;
   const [, base, prefix, idPart] = match;
@@ -221,6 +389,9 @@ export function extractLegacySlugLookupCandidates(
   };
 
   push(clean);
+  if (isCanonicalProviderDisambiguatedSlug(clean)) {
+    return out;
+  }
   const stripped = stripLegacyIdSuffixFromSlug(clean, provider);
   if (stripped && stripped !== clean) {
     push(stripped);
@@ -270,10 +441,21 @@ export function resolveCanonicalDramaSlug(input: {
     if (new RegExp(`^${escapedBase}-([2-9]|[1-9]\\d{1,2})$`).test(rawSlug)) {
       return rawSlug;
     }
+    const disambig = parseCanonicalProviderDisambiguatedSlug(rawSlug, input.provider);
+    if (
+      disambig &&
+      (disambig.basePart === baseSlug ||
+        (disambig.basePart.length >= 16 && baseSlug.startsWith(disambig.basePart)))
+    ) {
+      return rawSlug;
+    }
     return baseSlug;
   }
 
   if (rawSlug) {
+    if (isCanonicalProviderDisambiguatedSlug(rawSlug, input.provider)) {
+      return rawSlug;
+    }
     return (
       stripLegacyIdSuffixFromSlug(rawSlug, input.provider, input.bookId) ||
       rawSlug
