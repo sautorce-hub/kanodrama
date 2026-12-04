@@ -911,6 +911,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           : isRealVideoDescription(rawEnrichedDesc, cleanTitle)
           ? rawEnrichedDesc
           : '';
+        const safeImageTitle = cleanSeoDescription(cleanTitle) || cleanTitle;
         const captionDesc = trimAtWordBoundary(fullDesc, 2048);
         const priority = input.priorityIndex < 150 ? '0.9' : '0.8';
 
@@ -922,7 +923,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           image: googleImageLoc
             ? {
                 loc: googleImageLoc,
-                title: cleanTitle,
+                title: safeImageTitle,
                 ...(captionDesc ? { caption: captionDesc } : {}),
               }
             : undefined,
@@ -989,6 +990,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         const googleImageLoc = resolveGooglebotImageLoc(input.cover);
         const rawDesc = cleanSeoDescription(cleanText(input.description));
         const fullDesc = isRealVideoDescription(rawDesc, cleanTitle) ? rawDesc : '';
+        const safeImageTitle = cleanSeoDescription(cleanTitle) || cleanTitle;
         const captionDesc = trimAtWordBoundary(fullDesc, 2048);
         const priority = input.priorityIndex < 50 ? '0.9' : '0.85';
 
@@ -1000,7 +1002,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           image: googleImageLoc
             ? {
                 loc: googleImageLoc,
-                title: cleanTitle,
+                title: safeImageTitle,
                 ...(captionDesc ? { caption: captionDesc } : {}),
               }
             : undefined,

@@ -1412,12 +1412,79 @@ export function mapNavTabToMetadataPage(
   }
 }
 
-function sanitizeMetaText(raw?: string | null): string {
+const EXPLICIT_NSFW_SENTENCE_RE =
+  /\b(?:bokep|porno(?:grafi)?|porn(?:ography)?|xxx|nsfw|hentai|jav|hardcore\s+sex|explicit\s+sex|anal\s+sex|oral\s+sex|blowjob|handjob|masturbat(?:e|ion|ing)|open\s*bo|vcs|colmek|ngentot|memek|kontol|toket|bugil|telanjang\s+bulat|adegan\s+(?:seks|porno|ranjang|vulgar)\s+eksplisit|18\+\s*(?:porn|xxx|adult|dewasa))\b/i;
+
+const SOURCE_NOTE_CLAUSE_RE =
+  /(?:^|[\s(|;•])(?:source|sumber|api\s*source|feed\s*source|data\s*source|provider\s*note|upstream\s*note|catatan\s*(?:admin|api|feed|sumber)?|uploaded\s*by|re-?upload(?:\s+by)?|credit\s*(?:to|by)?|scraped\s*(?:from|by)|fetched\s*from)\s*[:\-–—]\s*[^.!?\n]+[.!?]?/gi;
+
+const PROMO_CONTACT_CLAUSE_RE =
+  /(?:^|[\s(|;•])(?:join|ikuti|gabung|follow|subscribe|hubungi|chat|dm|kontak|contact|order|promo|iklan|kunjungi)\s+(?:us\s+on\s+|kami\s+di\s+|our\s+)?(?:telegram|t\.me|whatsapp|wa|discord|instagram|ig|tiktok|channel|grup|group|admin)\b[^.!?\n]*[.!?]?/gi;
+
+function decodeBasicHtmlEntities(text: string): string {
+  return text
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0*39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = Number(dec);
+      return Number.isFinite(code) && code >= 32 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : ' ';
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code >= 32 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : ' ';
+    });
+}
+
+export function sanitizeMetaText(raw?: string | null): string {
   if (typeof raw !== 'string') return '';
-  return raw
+  let text = decodeBasicHtmlEntities(raw)
+    .replace(/<\/?(?:script|style|iframe|noscript)\b[^>]*>[\s\S]*?<\/(?:script|style|iframe|noscript)>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
     .replace(/\$(?:provider|title|genre|tag|episode)\b/gi, '')
+    .replace(/(?:\(|\[)\s*(?:auto[- ]?translated|machine[- ]?translated|terjemahan\s+otomatis|via\s+(?:api|feed|molatv|dramabox|netshort|reelshort|melolo|velolo)[^)\]]*|source\s*:[^)\]]*|sumber\s*:[^)\]]*|api\s*:[^)\]]*)\s*(?:\)|\])/gi, ' ')
+    .replace(SOURCE_NOTE_CLAUSE_RE, ' ')
+    .replace(PROMO_CONTACT_CLAUSE_RE, ' ')
+    .replace(/(?:^|[\s|;•])(?:via|from|powered\s+by)\s+(?:api\.?molatv\.id|molatv(?:\s+api)?|upstream\s+api)\b[^.!?\n]*[.!?]?/gi, ' ')
+    .replace(/\b(?:telegram|whatsapp|wa|ig|instagram|tiktok|discord|line)\s*[:=]\s*[^\s,;]+(?:\s+[@#]?[^\s,;]+){0,2}/gi, ' ')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/\bwww\.\S+/gi, ' ')
+    .replace(/\b(?:t\.me|telegram\.me|wa\.me|chat\.whatsapp\.com|discord\.gg|bit\.ly|tinyurl\.com|linktr\.ee|s\.id)\/\S+/gi, ' ')
+    .replace(/\b[\w.+-]+@[\w-]+\.[\w.-]+\b/g, ' ')
+    .replace(/(?:^|[\s(])@[a-zA-Z0-9_.]{2,}\b/g, ' ')
+    .replace(/\b(?:HouseDrama|House\s+Drama|house-drama\.web\.id|house-drama\.xyz|kano-drama\.xyz)\b/gi, ' ')
+    .replace(/\b(?:rating|skor|penilaian)\s*[:\-]?\s*\d+(?:[.,]\d+)?\s*(?:\/\s*(?:5|10))?\s*★?/gi, ' ')
+    .replace(/★+\s*\d+(?:[.,]\d+)?(?:\s*\/\s*(?:5|10))?|\b\d+(?:[.,]\d+)?\s*\/\s*5\s*★/gi, ' ')
+    .replace(/\(\s*\)|\[\s*\]/g, ' ');
+
+  const sentences = text
+    .split(/(?<=[.!?])\s+|\s*[\r\n]+\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .filter((s) => !EXPLICIT_NSFW_SENTENCE_RE.test(s))
+    .filter(
+      (s) =>
+        !/^(?:source|sumber|api|feed|credit|catatan|uploaded\s+by|re-?upload|disclaimer|promo|iklan|hubungi|join\s+us)\b\s*[:\-–—]?/i.test(
+          s
+        )
+    );
+
+  text = sentences.join(' ');
+  text = text
     .replace(/\s+/g, ' ')
+    .replace(/^[\s.,;:\-–—|/]+/, '')
+    .replace(/[\s\-–—|/]+$/, '')
     .trim();
+
+  if (EXPLICIT_NSFW_SENTENCE_RE.test(text)) return '';
+  return text;
 }
 
 export function stripLeadingWatchPrefix(rawTitle: string): string {

@@ -21,6 +21,7 @@ import {
 } from './lookseriesService.ts';
 import { normalizeMediaProviderName } from '../src/constants/providerLogos.ts';
 import {
+  cleanSeoDescription,
   extractLegacySlugLookupCandidates,
   isLikelyIdSuffixTail,
   resolveCanonicalDramaSlug,
@@ -383,7 +384,10 @@ function hydrateWatchedRecordToCachedItem(
     title,
     slug,
     cover,
-    description: cleanText(raw.description) || fallback?.description || '',
+    description:
+      cleanSeoDescription(cleanText(raw.description)) ||
+      cleanSeoDescription(fallback?.description) ||
+      '',
     chapterCount,
     episodes: chapterCount,
     tags,
@@ -580,14 +584,14 @@ function normalizeDrama(
       ? `Xem miễn phí ${title} chất lượng HD màn hình dọc trên KanoDrama.`
       : `Watch free ${title} in vertical HD theater mode on KanoDrama.`;
 
-  const description = cleanText(
+  const rawUpstreamDesc = cleanText(
     raw.description ??
       raw.introduction ??
       raw.synopsis ??
       raw.intro ??
-      raw.summary,
-    defaultDesc
+      raw.summary
   );
+  const description = cleanSeoDescription(rawUpstreamDesc) || defaultDesc;
 
   let chapterCount = toPositiveNumber(
     raw.chapterCount ??
@@ -2907,7 +2911,7 @@ export async function getCachedDramasForSitemap(limit = 500000): Promise<{
     }
     const chapterCount = Number(item.chapterCount) || 0;
     const cover = cleanText(item.cover);
-    const description = cleanText(item.description);
+    const description = cleanSeoDescription(cleanText(item.description));
     if (chapterCount < 1 || (!cover && !description)) return;
 
     providerSet.add(provider);

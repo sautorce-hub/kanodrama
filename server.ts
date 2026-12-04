@@ -208,6 +208,10 @@ interface SsrDrama {
   tags: string[];
   playCount?: string;
   protagonist?: string;
+  status?: string;
+  year?: string | number;
+  area?: string;
+  director?: string;
   isVip: boolean;
   provider: SsrProviderName;
   updatedAt?: number | string;
@@ -1868,17 +1872,19 @@ async function fetchDramaForSsr(
                   : rawCover;
               const rawUpdatedAt =
                 raw.updatedAt ?? raw.updateTime ?? raw.utime ?? raw.createdAt;
+              const rawUpstreamDesc = cleanText(
+                raw.description ??
+                  raw.introduction ??
+                  raw.synopsis ??
+                  raw.intro ??
+                  raw.summary
+              );
+              const rawYearVal = raw.year ?? raw.releaseYear ?? raw.release_year;
               drama = {
                 bookId,
                 title,
                 cover: normalizedCover,
-                description: cleanText(
-                  raw.description ??
-                    raw.introduction ??
-                    raw.synopsis ??
-                    raw.intro ??
-                    raw.summary
-                ),
+                description: cleanSeoDescription(rawUpstreamDesc) || rawUpstreamDesc,
                 chapterCount:
                   Number(
                     raw.chapterCount ?? raw.totalEpisodes ?? raw.episodeCount ?? 1
@@ -1886,6 +1892,13 @@ async function fetchDramaForSsr(
                 tags,
                 playCount: cleanText(raw.playCount) || undefined,
                 protagonist: cleanText(raw.protagonist) || undefined,
+                status: cleanText(raw.status ?? raw.dramaStatus) || undefined,
+                year:
+                  typeof rawYearVal === 'number' || typeof rawYearVal === 'string'
+                    ? rawYearVal
+                    : undefined,
+                area: cleanText(raw.area ?? raw.country ?? raw.region) || undefined,
+                director: cleanText(raw.director) || undefined,
                 isVip: Boolean(raw.isVip),
                 provider: canonicalProvider,
                 updatedAt:
@@ -2974,17 +2987,23 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
   });
   const needsIdContextSummary = isPredominantlyEnglishDramaMetadata({
     title: drama.title,
-    description: cleanText(drama.description),
+    description: cleanSeoDescription(cleanText(drama.description)),
     tags: drama.tags,
     protagonist: drama.protagonist,
+    area: drama.area,
   });
   const idContextSummary = needsIdContextSummary
     ? buildUniqueIndonesianDetailSummary({
         title: drama.title,
         slug,
         providerName: drama.provider,
+        description: cleanSeoDescription(cleanText(drama.description)),
         genres: drama.tags,
         episodeCount: epCount,
+        status: drama.status,
+        year: drama.year,
+        area: drama.area,
+        director: drama.director,
         cast: drama.protagonist
           ? drama.protagonist
               .split(',')
@@ -3643,6 +3662,7 @@ ${buildHreflangLinksHtml(pageCanonicalUrl)}
         title: displayMovieTitle,
         slug: movieSlug,
         providerName: movieProviderLabel,
+        description: rawDesc,
         genres: movie.genres,
         episodeCount: isSeries ? episodes.length : 1,
         year: movie.year,
@@ -3726,25 +3746,49 @@ function injectProgrammaticSeoIntoHtml(
   const htmlLang = getHtmlLangTag(ssrLang);
   const ogLocale = getOgLocaleTag(ssrLang);
 
-  const ssrProgCards = items.slice(0, SSR_CATALOG_PAGE_SIZE).map((item, idx) => {
+  const ssrProgCards: Array<{
+    position: number;
+    name: string;
+    url: string;
+    cover: string;
+    providerName: string;
+  }> = [];
+  const seenProgUrls = new Set<string>();
+  const seenProgIds = new Set<string>();
+  const seenProgTitles = new Set<string>();
+  for (const item of items) {
+    if (ssrProgCards.length >= SSR_CATALOG_PAGE_SIZE) break;
     const title = cleanText(item.title ?? item.bookName, 'Short Drama');
     const provName = cleanText(item.provider, 'DramaBoxV2');
+    const rawId = cleanText(item.bookId ?? item.drama_id ?? item.id);
     const slug = resolveCanonicalDramaSlug({
       title,
       slug: cleanText(item.slug),
-      bookId: cleanText(item.bookId ?? item.id),
+      bookId: rawId,
       provider: provName,
     });
     const provSlug = getProviderRouteSlug(provName);
-    const cover = cleanText(item.cover ?? item.coverWap);
-    return {
-      position: (safePage - 1) * SSR_CATALOG_PAGE_SIZE + idx + 1,
+    const url = `${brandOrigin}/${provSlug}/detail/${encodeURIComponent(slug)}`;
+    const idKey = rawId ? `${provName}:${rawId}`.toLowerCase() : '';
+    const normTitle = title.toLowerCase().replace(/\s+/g, ' ');
+    if (
+      seenProgUrls.has(url) ||
+      (idKey && seenProgIds.has(idKey)) ||
+      (normTitle && seenProgTitles.has(normTitle))
+    ) {
+      continue;
+    }
+    seenProgUrls.add(url);
+    if (idKey) seenProgIds.add(idKey);
+    if (normTitle) seenProgTitles.add(normTitle);
+    ssrProgCards.push({
+      position: (safePage - 1) * SSR_CATALOG_PAGE_SIZE + ssrProgCards.length + 1,
       name: title,
-      url: `${brandOrigin}/${provSlug}/detail/${encodeURIComponent(slug)}`,
-      cover,
+      url,
+      cover: cleanText(item.cover ?? item.coverWap),
       providerName: provName,
-    };
-  });
+    });
+  }
 
   const itemListElements = ssrProgCards.map((card) => ({
     '@type': 'ListItem',
@@ -3904,12 +3948,22 @@ ${prevNextHead ? `${prevNextHead}\n` : ''}${buildHreflangLinksHtml(canonicalUrl)
           )
           .join(' · ')}</nav>`
       : '';
+  const ssrFaqHtml =
+    landing.faqs.length > 0
+      ? `<section aria-label="Frequently Asked Questions"><h2>Frequently Asked Questions</h2><dl>${landing.faqs
+          .map(
+            (faq) =>
+              `<div><dt>${escapeHtmlAttr(faq.q)}</dt><dd>${escapeHtmlAttr(faq.a)}</dd></div>`
+          )
+          .join('')}</dl></section>`
+      : '';
   const ssrLandingHtml = `<main class="max-w-5xl mx-auto px-4 py-8 text-[#FAFAFA]">
     <nav aria-label="Breadcrumb"><a href="${brandOrigin}/">${escapeHtmlAttr(progLabels.home)}</a> / <a href="${brandOrigin}/explore">${escapeHtmlAttr(landing.basePath === 'tag' ? progLabels.tags : progLabels.genres)}</a> / <span>${escapeHtmlAttr(pageH1Text)}</span></nav>
     <h1>${escapeHtmlAttr(pageH1Text)}</h1>
     <p><strong>${escapeHtmlAttr(landing.routeKindLabel)}</strong> — ${escapeHtmlAttr(landing.intro)}</p>
     ${ssrLinksHtml}
     ${paginationHtml}
+    ${ssrFaqHtml}
     ${relatedStripHtml}
   </main>`;
 
@@ -4690,25 +4744,49 @@ function injectProviderSeoIntoHtml(
     SSR_CATALOG_PAGE_SIZE
   );
 
-  const ssrProviderCards = items.slice(0, SSR_CATALOG_PAGE_SIZE).map((item, idx) => {
+  const ssrProviderCards: Array<{
+    position: number;
+    name: string;
+    url: string;
+    cover: string;
+    providerName: string;
+  }> = [];
+  const seenProviderUrls = new Set<string>();
+  const seenProviderIds = new Set<string>();
+  const seenProviderTitles = new Set<string>();
+  for (const item of items) {
+    if (ssrProviderCards.length >= SSR_CATALOG_PAGE_SIZE) break;
     const title = cleanText(item.title ?? item.bookName, 'Short Drama');
     const itemProvName = cleanText(item.provider, provider);
+    const rawId = cleanText(item.bookId ?? item.drama_id ?? item.id);
     const slug = resolveCanonicalDramaSlug({
       title,
       slug: cleanText(item.slug),
-      bookId: cleanText(item.bookId ?? item.id),
+      bookId: rawId,
       provider: itemProvName,
     });
     const itemProvSlug = getProviderRouteSlug(itemProvName);
-    const cover = cleanText(item.cover ?? item.coverWap);
-    return {
-      position: (safePage - 1) * SSR_CATALOG_PAGE_SIZE + idx + 1,
+    const url = `${brandOrigin}/${itemProvSlug}/detail/${encodeURIComponent(slug)}`;
+    const idKey = rawId ? `${itemProvName}:${rawId}`.toLowerCase() : '';
+    const normTitle = title.toLowerCase().replace(/\s+/g, ' ');
+    if (
+      seenProviderUrls.has(url) ||
+      (idKey && seenProviderIds.has(idKey)) ||
+      (normTitle && seenProviderTitles.has(normTitle))
+    ) {
+      continue;
+    }
+    seenProviderUrls.add(url);
+    if (idKey) seenProviderIds.add(idKey);
+    if (normTitle) seenProviderTitles.add(normTitle);
+    ssrProviderCards.push({
+      position: (safePage - 1) * SSR_CATALOG_PAGE_SIZE + ssrProviderCards.length + 1,
       name: title,
-      url: `${brandOrigin}/${itemProvSlug}/detail/${encodeURIComponent(slug)}`,
-      cover,
+      url,
+      cover: cleanText(item.cover ?? item.coverWap),
       providerName: itemProvName,
-    };
-  });
+    });
+  }
 
   const itemListElements = ssrProviderCards.map((card) => ({
     '@type': 'ListItem',
@@ -10182,11 +10260,16 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
   const loadRelatedDramaLinks = async (
     tags: string[],
     excludeSlug: string,
-    provider?: string
+    provider?: string,
+    excludeTitle?: string
   ): Promise<SsrRelatedLink[]> => {
     try {
       const out: SsrRelatedLink[] = [];
-      const seen = new Set<string>([excludeSlug.toLowerCase()]);
+      const seenSlugs = new Set<string>([excludeSlug.toLowerCase()]);
+      const seenUrls = new Set<string>();
+      const seenTitles = new Set<string>(
+        excludeTitle ? [excludeTitle.trim().toLowerCase().replace(/\s+/g, ' ')] : []
+      );
       const pushItems = (items: Array<Record<string, unknown>>) => {
         for (const item of items) {
           const title = cleanText(item.title ?? item.bookName);
@@ -10197,10 +10280,20 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
             bookId: cleanText(item.bookId ?? item.id),
             provider: itemProvider,
           });
-          if (!title || !slug || seen.has(slug.toLowerCase())) {
+          if (!title || !slug) continue;
+          const slugLower = slug.toLowerCase();
+          const detailUrl = `${getProviderRouteSlug(itemProvider)}/detail/${slugLower}`;
+          const normTitle = title.toLowerCase().replace(/\s+/g, ' ');
+          if (
+            seenSlugs.has(slugLower) ||
+            seenUrls.has(detailUrl) ||
+            seenTitles.has(normTitle)
+          ) {
             continue;
           }
-          seen.add(slug.toLowerCase());
+          seenSlugs.add(slugLower);
+          seenUrls.add(detailUrl);
+          seenTitles.add(normTitle);
           out.push({ title, slug, provider: itemProvider });
           if (out.length >= 12) break;
         }
@@ -10249,7 +10342,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         }
       }
       if (out.length < 12) {
-        const sitemapDramas = await getCachedDramasForSitemap(36).catch(() => ({
+        const sitemapDramas = await getCachedDramasForSitemap(48).catch(() => ({
           dramas: [],
         }));
         pushItems(sitemapDramas.dramas as unknown as Array<Record<string, unknown>>);
@@ -10606,11 +10699,26 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
               Boolean(dbResolved.slug) &&
               isValidSitemapSlug(dbResolved.slug) &&
               !hasStrictLegacyProviderIdSuffix(dbResolved.slug);
+            const cachedYearVal = cached.year ?? cached.releaseYear ?? cached.release_year;
+            const cachedRawDesc = cleanText(
+              cached.description ??
+                cached.introduction ??
+                cached.intro ??
+                cached.summary
+            );
             resolvedDrama = live.drama
               ? {
                   ...live.drama,
                   slug: dbResolved.slug,
                   authoritativeSlug: hasCleanDbSlug,
+                  status: live.drama.status ?? (cleanText(cached.status) || undefined),
+                  year:
+                    live.drama.year ??
+                    (typeof cachedYearVal === 'number' || typeof cachedYearVal === 'string'
+                      ? cachedYearVal
+                      : undefined),
+                  area: live.drama.area ?? (cleanText(cached.area ?? cached.country) || undefined),
+                  director: live.drama.director ?? (cleanText(cached.director) || undefined),
                 }
               : {
                   bookId: dbResolved.dramaId,
@@ -10618,18 +10726,20 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                   slug: dbResolved.slug,
                   authoritativeSlug: hasCleanDbSlug,
                   cover: cleanText(cached.cover ?? cached.coverWap),
-                  description: cleanText(
-                    cached.description ??
-                      cached.introduction ??
-                      cached.intro ??
-                      cached.summary
-                  ),
+                  description: cleanSeoDescription(cachedRawDesc) || cachedRawDesc,
                   chapterCount: Number(cached.chapterCount) || 1,
                   tags: Array.isArray(cached.tags)
                     ? cached.tags.map((t) => String(t))
                     : [],
                   playCount: cleanText(cached.playCount) || undefined,
                   protagonist: cleanText(cached.protagonist) || undefined,
+                  status: cleanText(cached.status) || undefined,
+                  year:
+                    typeof cachedYearVal === 'number' || typeof cachedYearVal === 'string'
+                      ? cachedYearVal
+                      : undefined,
+                  area: cleanText(cached.area ?? cached.country) || undefined,
+                  director: cleanText(cached.director) || undefined,
                   isVip: Boolean(cached.isVip),
                   provider: dbProv,
                   updatedAt:
@@ -10655,6 +10765,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                 ? {
                     ...live.drama,
                     slug: homeItem.slug,
+                    status: live.drama.status ?? homeItem.status,
                     updatedAt: live.drama.updatedAt ?? homeItem.updatedAt,
                   }
                 : {
@@ -10662,11 +10773,12 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                     title: homeItem.title,
                     slug: homeItem.slug,
                     cover: homeItem.cover,
-                    description: homeItem.description,
+                    description: cleanSeoDescription(homeItem.description) || homeItem.description,
                     chapterCount: homeItem.chapterCount,
                     tags: homeItem.tags,
                     playCount: homeItem.playCount,
                     protagonist: homeItem.protagonist,
+                    status: homeItem.status,
                     isVip: homeItem.isVip,
                     provider: itemProv,
                     updatedAt: homeItem.updatedAt,
@@ -10710,10 +10822,11 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
               loadRelatedDramaLinks(
                 resolvedDrama.tags,
                 finalSlug,
-                resolvedDrama.provider
+                resolvedDrama.provider,
+                resolvedDrama.title
               ),
               new Promise<SsrRelatedLink[]>((resolve) =>
-                setTimeout(() => resolve([]), isBot ? 750 : 250)
+                setTimeout(() => resolve([]), isBot ? 750 : 450)
               ),
             ]);
             isWatchSsrResponse = isWatchRoute;
@@ -11394,11 +11507,12 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
             });
             if (!isValidSitemapSlug(slug)) return null;
             const provSlug = getProviderRouteSlug(prov);
+            const sanitizedDesc = cleanSeoDescription(cleanText(raw.description));
             return {
               title,
               url: `${DEFAULT_SITE_ORIGIN}/${provSlug}/detail/${encodeURIComponent(slug)}`,
               cover: cleanText(raw.cover) || undefined,
-              description: cleanText(raw.description) || undefined,
+              description: sanitizedDesc || undefined,
               providerLabel: formatProviderDisplayName(prov),
               episodeCount: Math.max(
                 1,
@@ -11441,27 +11555,36 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
             ]);
             initialHomeSsr = peekHome;
             sectionTotal = dbMoviesPage.total;
-            sectionItems = dbMoviesPage.items
-              .filter(
-                (m) =>
-                  cleanText(m.title) &&
-                  isValidSitemapSlug(m.slug) &&
-                  !isMovieMarkedUnavailable(m.slug)
-              )
-              .slice(0, SSR_CATALOG_PAGE_SIZE)
-              .map((m) => ({
-                title: cleanText(m.title),
-                url: `${DEFAULT_SITE_ORIGIN}/movie/detail/${encodeURIComponent(m.slug)}`,
+            const seenMovieUrls = new Set<string>();
+            const seenMovieTitles = new Set<string>();
+            for (const m of dbMoviesPage.items) {
+              if (sectionItems.length >= SSR_CATALOG_PAGE_SIZE) break;
+              const mTitle = cleanText(m.title);
+              if (
+                !mTitle ||
+                !isValidSitemapSlug(m.slug) ||
+                isMovieMarkedUnavailable(m.slug)
+              ) {
+                continue;
+              }
+              const mUrl = `${DEFAULT_SITE_ORIGIN}/movie/detail/${encodeURIComponent(m.slug)}`;
+              const normTitle = mTitle.toLowerCase().replace(/\s+/g, ' ');
+              if (seenMovieUrls.has(mUrl) || seenMovieTitles.has(normTitle)) continue;
+              seenMovieUrls.add(mUrl);
+              seenMovieTitles.add(normTitle);
+              sectionItems.push({
+                title: mTitle,
+                url: mUrl,
                 cover: cleanText(m.cover) || undefined,
-                description: cleanText(m.description) || undefined,
+                description:
+                  cleanSeoDescription(cleanText(m.description)) || undefined,
                 providerLabel: /^ls-/i.test(m.slug) ? 'LookSeries' : 'LK21',
-              }));
+              });
+            }
           } else {
             const [peekHome, trendingRes, catalogFallback] = await Promise.race([
               Promise.all([
-                pageParam === 1
-                  ? peekCachedHomeDataForSsr(ssrLang, 'All').catch(() => null)
-                  : Promise.resolve(null),
+                peekCachedHomeDataForSsr(ssrLang, 'All').catch(() => null),
                 sectionPage === 'trending'
                   ? getMostWatchedVideosFromDb(
                       SSR_CATALOG_PAGE_SIZE,
@@ -11496,7 +11619,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                 )
               ),
             ]);
-            initialHomeSsr = peekHome;
+            initialHomeSsr = pageParam === 1 ? peekHome : null;
 
             if (sectionPage === 'trending' && trendingRes.items.length > 0) {
               initialTrendingSsr = trendingRes.items
@@ -11521,7 +11644,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                       provider: row.provider,
                     }),
                     cover,
-                    description: cleanText(raw.description),
+                    description: cleanSeoDescription(cleanText(raw.description)),
                     chapterCount,
                     tags: Array.isArray(raw.tags) ? raw.tags : [],
                     isVip: Boolean(raw.isVip),
@@ -11537,12 +11660,31 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
             }
 
             const dedupUrls = new Set<string>();
-            const pushCandidate = (raw: Record<string, unknown>) => {
-              if (sectionItems.length >= SSR_CATALOG_PAGE_SIZE) return;
+            const dedupIds = new Set<string>();
+            const dedupTitles = new Set<string>();
+            const pushCandidate = (
+              raw: Record<string, unknown>,
+              target: SsrSectionCatalogItem[] = sectionItems,
+              maxCount = SSR_CATALOG_PAGE_SIZE
+            ) => {
+              if (target.length >= maxCount) return;
               const converted = toSectionDramaItem(raw);
-              if (!converted || dedupUrls.has(converted.url)) return;
+              if (!converted) return;
+              const rawId = cleanText(raw.bookId ?? raw.drama_id ?? raw.id);
+              const rawProv = cleanText(raw.provider, 'DramaBoxV2');
+              const idKey = rawId ? `${rawProv}:${rawId}`.toLowerCase() : '';
+              const normTitle = converted.title.toLowerCase().replace(/\s+/g, ' ');
+              if (
+                dedupUrls.has(converted.url) ||
+                (idKey && dedupIds.has(idKey)) ||
+                (normTitle && dedupTitles.has(normTitle))
+              ) {
+                return;
+              }
               dedupUrls.add(converted.url);
-              sectionItems.push(converted);
+              if (idKey) dedupIds.add(idKey);
+              if (normTitle) dedupTitles.add(normTitle);
+              target.push(converted);
             };
 
             if (sectionPage === 'trending') {
@@ -11578,19 +11720,49 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
               }
             }
 
-            if (sectionItems.length < SSR_CATALOG_PAGE_SIZE && pageParam === 1) {
-              const sitemapDramas = await getCachedDramasForSitemap(
-                SSR_CATALOG_PAGE_SIZE
-              ).catch(() => ({
+            let fallbackPoolTotal = 0;
+            if (
+              sectionItems.length < SSR_CATALOG_PAGE_SIZE &&
+              (pageParam === 1 || catalogFallback.items.length === 0)
+            ) {
+              const sitemapDramas = await getCachedDramasForSitemap(500).catch(() => ({
                 dramas: [],
               }));
-              for (const d of sitemapDramas.dramas) {
-                pushCandidate(d as unknown as Record<string, unknown>);
+              if (pageParam === 1) {
+                for (const d of sitemapDramas.dramas) {
+                  pushCandidate(d as unknown as Record<string, unknown>);
+                }
+                fallbackPoolTotal = sitemapDramas.dramas.length;
+              } else {
+                const fullFallbackPool: SsrSectionCatalogItem[] = [];
+                const poolSources: Array<Record<string, unknown>> = [
+                  ...(sectionPage === 'latest'
+                    ? peekHome?.hotReleases ?? []
+                    : peekHome?.trendingTop ?? []),
+                  ...(peekHome?.catalogGrid ?? []),
+                  ...(peekHome?.trendingTop ?? []),
+                  ...(peekHome?.hotReleases ?? []),
+                  ...(peekHome?.heroSpotlights ?? []),
+                  ...sitemapDramas.dramas,
+                ] as unknown as Array<Record<string, unknown>>;
+                for (const d of poolSources) {
+                  pushCandidate(d, fullFallbackPool, 1000);
+                }
+                fallbackPoolTotal = fullFallbackPool.length;
+                const slicedPage = fullFallbackPool.slice(
+                  offset,
+                  offset + SSR_CATALOG_PAGE_SIZE
+                );
+                for (const item of slicedPage) {
+                  if (sectionItems.length >= SSR_CATALOG_PAGE_SIZE) break;
+                  sectionItems.push(item);
+                }
               }
             }
             sectionTotal = Math.max(
               catalogFallback.total,
               trendingRes.total,
+              fallbackPoolTotal,
               sectionItems.length
             );
           }

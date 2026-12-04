@@ -38,6 +38,7 @@ import {
   buildDescriptivePosterAlt,
   buildDramaSeoMetadata,
   buildUniqueIndonesianDetailSummary,
+  cleanSeoDescription,
   generateMetadata,
   generateSitemapXml,
   getDramaPath,
@@ -3521,3 +3522,322 @@ test('18. KanoDrama 5 SEO fixes: 4-part dramas-4.xml recovery, unique Indonesian
     }
   );
 });
+
+test('19. Audit Fixes: sanitize image:caption/synopses/alt (no fake ratings), 120-200 word ID summary on crawled EN details, /latest SSR + dedup + ?page=2, visible /genre/ceo-romance FAQs, and brand/WIB/UTC/sitemap rules', async (t) => {
+  clearSitemapServiceCache();
+
+  // 19a. Sanitization unit checks (HTML, source/API notes, handles/URLs, legacy brands, fake ratings, NSFW)
+  const pollutedSynopsis =
+    '<p>Hidden boxing champion Kenji protects his sister from ruthless mob syndicates &amp; corrupt heirs.</p> Join Telegram https://t.me/spamchannel @freedrama! Watch explicit sex porn xxx 18+ scenes here. Source: MolaTV API [Auto-translated] Rating: 4.9/5 ★ HouseDrama house-drama.web.id';
+  const cleanedPlot = cleanSeoDescription(pollutedSynopsis);
+  assert.ok(cleanedPlot.includes('Hidden boxing champion Kenji protects his sister'));
+  assert.doesNotMatch(
+    cleanedPlot,
+    /<p>|&amp;|t\.me\/|@freedrama|MolaTV|Auto-translated|Source:|porn|xxx|18\+|HouseDrama|house-drama|4\.9\/5|★/i
+  );
+
+  // Pure NSFW / promo text collapses to empty so dirty captions are omitted
+  assert.equal(
+    cleanSeoDescription('Join Telegram @leaks https://t.me/abc bokep porno xxx 18+'),
+    ''
+  );
+  // Placeholder alt titles still resolve to unique descriptive alt text
+  assert.equal(
+    buildDescriptivePosterAlt('Poster', { providerName: 'DramaBoxV2' }),
+    'Poster drama pendek Serial Pendek (DramaBox V2) di KanoDrama'
+  );
+  assert.doesNotMatch(
+    buildDescriptivePosterAlt('The Mafia Boss\'s Unexpected Bride', { providerName: 'MeloLoV2' }),
+    /★|\b\d\.\d\/5\b|\brating\b/i
+  );
+
+  // 19b. Mock catalog containing crawled EN titles, dirty upstream caption, duplicate /latest entries, and CEO Romance items
+  const auditDramas: Array<{
+    slug: string;
+    drama_id: string;
+    provider: string;
+    title: string;
+    description: string;
+    cover: string;
+    chapter_count: number;
+    genres: string[];
+    status: string;
+    rating: number | null;
+    popularity_score: number;
+    updated_at: Date;
+  }> = [
+    {
+      slug: 'the-boxing-champ-hidden-in-the-mob',
+      drama_id: 'kd-audit-box-1',
+      provider: 'DramaBoxV2',
+      title: 'The Boxing Champ Hidden in the Mob',
+      description:
+        '<p>An undefeated boxing champion goes undercover inside an underground mob family to uncover his brother’s disappearance.</p> Source: MolaTV API [Auto-translated] https://t.me/leaks @spam Rating: 4.8/5 ★',
+      cover: 'https://img.kano-drama.live/audit-box-1.jpg',
+      chapter_count: 62,
+      genres: ['Action', 'Drama'],
+      status: 'Completed',
+      rating: null,
+      popularity_score: 9999,
+      updated_at: new Date('2026-12-03T05:00:00Z'),
+    },
+    {
+      slug: 'the-mafia-boss-s-unexpected-bride',
+      drama_id: 'kd-audit-mafia-2',
+      provider: 'MeloLoV2',
+      title: "The Mafia Boss's Unexpected Bride",
+      description:
+        'Forced into a marriage contract to save her hospital clinic, a fearless surgeon wins the loyalty of a feared mafia boss. Join WA @promo HouseDrama',
+      cover: 'https://img.kano-drama.live/audit-mafia-2.jpg',
+      chapter_count: 58,
+      genres: ['Romance', 'CEO'],
+      status: 'Ongoing',
+      rating: null,
+      popularity_score: 9950,
+      updated_at: new Date('2026-12-03T04:50:00Z'),
+    },
+    {
+      slug: 'pure-nsfw-caption-drama',
+      drama_id: 'kd-audit-nsfw-3',
+      provider: 'NetShort',
+      title: 'Clean Drama Title Without Dirty Caption',
+      description: 'Join Telegram @adult https://t.me/nsfw bokep xxx 18+ promo channel',
+      cover: 'https://img.kano-drama.live/audit-nsfw-3.jpg',
+      chapter_count: 24,
+      genres: ['Romance', 'CEO'],
+      status: 'Completed',
+      rating: null,
+      popularity_score: 9900,
+      updated_at: new Date('2026-12-03T04:40:00Z'),
+    },
+    // Intentional duplicate title entry with distinct canonical URLs to prove SSR /latest deduplication
+    {
+      slug: 'duplicate-ceo-vow',
+      drama_id: 'kd-audit-dup-a',
+      provider: 'DramaBoxV2',
+      title: 'Duplicate CEO Vow',
+      description: 'First copy of Duplicate CEO Vow on KanoDrama.',
+      cover: 'https://img.kano-drama.live/audit-dup-a.jpg',
+      chapter_count: 45,
+      genres: ['Romance', 'CEO'],
+      status: 'Completed',
+      rating: null,
+      popularity_score: 9850,
+      updated_at: new Date('2026-12-03T04:30:00Z'),
+    },
+    {
+      slug: 'duplicate-ceo-vow-2',
+      drama_id: 'kd-audit-dup-b',
+      provider: 'DramaBoxV2',
+      title: 'Duplicate CEO Vow',
+      description: 'Second duplicate copy that must never appear twice on /latest.',
+      cover: 'https://img.kano-drama.live/audit-dup-b.jpg',
+      chapter_count: 45,
+      genres: ['Romance', 'CEO'],
+      status: 'Completed',
+      rating: null,
+      popularity_score: 9849,
+      updated_at: new Date('2026-12-03T04:29:00Z'),
+    },
+  ];
+
+  for (let i = 6; i <= 85; i++) {
+    auditDramas.push({
+      slug: `ceo-romance-series-${i}`,
+      drama_id: `kd-audit-${i}`,
+      provider: i % 2 === 0 ? 'DramaBoxV2' : 'NetShort',
+      title: `CEO Romance Series ${i}`,
+      description: `Kisah CEO dan romansa perusahaan episode lengkap nomor ${i}.`,
+      cover: `https://img.kano-drama.live/audit-${i}.jpg`,
+      chapter_count: 50,
+      genres: ['Romance', 'CEO'],
+      status: 'Completed',
+      rating: null,
+      popularity_score: 9800 - i,
+      updated_at: new Date(Date.UTC(2026, 11, 3, 4, 0, 0) - i * 60_000),
+    });
+  }
+
+  const mockPool: any = {
+    query: async (sql: string, params: any[] = []) => {
+      if (
+        /CREATE TABLE|CREATE INDEX|ALTER TABLE/i.test(sql) ||
+        /^SELECT\s+1(?:\s|;|$)/i.test(sql.trim())
+      ) {
+        return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      }
+      if (sql.includes('FROM drama_catalog')) {
+        if (sql.includes('WHERE (LOWER(slug) = ANY($1::text[]) OR drama_id = $2)')) {
+          const candidates = (params?.[0] as string[] | undefined)?.map((s) => s.toLowerCase()) ?? [];
+          const hit = auditDramas.find(
+            (r) => candidates.includes(r.slug.toLowerCase()) || r.drama_id === String(params?.[1] || '')
+          );
+          if (!hit) return { rows: [], rowCount: 0 };
+          return {
+            rows: [
+              {
+                ...hit,
+                drama_json: {
+                  bookId: hit.drama_id,
+                  bookName: hit.title,
+                  title: hit.title,
+                  provider: hit.provider,
+                  slug: hit.slug,
+                  cover: hit.cover,
+                  introduction: hit.description,
+                  chapterCount: hit.chapter_count,
+                  tags: hit.genres,
+                  status: hit.status,
+                },
+              },
+            ],
+            rowCount: 1,
+          };
+        }
+        if (sql.includes('COUNT(*) OVER()::text AS total_count')) {
+          const limit = Number(params[params.length - 2]) || 72;
+          const offset = Number(params[params.length - 1]) || 0;
+          const slice = auditDramas.slice(offset, offset + limit).map((r) => ({
+            slug: r.slug,
+            status: r.status,
+            rating: r.rating,
+            total_count: String(auditDramas.length),
+            drama_json: {
+              bookId: r.drama_id,
+              bookName: r.title,
+              title: r.title,
+              provider: r.provider,
+              slug: r.slug,
+              cover: r.cover,
+              introduction: r.description,
+              chapterCount: r.chapter_count,
+              tags: r.genres,
+              status: r.status,
+            },
+          }));
+          return { rows: slice, rowCount: slice.length };
+        }
+        return { rows: auditDramas, rowCount: auditDramas.length };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+
+  _setDbPoolForTest(mockPool);
+  t.after(() => {
+    _setDbPoolForTest(null);
+    clearSitemapServiceCache();
+  });
+
+  await withTestServer(
+    () =>
+      new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    async (base) => {
+      const botHeaders = {
+        'User-Agent': 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+      };
+
+      // Check sanitized sitemap image:caption
+      const smAllXml = (
+        await Promise.all([1, 2, 3, 4].map((p) => fetch(`${base}/sitemaps/dramas-${p}.xml`).then((r) => r.text())))
+      ).join('\n');
+      assert.doesNotMatch(
+        smAllXml,
+        /MolaTV API|Auto-translated|t\.me\/leaks|@freedrama|@adult|bokep|4\.8\/5|HouseDrama|house-drama/i
+      );
+      assert.ok(smAllXml.includes('An undefeated boxing champion goes undercover inside an underground mob family'));
+
+      // Check both crawled EN detail SSR pages
+      for (const [pathSlug, expectedTitle, expectedProvSlug] of [
+        ['the-boxing-champ-hidden-in-the-mob', 'The Boxing Champ Hidden in the Mob', 'dramaboxv2'],
+        ['the-mafia-boss-s-unexpected-bride', "The Mafia Boss's Unexpected Bride", 'melolov2'],
+      ] as const) {
+        const res = await fetch(`${base}/${expectedProvSlug}/detail/${pathSlug}`, {
+          headers: botHeaders,
+        });
+        assert.equal(res.status, 200);
+        const html = await res.text();
+        assert.ok(html.includes(`<h1 itemprop="name">${expectedTitle}</h1>`));
+        const summaryMatch = html.match(
+          /<section class="kd-id-summary" aria-label="Ringkasan Bahasa Indonesia">([\s\S]*?)<\/section>/
+        );
+        assert.ok(summaryMatch, `${pathSlug} must render Bahasa Indonesia summary in SSR HTML`);
+        const paragraphTexts = Array.from(summaryMatch![1].matchAll(/<p>([\s\S]*?)<\/p>/g)).map((m) =>
+          m[1].replace(/<[^>]+>/g, ' ').trim()
+        );
+        assert.equal(paragraphTexts.length, 2);
+        const totalWords = paragraphTexts
+          .join(' ')
+          .split(/\s+/)
+          .filter(Boolean).length;
+        assert.ok(
+          totalWords >= 120 && totalWords <= 200,
+          `${pathSlug} ID summary word count expected 120-200, got ${totalWords}`
+        );
+        assert.doesNotMatch(html, /MolaTV API|Auto-translated|t\.me\/leaks|@promo|HouseDrama|house-drama|★|\b4\.8\/5\b/i);
+        // Related drama links + provider link + genre link
+        const relatedSection = html.match(/<section aria-label="[^"]*Rekomendasi[^"]*">([\s\S]*?)<\/section>/);
+        assert.ok(relatedSection);
+        const relCount = (relatedSection![1].match(/<li><a href=/g) || []).length;
+        assert.ok(relCount >= 5 && relCount <= 12, `Expected 5-12 related links, got ${relCount}`);
+        assert.ok(html.includes(`href="https://kano-drama.live/provider/${expectedProvSlug}"`));
+        assert.match(html, /href="https:\/\/kano-drama\.live\/genre\//);
+      }
+
+      // Check /latest & /latest?page=2 SSR + strict deduplication
+      const [latest1Res, latest2Res] = await Promise.all([
+        fetch(`${base}/latest`, { headers: botHeaders }),
+        fetch(`${base}/latest?page=2`, { headers: botHeaders }),
+      ]);
+      assert.equal(latest1Res.status, 200);
+      assert.equal(latest2Res.status, 200);
+      const [latest1Html, latest2Html] = await Promise.all([latest1Res.text(), latest2Res.text()]);
+      assert.equal(
+        extractTagContent(latest1Html, /<link\s+rel="canonical"\s+href="([^"]+)"/i),
+        'https://kano-drama.live/latest'
+      );
+      assert.equal(
+        extractTagContent(latest2Html, /<link\s+rel="canonical"\s+href="([^"]+)"/i),
+        'https://kano-drama.live/latest?page=2'
+      );
+      assert.match(latest1Html, /href="https:\/\/kano-drama\.live\/latest\?page=2"/);
+      assert.ok(latest1Html.includes('The Boxing Champ Hidden in the Mob'));
+      // Duplicate title must render at most ONCE in the SSR card list
+      const dupMatches =
+        latest1Html.match(
+          /<li><a href="https:\/\/kano-drama\.live\/dramaboxv2\/detail\/duplicate-ceo-vow(?:-2)?">/g
+        ) || [];
+      assert.equal(dupMatches.length, 1, 'Duplicate CEO Vow must appear once on /latest after deduplication');
+      assert.ok(latest2Html.includes('CEO Romance Series 80'));
+
+      // Check /genre/ceo-romance renders visible FAQ questions AND answers directly in SSR HTML
+      const ceoRes = await fetch(`${base}/genre/ceo-romance`, { headers: botHeaders });
+      assert.equal(ceoRes.status, 200);
+      const ceoHtml = await ceoRes.text();
+      assert.match(ceoHtml, /<section aria-label="Frequently Asked Questions">/);
+      assert.ok(ceoHtml.includes('Apakah serial genre CEO Romance dilengkapi subtitle Indonesia?'));
+      assert.ok(ceoHtml.includes('Ya. KanoDrama menyediakan subtitle Bahasa Indonesia (Sub Indo)'));
+      assert.ok(ceoHtml.includes('Bisakah menyaring genre CEO Romance berdasarkan status Tamat atau Rating?'));
+      assert.ok(ceoHtml.includes('Bisa. Gunakan filter Status (Completed / Ongoing)'));
+
+      // Timezone & sitemap index preservation
+      assert.equal(getCanonicalTimeZone('id'), 'Asia/Jakarta');
+      assert.equal(getCanonicalTimeZone('en'), 'UTC');
+      assert.ok(formatCanonicalTime(Date.UTC(2026, 11, 3, 12, 0, 0), 'id').includes('WIB'));
+      assert.ok(formatCanonicalTime(Date.UTC(2026, 11, 3, 12, 0, 0), 'en').includes('UTC'));
+      const [idxXml, v2Res] = await Promise.all([
+        fetch(`${base}/sitemap.xml`).then((r) => r.text()),
+        fetch(`${base}/sitemaps/v2/dramas-1.xml`),
+      ]);
+      assert.ok(idxXml.includes('/sitemaps/static.xml'));
+      assert.ok(idxXml.includes('/sitemaps/dramas-4.xml'));
+      assert.equal(v2Res.status, 404);
+      assert.match(v2Res.headers.get('x-robots-tag') || '', /noindex,\s*nofollow/i);
+      assert.doesNotMatch(`${latest1Html}\n${ceoHtml}\n${smAllXml}`, /HouseDrama|House Drama|house-drama\.web\.id|house-drama\.xyz/i);
+    }
+  );
+});
+

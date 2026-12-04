@@ -18,7 +18,7 @@ import {
   CURATED_PROGRAMMATIC_PAGES,
   resolveProgrammaticLanding,
 } from '../utils/programmaticSeo';
-import { syncProgrammaticLandingSeo } from '../utils/seo';
+import { getDramaPath, syncProgrammaticLandingSeo } from '../utils/seo';
 import type { DramaItem } from '../types/drama';
 
 interface SeoLandingPageProps {
@@ -67,12 +67,15 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
   });
   const [liveFallbackItems, setLiveFallbackItems] = useState<DramaItem[]>([]);
   const [loading, setLoading] = useState(true);
-  const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
+  const [openFaqIndices, setOpenFaqIndices] = useState<Set<number>>(
+    () => new Set(landing.faqs.map((_, idx) => idx))
+  );
   const pageSize = 36;
 
   useEffect(() => {
     setStatusFilter(landing.filter.status || 'all');
     setSortBy(landing.filter.sort || 'popular');
+    setOpenFaqIndices(new Set(landing.faqs.map((_, idx) => idx)));
     const raw =
       typeof window !== 'undefined'
         ? Number(new URLSearchParams(window.location.search).get('page'))
@@ -192,13 +195,21 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
     });
 
     const merged: DramaItem[] = [];
-    const seen = new Set<string>();
+    const seenIds = new Set<string>();
+    const seenPaths = new Set<string>();
     const pushList = (list: DramaItem[]) => {
       for (const item of list) {
         if (!item?.bookId) continue;
-        const key = `${item.provider}:${item.bookId}`;
-        if (!seen.has(key)) {
-          seen.add(key);
+        const idKey = `${item.provider}:${item.bookId}`.toLowerCase();
+        const canonicalPath = getDramaPath(
+          item.bookId,
+          item.title,
+          item.provider,
+          item.slug
+        ).toLowerCase();
+        if (!seenIds.has(idKey) && !seenPaths.has(canonicalPath)) {
+          seenIds.add(idKey);
+          seenPaths.add(canonicalPath);
           merged.push(item);
         }
       }
@@ -495,33 +506,45 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
             <HelpCircle className="w-4 h-4 text-[#D4AF37]" />
             <h2>Frequently Asked Questions</h2>
           </div>
-          <div className="divide-y divide-white/10">
+          <dl className="divide-y divide-white/10">
             {landing.faqs.map((faq, idx) => {
-              const isOpen = openFaqIdx === idx;
+              const isOpen = openFaqIndices.has(idx);
               return (
                 <div key={faq.q} className="py-3 first:pt-1 last:pb-0">
-                  <button
-                    type="button"
-                    onClick={() => setOpenFaqIdx(isOpen ? null : idx)}
-                    className="w-full flex items-center justify-between gap-3 text-left text-xs sm:text-sm font-semibold text-white hover:text-[#D4AF37] transition-colors"
-                    aria-expanded={isOpen}
-                  >
-                    <span>{faq.q}</span>
-                    <ChevronRight
-                      className={`w-4 h-4 shrink-0 transition-transform ${
-                        isOpen ? 'rotate-90 text-[#D4AF37]' : 'text-[#71717A]'
-                      }`}
-                    />
-                  </button>
+                  <dt>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOpenFaqIndices((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(idx)) {
+                            next.delete(idx);
+                          } else {
+                            next.add(idx);
+                          }
+                          return next;
+                        })
+                      }
+                      className="w-full flex items-center justify-between gap-3 text-left text-xs sm:text-sm font-semibold text-white hover:text-[#D4AF37] transition-colors"
+                      aria-expanded={isOpen}
+                    >
+                      <span>{faq.q}</span>
+                      <ChevronRight
+                        className={`w-4 h-4 shrink-0 transition-transform ${
+                          isOpen ? 'rotate-90 text-[#D4AF37]' : 'text-[#71717A]'
+                        }`}
+                      />
+                    </button>
+                  </dt>
                   {isOpen && (
-                    <p className="mt-2 text-xs text-[#A1A1AA] leading-relaxed">
+                    <dd className="mt-2 text-xs text-[#A1A1AA] leading-relaxed">
                       {faq.a}
-                    </p>
+                    </dd>
                   )}
                 </div>
               );
             })}
-          </div>
+          </dl>
         </section>
       </section>
     </main>

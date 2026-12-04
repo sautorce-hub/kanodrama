@@ -988,17 +988,65 @@ function readInitialTrendingBootstrap(
   }
 }
 
+function dedupeDramaItems(items: DramaItem[]): DramaItem[] {
+  const out: DramaItem[] = [];
+  const seenIds = new Set<string>();
+  const seenPaths = new Set<string>();
+  const seenTitles = new Set<string>();
+  for (const item of items) {
+    if (!item?.bookId) continue;
+    const idKey = `${item.provider}:${item.bookId}`.toLowerCase();
+    const canonicalPath = getDramaPath(
+      item.bookId,
+      item.title,
+      item.provider,
+      item.slug
+    ).toLowerCase();
+    const normTitle = (item.title || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    if (
+      seenIds.has(idKey) ||
+      seenPaths.has(canonicalPath) ||
+      (normTitle && seenTitles.has(normTitle))
+    ) {
+      continue;
+    }
+    seenIds.add(idKey);
+    seenPaths.add(canonicalPath);
+    if (normTitle) seenTitles.add(normTitle);
+    out.push(item);
+  }
+  return out;
+}
+
 function interleaveManyFeeds(...lists: DramaItem[][]): DramaItem[] {
   const merged: DramaItem[] = [];
-  const seen = new Set<string>();
+  const seenIds = new Set<string>();
+  const seenPaths = new Set<string>();
+  const seenTitles = new Set<string>();
   const maxLen = Math.max(...lists.map((l) => l.length), 0);
   for (let i = 0; i < maxLen; i++) {
     for (const list of lists) {
       const candidate = list[i];
-      if (candidate) {
-        const key = `${candidate.provider}:${candidate.bookId}`;
-        if (!seen.has(key)) {
-          seen.add(key);
+      if (candidate?.bookId) {
+        const idKey = `${candidate.provider}:${candidate.bookId}`.toLowerCase();
+        const canonicalPath = getDramaPath(
+          candidate.bookId,
+          candidate.title,
+          candidate.provider,
+          candidate.slug
+        ).toLowerCase();
+        const normTitle = (candidate.title || '')
+          .trim()
+          .toLowerCase()
+          .replace(/\s+/g, ' ');
+        if (
+          !seenIds.has(idKey) &&
+          !seenPaths.has(canonicalPath) &&
+          (!normTitle || !seenTitles.has(normTitle))
+        ) {
+          seenIds.add(idKey);
+          seenPaths.add(canonicalPath);
+          if (normTitle) seenTitles.add(normTitle);
           merged.push(candidate);
         }
       }
@@ -3238,13 +3286,13 @@ export default function App() {
 
   // Unified New Releases respecting Provider Filter
   const newReleaseItems = useMemo(() => {
-    if (selectedProvider === 'DramaBoxV2') return dbNewFeed.items;
-    if (selectedProvider === 'NetShort') return nsAllFeed.items;
-    if (selectedProvider === 'AnyReel') return arAsianFeed.items;
-    if (selectedProvider === 'MeloLoV2') return mlNewFeed.items;
+    if (selectedProvider === 'DramaBoxV2') return dedupeDramaItems(dbNewFeed.items);
+    if (selectedProvider === 'NetShort') return dedupeDramaItems(nsAllFeed.items);
+    if (selectedProvider === 'AnyReel') return dedupeDramaItems(arAsianFeed.items);
+    if (selectedProvider === 'MeloLoV2') return dedupeDramaItems(mlNewFeed.items);
     if (isExtraProvider(selectedProvider)) {
       const b = extraFeeds[selectedProvider];
-      return b.newest.items.length > 0 ? b.newest.items : b.main.items;
+      return dedupeDramaItems(b.newest.items.length > 0 ? b.newest.items : b.main.items);
     }
     return interleaveManyFeeds(
       dbNewFeed.items,
@@ -3377,14 +3425,15 @@ export default function App() {
           const b = extraFeeds[selectedExtra];
           const feed = b.rank.items.length > 0 ? b.rank : b.main;
           const adapter = ALL_PROVIDER_ADAPTERS[selectedExtra];
-          const extraItems =
+          const extraItems = dedupeDramaItems(
             trendingOnKanoItems.length > 0
               ? trendingOnKanoItems
               : feed.items.length > 0
                 ? feed.items
                 : ssrFallbackPool.length > 0
                   ? ssrFallbackPool
-                  : homeFallbackPool;
+                  : homeFallbackPool
+          );
           return {
             title: `${adapter.label} · ${t.sections.trendingNow}`,
             items: extraItems,
@@ -3437,12 +3486,13 @@ export default function App() {
                             : extraFeeds[n].main.items
                         )
                       );
-        const resolvedRankingItems =
+        const resolvedRankingItems = dedupeDramaItems(
           primaryRankingItems.length > 0
             ? primaryRankingItems
             : ssrFallbackPool.length > 0
               ? ssrFallbackPool
-              : homeFallbackPool;
+              : homeFallbackPool
+        );
 
         const isRankingLoading =
           resolvedRankingItems.length === 0 &&
@@ -3543,8 +3593,9 @@ export default function App() {
           const b = extraFeeds[selectedExtra];
           const feed = b.newest.items.length > 0 ? b.newest : b.main;
           const adapter = ALL_PROVIDER_ADAPTERS[selectedExtra];
-          const extraLatestItems =
-            feed.items.length > 0 ? feed.items : homeLatestFallback;
+          const extraLatestItems = dedupeDramaItems(
+            feed.items.length > 0 ? feed.items : homeLatestFallback
+          );
           return {
             title: `${adapter.label} · ${t.sections.newReleases}`,
             items: extraLatestItems,
@@ -3574,8 +3625,11 @@ export default function App() {
           };
         }
 
-        const resolvedLatestItems =
-          newReleaseItems.length > 0 ? newReleaseItems : homeLatestFallback;
+        const resolvedLatestItems = dedupeDramaItems(
+          newReleaseItems.length > 0
+            ? [...newReleaseItems, ...homeLatestFallback]
+            : homeLatestFallback
+        );
         return {
           title: t.sections.newReleases,
           items: resolvedLatestItems,
@@ -3679,8 +3733,9 @@ export default function App() {
           const b = extraFeeds[selectedExtra];
           const feed = b.vip.items.length > 0 ? b.vip : b.main;
           const adapter = ALL_PROVIDER_ADAPTERS[selectedExtra];
-          const extraVipItems =
-            feed.items.length > 0 ? feed.items : resolvedHomeVip;
+          const extraVipItems = dedupeDramaItems(
+            feed.items.length > 0 ? feed.items : resolvedHomeVip
+          );
           return {
             title: `${adapter.label} · ${t.sections.vipExclusives}`,
             items: extraVipItems,
@@ -3715,8 +3770,9 @@ export default function App() {
               : selectedProvider === 'MeloLoV2'
                 ? mlRankFeed.items
                 : dbVipFeed.items;
-        const resolvedVipItems =
-          primaryVipItems.length > 0 ? primaryVipItems : resolvedHomeVip;
+        const resolvedVipItems = dedupeDramaItems(
+          primaryVipItems.length > 0 ? primaryVipItems : resolvedHomeVip
+        );
         return {
           title: t.sections.vipExclusives,
           items: resolvedVipItems,
@@ -4543,7 +4599,7 @@ export default function App() {
                 <CarouselRow
                   title={t.sections.hotPicks}
                   icon={<Sparkles className="w-4 h-4 text-[#D4AF37] shrink-0" />}
-                  items={homeCatalog?.hotReleases ?? []}
+                  items={dedupeDramaItems(homeCatalog?.hotReleases ?? [])}
                   loading={homeLoading && !(homeCatalog?.hotReleases?.length)}
                   error={(homeCatalog?.hotReleases?.length ?? 0) > 0 ? null : homeError}
                   badgeStyle="NEW"
@@ -4621,7 +4677,7 @@ export default function App() {
                     </div>
                   ) : (homeCatalog?.catalogGrid.length ?? 0) > 0 ? (
                     <div className="flex flex-nowrap gap-2.5 overflow-x-auto snap-x snap-mandatory scrollbar-none scroll-smooth overscroll-x-contain -mx-4 px-4 sm:mx-0 sm:px-0 sm:grid sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-5 sm:overflow-visible">
-                      {homeCatalog!.catalogGrid.map((drama) => (
+                      {dedupeDramaItems(homeCatalog!.catalogGrid).map((drama) => (
                         <DramaCard
                           key={`${drama.provider}:${drama.bookId}`}
                           drama={drama}

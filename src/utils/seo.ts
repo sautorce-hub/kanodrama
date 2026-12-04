@@ -20,6 +20,7 @@ import {
   getHtmlLangTag,
   getOgLocaleTag,
   mapNavTabToMetadataPage,
+  sanitizeMetaText,
   stripLeadingWatchPrefix,
   type GeneratedSeoMetadata,
 } from '../i18n/helpers.ts';
@@ -419,14 +420,11 @@ const INVALID_SEO_TEXT_VALUES = new Set([
 ]);
 
 const GENERIC_FALLBACK_DESC_RE =
-  /^(?:(?:Watch|Stream)(?:\s+free)?\s+.+\s+(?:in\s+(?:Full\s+)?HD\s+)?on\s+KanoDrama\.?|Nonton\s+streaming\s+.+\s+di\s+MolaTV\.?)$/i;
+  /^(?:(?:Watch|Stream)(?:\s+free)?\s+.+\s+(?:in\s+(?:Full\s+)?HD\s+)?on\s+(?:KanoDrama|HouseDrama|MolaTV)\.?|Nonton\s+streaming\s+.+\s+di\s+(?:KanoDrama|HouseDrama|MolaTV)\.?)$/i;
 
 export function cleanSeoDescription(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  const collapsed = raw
-    .replace(/\$(?:provider|title|genre|tag|episode)\b/gi, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const collapsed = sanitizeMetaText(raw);
   if (!collapsed) return '';
   if (INVALID_SEO_TEXT_VALUES.has(collapsed.toLowerCase())) return '';
   if (GENERIC_FALLBACK_DESC_RE.test(collapsed)) return '';
@@ -637,17 +635,24 @@ export function buildDescriptivePosterAlt(
     isMovie?: boolean;
   }
 ): string {
-  const cleanTitle = cleanSeoDescription(title) || 'Serial Pendek';
+  const sanitized = cleanSeoDescription(title);
+  const mediaLabel = options?.isMovie ? 'film' : 'drama pendek';
+  const isGenericPlaceholder =
+    !sanitized || /^(?:poster|image|img|thumbnail|cover|banner|photo)$/i.test(sanitized);
+  const cleanTitle = isGenericPlaceholder
+    ? options?.isMovie
+      ? 'Film Pilihan'
+      : 'Serial Pendek'
+    : sanitized;
   const rawProv = options?.providerName
     ? formatProviderDisplayName(options.providerName)
     : '';
   const providerPart = rawProv && rawProv !== 'All Providers' ? ` (${rawProv})` : '';
-  if (/^poster\b/i.test(cleanTitle)) {
+  if (!isGenericPlaceholder && /^poster\b/i.test(cleanTitle)) {
     return cleanTitle.toLowerCase().includes('kanodrama')
       ? cleanTitle
       : `${cleanTitle}${providerPart} di KanoDrama`;
   }
-  const mediaLabel = options?.isMovie ? 'film' : 'drama pendek';
   return `Poster ${mediaLabel} ${cleanTitle}${providerPart} di KanoDrama`;
 }
 
@@ -655,7 +660,7 @@ const INDONESIAN_DETAIL_MARKERS_RE =
   /\b(?:dan|yang|dengan|untuk|dari|pada|dalam|sebuah|seorang|kisah|cerita|perjuangan|cinta|kehidupan|rahasia|pewaris|keluarga|pernikahan|balas|dendam|setelah|karena|ketika|hingga|namun|tetapi|bersama|menjadi|kembali|menikah|takdir|putri|pendekar|tanpa|demi|saat|nonton|lengkap|sub indo)\b/gi;
 
 const ENGLISH_DETAIL_MARKERS_RE =
-  /\b(?:the|and|with|her|his|she|he|for|from|into|after|before|when|while|until|who|whose|secret|billionaire|contract|revenge|love|wife|husband|bride|boss|ceo|return|returns|hidden|empire|princess|prince|family|marriage|married|betrayal|heiress|heir|discover|discovers|uncovers|protects|protect|years|year|life|city|company|world|story|vow|agent|chronicles|penny|night|midnight|shadow|crown|heart|golden|broken|double|fake|true|rich|poor|master|royal|king|queen|lady|lord|girl|boy|man|woman|film|movie|series|episode|episodes)\b/gi;
+  /\b(?:the|and|with|her|his|she|he|for|from|into|after|before|when|while|until|who|whose|secret|billionaire|contract|revenge|love|wife|husband|bride|boss|ceo|return|returns|hidden|empire|princess|prince|family|marriage|married|betrayal|heiress|heir|discover|discovers|uncovers|protects|protect|years|year|life|city|company|world|story|vow|agent|chronicles|penny|night|midnight|shadow|crown|heart|golden|broken|double|fake|true|rich|poor|master|royal|king|queen|lady|lord|girl|boy|man|woman|boxing|champ|mob|mafia|unexpected|tycoon|secretly|film|movie|series|episode|episodes)\b/gi;
 
 const GENRE_TRANSLATION_ID_MAP: Record<string, string> = {
   romance: 'Romansa',
@@ -768,10 +773,47 @@ function formatIndonesianList(items: string[]): string {
   return `${clean.slice(0, -1).join(', ')}, serta ${clean[clean.length - 1]}`;
 }
 
+function buildIndonesianPremiseCue(
+  title: string,
+  description: string,
+  mappedGenres: string[]
+): string {
+  const hay = `${title} ${description} ${mappedGenres.join(' ')}`.toLowerCase();
+  const cues: string[] = [];
+
+  if (/\b(mafia|mob|gang|underworld|cartel|syndicate)\b/i.test(hay)) {
+    cues.push('bentrokan kekuasaan di dunia bawah tanah dan intrik loyalitas keluarga');
+  }
+  if (/\b(boxing|champ|champion|fighter|martial|ring|arena)\b/i.test(hay)) {
+    cues.push('perjuangan seorang petarung berbakat yang menyembunyikan kekuatan aslinya');
+  }
+  if (/\b(bride|marriage|married|wedding|husband|wife|contract|fiance|fiancee)\b/i.test(hay)) {
+    cues.push('ikatan pernikahan tak terduga yang perlahan menumbuhkan kepercayaan di tengah tekanan');
+  }
+  if (/\b(ceo|boss|billionaire|tycoon|company|corporate|empire|heir|heiress|foreclosure|bakery|cafe|business)\b/i.test(hay)) {
+    cues.push('dinamika dunia bisnis, perebutan pengaruh, serta rahasia status tokoh utama');
+  }
+  if (/\b(revenge|betray|betrayal|rebirth|reborn|enemy|court|truth)\b/i.test(hay)) {
+    cues.push('pengungkapan pengkhianatan masa lalu dan langkah balasan yang penuh kejutan');
+  }
+  if (/\b(hidden|secret|disguise|undercover|identity)\b/i.test(hay) && cues.length < 2) {
+    cues.push('identitas tersembunyi yang mengubah arah hubungan para tokohnya');
+  }
+  if (/\b(palace|emperor|empress|king|queen|princess|prince|royal|dynasty|historical)\b/i.test(hay) && cues.length < 2) {
+    cues.push('persaingan istana klasik dan strategi mempertahankan kehormatan keluarga');
+  }
+
+  if (cues.length === 0) {
+    return 'konflik emosional antara ambisi pribadi, rahasia masa lalu, dan keteguhan pilihan hati tokoh utamanya';
+  }
+  return cues.slice(0, 2).join(' yang berpadu dengan ');
+}
+
 export function buildUniqueIndonesianDetailSummary(input: {
   title: string;
   slug?: string;
   providerName?: string;
+  description?: string | null;
   genres?: string[];
   episodeCount?: number;
   status?: string;
@@ -782,6 +824,7 @@ export function buildUniqueIndonesianDetailSummary(input: {
   isMovie?: boolean;
 }): { heading: string; paragraphs: string[] } {
   const cleanTitle = cleanSeoDescription(input.title) || 'Judul Pilihan';
+  const cleanSourceDesc = cleanSeoDescription(input.description);
   const rawProv = input.providerName
     ? formatProviderDisplayName(input.providerName)
     : '';
@@ -803,10 +846,10 @@ export function buildUniqueIndonesianDetailSummary(input: {
   const cleanStatus = cleanSeoDescription(input.status || '').toLowerCase();
   const statusPhrase =
     cleanStatus === 'completed' || cleanStatus === 'tamat'
-      ? 'sudah tamat sehingga seluruh alurnya bisa diikuti sampai tuntas'
+      ? 'berstatus tamat sehingga seluruh rangkaian konfliknya dapat diikuti secara maraton sampai tuntas'
       : cleanStatus === 'ongoing'
-        ? 'masih berlanjut dengan pembaruan episode bertahap'
-        : '';
+        ? 'berstatus ongoing dengan pembaruan episode lanjutan yang terus bertambah secara berkala'
+        : 'dirancang agar pemirsa bisa menikmati ketegangan konflik di setiap pergantian babak';
   const yearText = input.year ? String(input.year).trim() : '';
   const areaText = cleanSeoDescription(input.area || '');
   const directorText = cleanSeoDescription(input.director || '');
@@ -814,6 +857,12 @@ export function buildUniqueIndonesianDetailSummary(input: {
     .map((c) => cleanSeoDescription(c))
     .filter(Boolean)
     .slice(0, 3);
+
+  const premiseCue = buildIndonesianPremiseCue(
+    cleanTitle,
+    cleanSourceDesc,
+    mappedGenres
+  );
 
   const variant = hashDeterministicText(
     `${input.slug || cleanTitle}|${providerDisplay}`
@@ -827,10 +876,10 @@ export function buildUniqueIndonesianDetailSummary(input: {
   ];
 
   const episodeFact = isSingleMovie
-    ? 'hadir sebagai tayangan film penuh berdurasi lengkap'
+    ? 'hadir sebagai tayangan film penuh berdurasi lengkap tanpa terpotong episode terpisah'
     : epCount > 0
-      ? `terdiri dari sekitar ${epCount} episode berdurasi ringkas yang mudah diikuti`
-      : 'tersusun dalam format episode vertikal yang cepat dan padat';
+      ? `terdiri dari ${epCount} episode berdurasi ringkas dengan alur cepat yang mudah diikuti dari pembuka hingga klimaks`
+      : 'tersusun dalam format episode vertikal berdurasi padat yang langsung mengarah pada inti permasalahan';
 
   const originFactParts = [
     yearText ? `rilis tahun ${yearText}` : '',
@@ -839,42 +888,43 @@ export function buildUniqueIndonesianDetailSummary(input: {
   ].filter(Boolean);
   const originSentence =
     originFactParts.length > 0
-      ? ` Tayangan ini tercatat ${originFactParts.join(', ')}.`
-      : '';
+      ? ` Tayangan ini tercatat ${originFactParts.join(', ')} dengan pengemasan visual modern.`
+      : ' Setiap pergantian adegannya menjaga tempo cerita tetap rapat bagi penggemar serial pendek.';
   const castSentence =
     castList.length > 0
-      ? ` Pemeran yang turut tampil meliputi ${formatIndonesianList(castList)}.`
+      ? ` Deretan pemeran utama yang turut memperkuat karakterisasi cerita meliputi ${formatIndonesianList(castList)}.`
       : '';
 
   let introParagraph = '';
   if (variant === 0) {
-    introParagraph = `${cleanTitle} merupakan ${isSingleMovie ? 'film pilihan' : 'seri drama pendek'} dari katalog ${providerDisplay} yang${
-      genrePhrase ? ` memadukan unsur ${genrePhrase} dan` : ''
-    } ${episodeFact}.${originSentence}${castSentence}`;
+    introParagraph = `${cleanTitle} merupakan ${isSingleMovie ? 'film pilihan' : 'seri drama pendek'} dari penyedia ${providerDisplay} yang${
+      genrePhrase ? ` memadukan unsur ${genrePhrase}` : ' mengangkat drama emosional'
+    } lewat sorotan utama pada ${premiseCue}. Tayangan ini ${episodeFact}, sekaligus ${statusPhrase}.${originSentence}${castSentence}`;
   } else if (variant === 1) {
-    introParagraph = `Bagi penonton yang mengikuti rilisan ${providerDisplay}, ${cleanTitle} menawarkan suguhan cerita${
-      genrePhrase ? ` bernuansa ${genrePhrase}` : ''
-    } yang ${episodeFact}${statusPhrase ? `, dan saat ini ${statusPhrase}` : ''}.${originSentence}${castSentence}`;
+    introParagraph = `Bagi penonton setia katalog ${providerDisplay}, ${cleanTitle} menghadirkan suguhan cerita${
+      genrePhrase ? ` bernuansa ${genrePhrase}` : ' dramatis'
+    } yang berpusat pada ${premiseCue}. Serial ini ${episodeFact}, dan saat ini ${statusPhrase}.${originSentence}${castSentence}`;
   } else if (variant === 2) {
-    introParagraph = `Dihadirkan lewat platform ${providerDisplay}, ${cleanTitle}${
-      genrePhrase ? ` menonjolkan tema ${genrePhrase} dengan alur` : ' menyajikan alur'
-    } yang ${episodeFact}.${castSentence}${originSentence}`;
+    introParagraph = `Dihadirkan melalui layanan ${providerDisplay}, ${cleanTitle}${
+      genrePhrase ? ` menonjolkan perpaduan tema ${genrePhrase}` : ' menawarkan ketegangan cerita'
+    } dengan konflik seputar ${premiseCue}. Keseluruhan kisahnya ${episodeFact} serta ${statusPhrase}.${castSentence}${originSentence}`;
   } else {
-    introParagraph = `Jika kamu mencari tontonan ${genrePhrase ? `bertema ${genrePhrase}` : 'drama pendek'} dari ${providerDisplay}, ${cleanTitle} layak masuk daftar simak karena ${episodeFact}${
-      statusPhrase ? ` serta ${statusPhrase}` : ''
-    }.${originSentence}${castSentence}`;
+    introParagraph = `Jika kamu mencari tontonan ${genrePhrase ? `bertema ${genrePhrase}` : 'drama pendek'} dari penyedia ${providerDisplay}, ${cleanTitle} layak masuk daftar simak karena menyoroti ${premiseCue}. Penayangannya ${episodeFact} dan ${statusPhrase}.${originSentence}${castSentence}`;
   }
 
   const guideVariants = [
-    `Di KanoDrama, halaman detail ${cleanTitle} merangkum daftar episode, tautan genre terkait, dan pilihan rekomendasi serupa sehingga penonton di Indonesia dapat memahami alur cerita sebelum memutar pemutar video ber-subtitle Indonesia.`,
-    `Penonton dapat menelusuri informasi sinopsis, jajaran genre yang terhubung, serta urutan episode ${cleanTitle} secara langsung melalui KanoDrama untuk pengalaman menonton yang terstruktur dalam kualitas HD.`,
-    `Halaman resmi ${cleanTitle} di KanoDrama memudahkan pemirsa Indonesia memantau kelengkapan episode, mengeksplorasi kategori cerita sejenis, dan memulai pemutaran dengan dukungan subtitle berbahasa Indonesia maupun Inggris.`,
-    `Seluruh navigasi episode ${cleanTitle}—mulai dari pengenalan karakter hingga penutup musim—tersedia rapi di halaman detail KanoDrama agar penonton bisa langsung melanjutkan tontonan dari episode pertama maupun episode lanjutan.`,
+    `Di KanoDrama, halaman detail ${cleanTitle} menyajikan informasi alur cerita dalam bahasa Indonesia, daftar urutan episode yang rapi, serta navigasi cepat ke halaman penyedia ${providerDisplay} dan kategori genre terkait. Pemirsa di Indonesia dapat langsung memutar tayangan berkualitas HD lengkap dengan pilihan subtitle bahasa Indonesia (Sub Indo) maupun bahasa Inggris agar setiap dialog dan perkembangan karakter terasa jelas sejak episode perdana.`,
+    `Penonton di Indonesia dapat menelusuri panduan sinopsis ${cleanTitle}, memeriksa jumlah episode yang tersedia, serta menindaklanjuti rekomendasi serial sejenis langsung dari halaman resmi KanoDrama. Seluruh pemutaran mendukung tampilan layar penuh dalam resolusi HD dengan subtitle bahasa Indonesia (Sub Indo) dan bahasa Inggris, ditambah tautan balik ke katalog ${providerDisplay} serta arsip genre terkait untuk memperluas daftar tontonanmu.`,
+    `Halaman detail ${cleanTitle} di KanoDrama membantu penonton Indonesia mengikuti garis besar konflik tanpa merusak kejutan alur aslinya, sekaligus memudahkan lompatan antar-episode secara berurutan. Kamu cukup memilih episode awal di pemutar video HD yang telah dilengkapi dukungan subtitle bahasa Indonesia (Sub Indo) dan Inggris, lalu menjelajahi tautan penyedia ${providerDisplay} serta genre serupa yang terhubung di bawahnya.`,
+    `Melalui KanoDrama, seluruh navigasi episode ${cleanTitle} tersusun praktis agar penonton dapat memahami konteks cerita sebelum memulai maraton dari episode pertama hingga episode penutup. Selain menyediakan streaming HD dengan dukungan subtitle bahasa Indonesia (Sub Indo) dan bahasa Inggris, halaman ini juga menghubungkan kamu ke daftar drama ${providerDisplay} lainnya beserta kategori genre yang paling relevan.`,
   ];
 
   return {
     heading: headingVariants[variant],
-    paragraphs: [introParagraph.replace(/\s+/g, ' ').trim(), guideVariants[variant]],
+    paragraphs: [
+      introParagraph.replace(/\s+/g, ' ').trim(),
+      guideVariants[variant].replace(/\s+/g, ' ').trim(),
+    ],
   };
 }
 

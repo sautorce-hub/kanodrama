@@ -31,6 +31,7 @@ import {
 import {
   buildDescriptivePosterAlt,
   buildUniqueIndonesianDetailSummary,
+  cleanSeoDescription,
   isPredominantlyEnglishDramaMetadata,
   saveDramaLookupCache,
   slugifyDramaTitle,
@@ -700,50 +701,66 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
             <h2 className="text-xs font-bold uppercase tracking-wider text-[#D4AF37]">
               {t.detail.synopsis}
             </h2>
-            <p className="text-xs sm:text-sm text-[#D4D4D8] leading-relaxed">
-              {drama.description ||
-                `${drama.title} (${formatProviderDisplayName(drama.provider)}) — ${t.detail.tapToStartEp1}`}
-            </p>
-            {isPredominantlyEnglishDramaMetadata({
+          {(() => {
+            const cleanSynopsis = cleanSeoDescription(drama.description);
+            const showIdSummary = isPredominantlyEnglishDramaMetadata({
               title: drama.title,
-              description: drama.description,
+              description: cleanSynopsis,
               tags: drama.tags,
               protagonist: drama.protagonist,
               area: drama.area,
-            }) && (() => {
-              const idSummary = buildUniqueIndonesianDetailSummary({
-                title: drama.title,
-                slug: drama.slug,
-                providerName: drama.provider,
-                genres: drama.tags,
-                episodeCount: totalEpisodes,
-                status: drama.status,
-                year: drama.year,
-                area: drama.area,
-                director: drama.director,
-                cast: drama.actors && drama.actors.length > 0
-                  ? drama.actors
-                  : drama.protagonist
-                    ? drama.protagonist.split(',').map((s) => s.trim()).filter(Boolean)
-                    : undefined,
-                isMovie: isSingleMovie,
-              });
-              return (
-                <div className="pt-2.5 border-t border-white/10 space-y-1.5">
-                  <h3 className="text-xs font-bold text-[#FDE68A]">
-                    {idSummary.heading}
-                  </h3>
-                  {idSummary.paragraphs.map((p, idx) => (
-                    <p
-                      key={idx}
-                      className="text-xs sm:text-sm text-[#D4D4D8] leading-relaxed"
-                    >
-                      {p}
-                    </p>
-                  ))}
-                </div>
-              );
-            })()}
+            });
+            const idSummary = showIdSummary
+              ? buildUniqueIndonesianDetailSummary({
+                  title: drama.title,
+                  slug: drama.slug,
+                  providerName: drama.provider,
+                  description: cleanSynopsis,
+                  genres: drama.tags,
+                  episodeCount: totalEpisodes,
+                  status: drama.status,
+                  year: drama.year,
+                  area: drama.area,
+                  director: drama.director,
+                  cast:
+                    drama.actors && drama.actors.length > 0
+                      ? drama.actors
+                      : drama.protagonist
+                        ? drama.protagonist
+                            .split(',')
+                            .map((s) => s.trim())
+                            .filter(Boolean)
+                        : undefined,
+                  isMovie: isSingleMovie,
+                })
+              : null;
+            return (
+              <>
+                <p className="text-xs sm:text-sm text-[#D4D4D8] leading-relaxed">
+                  {cleanSynopsis ||
+                    `${drama.title} (${formatProviderDisplayName(drama.provider)}) — ${t.detail.tapToStartEp1}`}
+                </p>
+                {idSummary && (
+                  <section
+                    className="kd-id-summary pt-2.5 border-t border-white/10 space-y-1.5"
+                    aria-label="Ringkasan Bahasa Indonesia"
+                  >
+                    <h3 className="text-xs font-bold text-[#FDE68A]">
+                      {idSummary.heading}
+                    </h3>
+                    {idSummary.paragraphs.map((p, idx) => (
+                      <p
+                        key={idx}
+                        className="text-xs sm:text-sm text-[#D4D4D8] leading-relaxed"
+                      >
+                        {p}
+                      </p>
+                    ))}
+                  </section>
+                )}
+              </>
+            );
+          })()}
 
             {(drama.director ||
               drama.protagonist ||
