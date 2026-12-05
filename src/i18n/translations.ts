@@ -148,6 +148,13 @@ export interface Translations {
     savedMovie: string;
     saveDrama: string;
     savedDrama: string;
+    nextEpShort: string;
+    prevEpShort: string;
+    nextEpisodeAria: string;
+    openEpisodesAria: string;
+    closeEpisodesAria: string;
+    miniPlayerHint: string;
+    reactLabel: string;
   };
   auth: {
     signInTitle: string;
@@ -443,6 +450,17 @@ export interface Translations {
     subIndoLabel: string;
     providerLabel: string;
     relatedDramasTitle: string;
+    shortDramaTag: string;
+    originalAudio: string;
+    subtitlesInPlayer: string;
+    contextualSummaryAria: string;
+    catalogNavAria: string;
+    explorePrefix: string;
+    popularHubsPrefix: string;
+    directoryTitle: string;
+    directoryNavAria: string;
+    latestDesc: string;
+    trendingDesc: string;
   };
   languageSwitcher: {
     label: string;
@@ -693,6 +711,13 @@ const EN_TRANSLATIONS: Translations = {
       savedMovie: 'In Watchlist',
       saveDrama: 'Save Drama',
       savedDrama: 'Saved',
+      nextEpShort: 'Next Ep',
+      prevEpShort: 'Prev',
+      nextEpisodeAria: 'Next Episode',
+      openEpisodesAria: 'Open episodes',
+      closeEpisodesAria: 'Close episode drawer',
+      miniPlayerHint: 'Mini-player stays pinned in corner as you scroll',
+      reactLabel: 'React',
     },
     auth: {
       signInTitle: 'Sign in with Google',
@@ -1059,6 +1084,17 @@ const EN_TRANSLATIONS: Translations = {
       subIndoLabel: 'Indonesian & Multi-Lang Sub',
       providerLabel: 'Provider',
       relatedDramasTitle: 'Related Dramas & Movies',
+      shortDramaTag: 'Short Drama',
+      originalAudio: 'Original Audio',
+      subtitlesInPlayer: 'Subtitles in player',
+      contextualSummaryAria: 'Contextual Summary',
+      catalogNavAria: 'Catalog Navigation',
+      explorePrefix: 'Explore KanoDrama:',
+      popularHubsPrefix: 'Popular Hubs & Providers:',
+      directoryTitle: 'Popular Genres & Providers',
+      directoryNavAria: 'KanoDrama Genre and Provider Directory',
+      latestDesc: 'Browse the newest short drama arrivals indexed across KanoDrama providers, deduplicated cleanly with provider info, episode counts, and direct links to each detail page.',
+      trendingDesc: 'Discover the most popular trending short series currently watched across KanoDrama.',
     },
     languageSwitcher: {
       label: 'Language',
@@ -1261,6 +1297,13 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
       savedMovie: 'Di Watchlist',
       saveDrama: 'Simpan Drama',
       savedDrama: 'Tersimpan',
+      nextEpShort: 'Ep Berikutnya',
+      prevEpShort: 'Seb',
+      nextEpisodeAria: 'Episode Berikutnya',
+      openEpisodesAria: 'Buka daftar episode',
+      closeEpisodesAria: 'Tutup daftar episode',
+      miniPlayerHint: 'Mini-player tetap menempel di sudut saat digulir',
+      reactLabel: 'Reaksi',
     },
     auth: {
       signInTitle: 'Masuk dengan Google',
@@ -1627,6 +1670,17 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
       subIndoLabel: 'Sub Indo & Multi-Bahasa',
       providerLabel: 'Provider',
       relatedDramasTitle: 'Rekomendasi Drama & Film Terkait',
+      shortDramaTag: 'Drama Pendek',
+      originalAudio: 'Bahasa Asli',
+      subtitlesInPlayer: 'Subtitle tersedia di pemutar',
+      contextualSummaryAria: 'Ringkasan Bahasa Indonesia',
+      catalogNavAria: 'Navigasi Katalog',
+      explorePrefix: 'Jelajahi KanoDrama:',
+      popularHubsPrefix: 'Koleksi & Provider Populer:',
+      directoryTitle: 'Direktori Populer & Penyedia Resmi',
+      directoryNavAria: 'Direktori Genre dan Penyedia KanoDrama',
+      latestDesc: 'Daftar drama pendek terbaru dari berbagai penyedia di KanoDrama. Setiap judul sudah disaring tanpa duplikat, dilengkapi informasi penyedia, jumlah episode, dan tautan langsung ke halaman detail.',
+      trendingDesc: 'Kumpulan serial pendek paling banyak ditonton saat ini di KanoDrama lengkap dengan tautan langsung ke episode pertama.',
     },
     languageSwitcher: {
       label: 'Bahasa',
@@ -1826,6 +1880,13 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
       savedMovie: '已加片单',
       saveDrama: '收藏短剧',
       savedDrama: '已收藏',
+      nextEpShort: '下一集',
+      prevEpShort: '上一集',
+      nextEpisodeAria: '下一集',
+      openEpisodesAria: '打开选集列表',
+      closeEpisodesAria: '关闭选集列表',
+      miniPlayerHint: '向下滚动时迷你播放器将固定在角落',
+      reactLabel: '互动',
     },
     auth: {
       signInTitle: '使用 Google 登录',
@@ -2186,6 +2247,17 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
       subIndoLabel: '印尼语及多语字幕',
       providerLabel: '片源平台',
       relatedDramasTitle: '相关推荐短剧与电影',
+      shortDramaTag: '短剧',
+      originalAudio: '原声',
+      subtitlesInPlayer: '播放器内可选字幕',
+      contextualSummaryAria: '剧情概要',
+      catalogNavAria: '目录导航',
+      explorePrefix: '探索 KanoDrama：',
+      popularHubsPrefix: '热门专区与片源：',
+      directoryTitle: '热门分类与官方片源',
+      directoryNavAria: 'KanoDrama 分类与片源目录',
+      latestDesc: '浏览 KanoDrama 各大平台最新上线的去重短剧作品，附带片源信息、集数与详情直达链接。',
+      trendingDesc: '发现 KanoDrama 当前最受欢迎的热播短剧合集。',
     },
     languageSwitcher: {
       label: '语言',
@@ -2383,6 +2455,13 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
       savedMovie: 'Đã lưu',
       saveDrama: 'Lưu Phim bộ',
       savedDrama: 'Đã lưu',
+      nextEpShort: 'Tập tiếp',
+      prevEpShort: 'Trước',
+      nextEpisodeAria: 'Tập tiếp theo',
+      openEpisodesAria: 'Mở danh sách tập',
+      closeEpisodesAria: 'Đóng danh sách tập',
+      miniPlayerHint: 'Trình phát thu nhỏ luôn ghim ở góc khi cuộn trang',
+      reactLabel: 'Bày tỏ',
     },
     auth: {
       signInTitle: 'Đăng nhập với Google',
@@ -2749,6 +2828,17 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
       subIndoLabel: 'Phụ đề Indonesia & Đa ngôn ngữ',
       providerLabel: 'Nguồn phim',
       relatedDramasTitle: 'Phim & Phim ngắn Liên quan',
+      shortDramaTag: 'Phim Ngắn',
+      originalAudio: 'Âm thanh gốc',
+      subtitlesInPlayer: 'Phụ đề trong trình phát',
+      contextualSummaryAria: 'Tóm tắt ngữ cảnh',
+      catalogNavAria: 'Điều hướng danh mục',
+      explorePrefix: 'Khám phá KanoDrama:',
+      popularHubsPrefix: 'Chuyên mục & Nguồn phổ biến:',
+      directoryTitle: 'Thể loại & Nguồn chính thức',
+      directoryNavAria: 'Danh mục thể loại và nguồn phim KanoDrama',
+      latestDesc: 'Khám phá các phim ngắn mới phát hành từ các nền tảng trên KanoDrama với thông tin nguồn phim, số tập và liên kết chi tiết.',
+      trendingDesc: 'Khám phá loạt phim ngắn thịnh hành được xem nhiều nhất hiện nay trên KanoDrama.',
     },
     languageSwitcher: {
       label: 'Ngôn ngữ',
@@ -2961,6 +3051,13 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
       savedMovie: 'Guardada',
       saveDrama: 'Guardar drama',
       savedDrama: 'Guardado',
+      nextEpShort: 'Sig. Ep',
+      prevEpShort: 'Ant.',
+      nextEpisodeAria: 'Siguiente episodio',
+      openEpisodesAria: 'Abrir episodios',
+      closeEpisodesAria: 'Cerrar lista de episodios',
+      miniPlayerHint: 'El minirreproductor permanece fijo en la esquina al desplazarte',
+      reactLabel: 'Reaccionar',
     },
     auth: {
       signInTitle: 'Inicia sesión en KanoDrama',
@@ -3125,6 +3222,17 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
       subIndoLabel: 'Subtítulos en español y multi-idioma',
       providerLabel: 'Plataforma',
       relatedDramasTitle: 'Dramas Cortos y Películas Relacionadas',
+      shortDramaTag: 'Drama Corto',
+      originalAudio: 'Audio Original',
+      subtitlesInPlayer: 'Subtítulos en el reproductor',
+      contextualSummaryAria: 'Resumen contextual',
+      catalogNavAria: 'Navegación del catálogo',
+      explorePrefix: 'Explorar KanoDrama:',
+      popularHubsPrefix: 'Colecciones y plataformas populares:',
+      directoryTitle: 'Géneros populares y plataformas',
+      directoryNavAria: 'Directorio de géneros y plataformas de KanoDrama',
+      latestDesc: 'Explora los estrenos más recientes de dramas cortos en KanoDrama sin duplicados y con acceso directo a cada título.',
+      trendingDesc: 'Descubre las series cortas más populares que se ven ahora en KanoDrama.',
     },
     languageSwitcher: {
       label: 'Idioma',
@@ -3399,6 +3507,13 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
       savedMovie: '저장됨',
       saveDrama: '드라마 저장',
       savedDrama: '저장됨',
+      nextEpShort: '다음 화',
+      prevEpShort: '이전',
+      nextEpisodeAria: '다음 에피소드',
+      openEpisodesAria: '에피소드 목록 열기',
+      closeEpisodesAria: '에피소드 목록 닫기',
+      miniPlayerHint: '스크롤해도 미니 플레이어가 모서리에 고정됩니다',
+      reactLabel: '반응',
     },
     auth: {
       signInTitle: 'KanoDrama 로그인',
@@ -3552,6 +3667,17 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
       subIndoLabel: '한국어 및 다국어 자막',
       providerLabel: '플랫폼',
       relatedDramasTitle: '관련 숏드라마 및 영화',
+      shortDramaTag: '숏드라마',
+      originalAudio: '원어 오디오',
+      subtitlesInPlayer: '플레이어 내 자막 지원',
+      contextualSummaryAria: '작품 요약',
+      catalogNavAria: '카탈로그 탐색',
+      explorePrefix: 'KanoDrama 탐색:',
+      popularHubsPrefix: '인기 허브 및 플랫폼:',
+      directoryTitle: '인기 장르 및 공식 플랫폼',
+      directoryNavAria: 'KanoDrama 장르 및 플랫폼 디렉터리',
+      latestDesc: 'KanoDrama 전체 플랫폼의 최신 숏드라마를 중복 없이 회차 정보와 함께 바로 감상하세요.',
+      trendingDesc: '지금 KanoDrama에서 가장 인기 있는 숏드라마 시리즈를 만나보세요.',
     },
     languageSwitcher: {
       label: '언어',
@@ -3826,6 +3952,13 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
       savedMovie: '保存済み',
       saveDrama: 'ドラマを保存',
       savedDrama: '保存済み',
+      nextEpShort: '次の話',
+      prevEpShort: '前へ',
+      nextEpisodeAria: '次のエピソード',
+      openEpisodesAria: 'エピソード一覧を開く',
+      closeEpisodesAria: 'エピソード一覧を閉じる',
+      miniPlayerHint: 'スクロール中もミニプレーヤーが角に固定されます',
+      reactLabel: 'リアクション',
     },
     auth: {
       signInTitle: 'KanoDrama にログイン',
@@ -3979,6 +4112,17 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
       subIndoLabel: '日本語・多言語字幕',
       providerLabel: '配信元',
       relatedDramasTitle: '関連ショートドラマ＆映画',
+      shortDramaTag: 'ショートドラマ',
+      originalAudio: 'オリジナル音声',
+      subtitlesInPlayer: 'プレーヤー内で字幕切替可',
+      contextualSummaryAria: '作品概要',
+      catalogNavAria: 'カタログナビゲーション',
+      explorePrefix: 'KanoDrama を探す:',
+      popularHubsPrefix: '人気ジャンル＆配信元:',
+      directoryTitle: '人気ジャンル＆公式配信元',
+      directoryNavAria: 'KanoDrama ジャンル＆配信元ディレクトリ',
+      latestDesc: 'KanoDrama の各配信元から届いた最新のショートドラマを、重複なしで話数情報付きでチェックできます。',
+      trendingDesc: '今 KanoDrama で最も視聴されている人気のショートシリーズをチェックしましょう。',
     },
     languageSwitcher: {
       label: '言語',
@@ -4253,6 +4397,13 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
       savedMovie: 'บันทึกแล้ว',
       saveDrama: 'บันทึกซีรีส์',
       savedDrama: 'บันทึกแล้ว',
+      nextEpShort: 'ตอนถัดไป',
+      prevEpShort: 'ก่อนหน้า',
+      nextEpisodeAria: 'ตอนถัดไป',
+      openEpisodesAria: 'เปิดรายการตอน',
+      closeEpisodesAria: 'ปิดรายการตอน',
+      miniPlayerHint: 'มินิเพลเยอร์จะปักหมุดอยู่ที่มุมขณะเลื่อนหน้าจอ',
+      reactLabel: 'ความรู้สึก',
     },
     auth: {
       signInTitle: 'เข้าสู่ระบบ KanoDrama',
@@ -4406,6 +4557,17 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
       subIndoLabel: 'ซับไทยและหลายภาษา',
       providerLabel: 'แพลตฟอร์ม',
       relatedDramasTitle: 'ซีรีส์สั้นและภาพยนตร์ที่เกี่ยวข้อง',
+      shortDramaTag: 'มินิซีรีส์',
+      originalAudio: 'เสียงต้นฉบับ',
+      subtitlesInPlayer: 'มีคำบรรยายในเครื่องเล่น',
+      contextualSummaryAria: 'สรุปเนื้อหา',
+      catalogNavAria: 'นำทางแคตตาล็อก',
+      explorePrefix: 'สำรวจ KanoDrama:',
+      popularHubsPrefix: 'หมวดหมู่และแพลตฟอร์มยอดนิยม:',
+      directoryTitle: 'แนวเรื่องยอดนิยมและแพลตฟอร์ม',
+      directoryNavAria: 'สารบบแนวเรื่องและแพลตฟอร์ม KanoDrama',
+      latestDesc: 'เลือกชมซีรีส์สั้นมาใหม่ล่าสุดจากทุกแพลตฟอร์มบน KanoDrama พร้อมข้อมูลจำนวนตอนและลิงก์ตรงสู่หน้ารายละเอียด',
+      trendingDesc: 'ค้นพบมินิซีรีส์ยอดนิยมที่มีผู้ชมมากที่สุดบน KanoDrama ตอนนี้',
     },
     languageSwitcher: {
       label: 'ภาษา',
@@ -4680,6 +4842,13 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
       savedMovie: 'Disimpan',
       saveDrama: 'Simpan Drama',
       savedDrama: 'Disimpan',
+      nextEpShort: 'Ep Seterusnya',
+      prevEpShort: 'Sblm',
+      nextEpisodeAria: 'Episod Seterusnya',
+      openEpisodesAria: 'Buka senarai episod',
+      closeEpisodesAria: 'Tutup senarai episod',
+      miniPlayerHint: 'Pemain mini kekal tersemat di sudut semasa anda menatal',
+      reactLabel: 'Reaksi',
     },
     auth: {
       signInTitle: 'Log Masuk ke KanoDrama',
@@ -4833,6 +5002,17 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
       subIndoLabel: 'Sari kata Melayu & berbilang bahasa',
       providerLabel: 'Platform',
       relatedDramasTitle: 'Drama Pendek & Filem Berkaitan',
+      shortDramaTag: 'Drama Pendek',
+      originalAudio: 'Audio Asal',
+      subtitlesInPlayer: 'Sari kata dalam pemain',
+      contextualSummaryAria: 'Ringkasan Konteks',
+      catalogNavAria: 'Navigasi Katalog',
+      explorePrefix: 'Teroka KanoDrama:',
+      popularHubsPrefix: 'Hab & Platform Popular:',
+      directoryTitle: 'Genre Popular & Platform Rasmi',
+      directoryNavAria: 'Direktori Genre dan Platform KanoDrama',
+      latestDesc: 'Terokai drama pendek terbaharu daripada semua platform di KanoDrama dengan maklumat episod yang lengkap.',
+      trendingDesc: 'Temui siri pendek paling trending yang sedang ditonton di KanoDrama.',
     },
     languageSwitcher: {
       label: 'Bahasa',
@@ -5107,6 +5287,13 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
       savedMovie: 'Na-save na',
       saveDrama: 'I-save ang Drama',
       savedDrama: 'Na-save na',
+      nextEpShort: 'Susunod na Ep',
+      prevEpShort: 'Nakaraan',
+      nextEpisodeAria: 'Susunod na Episode',
+      openEpisodesAria: 'Buksan ang mga episode',
+      closeEpisodesAria: 'Isara ang listahan ng episode',
+      miniPlayerHint: 'Mananatiling naka-pin sa sulok ang mini-player habang nag-i-scroll',
+      reactLabel: 'Reaksyon',
     },
     auth: {
       signInTitle: 'Mag-sign in sa KanoDrama',
@@ -5260,6 +5447,17 @@ export const TRANSLATIONS: Record<LanguageCode, Translations> = {
       subIndoLabel: 'Tagalog at multi-language subtitles',
       providerLabel: 'Platform',
       relatedDramasTitle: 'Kaugnay na Short Dramas at Pelikula',
+      shortDramaTag: 'Short Drama',
+      originalAudio: 'Orihinal na Audio',
+      subtitlesInPlayer: 'May subtitles sa player',
+      contextualSummaryAria: 'Buod ng Konteksto',
+      catalogNavAria: 'Nabigasyon ng Katalogo',
+      explorePrefix: 'Tuklasin ang KanoDrama:',
+      popularHubsPrefix: 'Mga Sikat na Hub at Platform:',
+      directoryTitle: 'Mga Sikat na Genre at Platform',
+      directoryNavAria: 'Direktoryo ng Genre at Platform ng KanoDrama',
+      latestDesc: 'Tuklasin ang pinakabagong short dramas mula sa iba-ibang provider sa KanoDrama na may kumpletong impormasyon ng episode.',
+      trendingDesc: 'Panoorin ang mga pinakasikat at trending na short series ngayon sa KanoDrama.',
     },
     languageSwitcher: {
       label: 'Wika',

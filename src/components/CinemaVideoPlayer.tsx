@@ -62,7 +62,7 @@ import {
   triggerVideoEpisodeRedirectAd,
 } from '../utils/adMonetization';
 import { useDramaContext } from '../context/DramaContext';
-import { formatCanonicalTime } from '../i18n/helpers';
+import { formatCanonicalTime, formatEpisodeNumberLabel } from '../i18n/helpers';
 import {
   buildDescriptivePosterAlt,
   getWatchPath,
@@ -2352,7 +2352,7 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
             <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-[#D4AF37]">
               <ProviderBadge provider={drama.provider} size="xs" />
               <span className="tabular-nums text-white/90">
-                Ep {episodeNumber} / {totalEpisodes}
+                {formatEpisodeNumberLabel(episodeNumber, t, language)} / {totalEpisodes}
               </span>
               {nextPrefetched && hasNext && (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--cd-accent-soft)] border border-[var(--cd-accent)] text-[10px] text-[var(--cd-accent-text)]">
@@ -2655,7 +2655,7 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
             }`}
           >
             <MessageCircle className="w-4 h-4" />
-            <span>{comments.length > 0 ? comments.length : 'React'}</span>
+            <span>{comments.length > 0 ? comments.length : t.player.reactLabel}</span>
           </button>
 
           <button
@@ -3075,7 +3075,7 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
                           e.stopPropagation();
                           attemptEpisodeChange(episodeNumber + 1);
                         }}
-                        aria-label="Next Episode"
+                        aria-label={t.player.nextEpisodeAria}
                         className="w-7 h-7 rounded-full bg-black/70 hover:bg-white/20 border border-white/15 text-white flex items-center justify-center"
                       >
                         <SkipForward className="w-3.5 h-3.5" />
@@ -3636,7 +3636,7 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
               setShowEpisodeDrawer(true);
               setShowCommentsDrawer(false);
             }}
-            aria-label="Open episodes"
+            aria-label={t.player.openEpisodesAria}
             className="flex flex-col items-center gap-0.5 min-w-[40px]"
           >
             <div className="w-10 h-10 rounded-full bg-white/10 border border-white/15 text-white flex items-center justify-center">
@@ -3656,7 +3656,7 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
                 bumpHudActivity();
                 attemptEpisodeChange(episodeNumber + 1);
               }}
-              aria-label="Next Episode"
+              aria-label={t.player.nextEpisodeAria}
               className="w-10 h-10 rounded-full cd-accent-bg text-white flex items-center justify-center shadow-lg"
             >
               <ChevronDown className="w-4 h-4" />
@@ -3674,7 +3674,7 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
               bumpHudActivity();
               attemptEpisodeChange(episodeNumber + 1);
             }}
-            aria-label="Next Episode"
+            aria-label={t.player.nextEpisodeAria}
             className={`hidden sm:flex absolute right-6 z-20 p-3 rounded-full bg-[#141418]/85 backdrop-blur-md border border-white/15 text-white hover:border-[var(--cd-accent)] hover:text-[var(--cd-accent)] transition-all ${
               hudVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
             }`}
@@ -3720,7 +3720,7 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
                     setShowEpisodeDrawer(false);
                   }}
                   className="p-1.5 rounded-full bg-white/5 text-[#A1A1AA] hover:text-white"
-                  aria-label="Close episode drawer"
+                  aria-label={t.player.closeEpisodesAria}
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -4454,7 +4454,7 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
                   className="inline-flex items-center gap-1 px-3 py-2 [@media(orientation:landscape)_and_(max-height:520px)]:px-2 [@media(orientation:landscape)_and_(max-height:520px)]:py-1 rounded-full bg-white/10 hover:bg-white/20 text-xs font-medium text-white"
                 >
                   <SkipBack className="w-3.5 h-3.5" />
-                  <span className="hidden md:inline">Prev</span>
+                  <span className="hidden md:inline">{t.player.prevEpShort}</span>
                 </button>
               )}
 
@@ -4468,7 +4468,7 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
                   }}
                   className="inline-flex items-center gap-1 px-3.5 py-2 [@media(orientation:landscape)_and_(max-height:520px)]:px-2.5 [@media(orientation:landscape)_and_(max-height:520px)]:py-1 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold text-white"
                 >
-                  <span className="hidden md:inline">Next Ep</span>
+                  <span className="hidden md:inline">{t.player.nextEpShort}</span>
                   <SkipForward className="w-3.5 h-3.5 cd-accent-text" />
                 </button>
               )}
@@ -4762,11 +4762,11 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <ProviderBadge provider={drama.provider} size="xs" />
                   <span className="font-bold text-[#D4AF37] tabular-nums">
-                    Episode {episodeNumber} / {totalEpisodes}
+                    {formatEpisodeNumberLabel(episodeNumber, t, language)} / {totalEpisodes}
                   </span>
                   <span className="text-[#71717A]">·</span>
                   <span className="text-[11px] text-[#A1A1AA]">
-                    Mini-player stays pinned in corner as you scroll
+                    {t.player.miniPlayerHint}
                   </span>
                 </div>
                 <h3 className="text-lg sm:text-xl font-bold text-white">
@@ -4840,7 +4840,7 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
                     }}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full cd-accent-bg text-white text-xs font-bold shadow-lg"
                   >
-                    <span>Next Ep {episodeNumber + 1}</span>
+                    <span>{t.player.nextEpShort} {formatEpisodeNumberLabel(episodeNumber + 1, t, language)}</span>
                     <SkipForward className="w-3.5 h-3.5" />
                   </button>
                 )}
@@ -4854,7 +4854,7 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
                   <div className="flex items-center gap-2">
                     <MessageCircle className="w-4 h-4 cd-accent-text" />
                     <h4 className="text-sm sm:text-base font-bold text-white">
-                      {t.player.commentsTitle} · EP {episodeNumber}
+                      {t.player.commentsTitle} · {formatEpisodeNumberLabel(episodeNumber, t, language)}
                     </h4>
                     <span className="px-2 py-0.5 rounded-full bg-white/5 text-[11px] font-semibold text-[#A1A1AA] tabular-nums">
                       {comments.length}

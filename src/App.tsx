@@ -4711,18 +4711,18 @@ export default function App() {
 
                   {/* Crawlable Taxonomy & Provider Directory Links */}
                   <nav
-                    aria-label={language === 'id' ? 'Direktori Genre dan Penyedia KanoDrama' : 'KanoDrama Genre and Provider Directory'}
+                    aria-label={t.detail.directoryNavAria}
                     className="mt-8 rounded-2xl bg-[#111014] border border-white/10 p-4 sm:p-5 space-y-2.5"
                   >
                     <p className="text-[11px] font-bold uppercase tracking-wider text-[#D4AF37]">
-                      {language === 'id' ? 'Direktori Populer & Penyedia Resmi' : 'Popular Genres & Providers'}
+                      {t.detail.directoryTitle}
                     </p>
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       {[
-                        { path: '/latest', label: language === 'id' ? 'Rilis Terbaru' : 'Latest Releases' },
-                        { path: '/trending', label: 'Trending' },
-                        { path: '/explore', label: language === 'id' ? 'Jelajahi Semua' : 'Explore All' },
-                        { path: '/providers', label: language === 'id' ? 'Semua Provider' : 'All Providers' },
+                        { path: '/latest', label: t.sections.newReleases },
+                        { path: '/trending', label: t.nav.trending },
+                        { path: '/explore', label: t.nav.explore },
+                        { path: '/providers', label: t.nav.providers },
                         { path: '/genre/ceo-romance', label: 'CEO Romance' },
                         { path: '/genre/billionaire-revenge', label: 'Billionaire Revenge' },
                         { path: '/genre/flash-marriage-romance', label: 'Flash Marriage' },
@@ -4764,12 +4764,8 @@ export default function App() {
                   {(activeTab === 'terbaru' || activeTab === 'ranking') && (
                     <p className="text-xs sm:text-sm text-[#D4D4D8] leading-relaxed">
                       {activeTab === 'terbaru'
-                        ? language === 'id'
-                          ? 'Daftar drama pendek terbaru dari berbagai penyedia di KanoDrama. Setiap judul sudah disaring tanpa duplikat, dilengkapi informasi penyedia, jumlah episode, dan tautan langsung ke halaman detail.'
-                          : 'Browse the newest short drama arrivals indexed across KanoDrama providers, deduplicated cleanly with provider info, episode counts, and direct links to each detail page.'
-                        : language === 'id'
-                          ? 'Kumpulan serial pendek paling banyak ditonton saat ini di KanoDrama lengkap dengan tautan langsung ke episode pertama.'
-                          : 'Discover the most popular trending short series currently watched across KanoDrama.'}
+                        ? t.detail.latestDesc
+                        : t.detail.trendingDesc}
                     </p>
                   )}
                   <p className="text-xs sm:text-sm text-[#A1A1AA] mt-1 tabular-nums">
@@ -4778,8 +4774,8 @@ export default function App() {
                   {(activeTab === 'terbaru' || activeTab === 'ranking') && (
                     <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
                       {[
-                        { path: activeTab === 'terbaru' ? '/trending' : '/latest', label: activeTab === 'terbaru' ? 'Trending' : (language === 'id' ? 'Rilis Terbaru' : 'Latest Releases') },
-                        { path: '/explore', label: language === 'id' ? 'Jelajahi Katalog' : 'Explore Catalog' },
+                        { path: activeTab === 'terbaru' ? '/trending' : '/latest', label: activeTab === 'terbaru' ? t.nav.trending : t.sections.newReleases },
+                        { path: '/explore', label: t.nav.explore },
                         { path: '/genre/ceo-romance', label: 'CEO Romance' },
                       ].map((qLink) => (
                         <a

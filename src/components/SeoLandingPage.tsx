@@ -502,16 +502,16 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
 
         {/* Related Discovery & Provider Internal Navigation */}
         <nav
-          aria-label="Navigasi Terkait"
+          aria-label={t.detail.catalogNavAria}
           className="rounded-2xl bg-[#111014] border border-white/10 p-4 flex flex-wrap items-center gap-2 text-xs"
         >
           <span className="text-[#A1A1AA] font-semibold mr-1">
-            {language === 'id' ? 'Koleksi & Provider Populer:' : 'Popular Hubs & Providers:'}
+            {t.detail.popularHubsPrefix}
           </span>
           {[
-            { path: '/latest', label: language === 'id' ? 'Rilis Terbaru' : 'Latest Releases' },
-            { path: '/trending', label: 'Trending' },
-            { path: '/providers', label: language === 'id' ? 'Semua Provider' : 'Providers' },
+            { path: '/latest', label: t.sections.newReleases },
+            { path: '/trending', label: t.nav.trending },
+            { path: '/providers', label: t.nav.providers },
             { path: '/provider/dramaboxv2', label: 'DramaBox V2' },
             { path: '/provider/melolov2', label: 'Melolo V2' },
             { path: '/provider/netshort', label: 'NetShort' },

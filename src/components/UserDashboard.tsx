@@ -228,10 +228,8 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
       id: 'rewards',
       label:
         user && typeof pointsBalance === 'number'
-          ? `${language === 'id' ? 'Poin & Referral' : 'Points & Referral'} (${pointsBalance.toLocaleString()})`
-          : language === 'id'
-          ? 'Poin & Referral'
-          : 'Points & Referral',
+          ? `${t.rewards.navLabel} (${pointsBalance.toLocaleString()})`
+          : t.rewards.navLabel,
       icon: <Coins className="w-4 h-4 text-[#D4AF37]" />,
     },
     {
@@ -269,7 +267,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h1 className="text-lg sm:text-xl font-extrabold text-white tracking-tight truncate">
-              {language === 'id' ? 'Poin & Hadiah' : t.rewards.tabLabel}
+              {t.rewards.tabLabel}
             </h1>
             <p className="text-[11px] sm:text-xs text-[#A1A1AA] truncate">
               {rewardsSubtitleMap[language] || rewardsSubtitleMap.en}
@@ -363,7 +361,7 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                   onClick={() => openAuthModal()}
                   className="px-5 py-2.5 min-h-[44px] rounded-full cd-accent-bg text-xs sm:text-sm font-semibold text-white shadow-lg"
                 >
-                  {language === 'id' ? 'Masuk / Daftar Akun' : 'Sign In / Register'}
+                  {t.ui.signInRegisterBtn}
                 </button>
               )
             )}

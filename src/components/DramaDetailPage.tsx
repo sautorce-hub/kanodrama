@@ -31,6 +31,7 @@ import {
 } from '../services/movieService';
 import {
   buildDescriptivePosterAlt,
+  buildUniqueEnglishDetailSummary,
   buildUniqueIndonesianDetailSummary,
   cleanSeoDescription,
   cleanSynopsis,
@@ -44,6 +45,7 @@ import {
 } from '../utils/seo';
 import {
   DEFAULT_SITE_ORIGIN,
+  formatEpisodeNumberLabel,
   formatProviderDisplayName,
 } from '../i18n/helpers';
 import { buildPosterRecoveryUrl, toBrowserPosterUrl } from '../utils/posterUrl';
@@ -353,10 +355,13 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
     return Array.from({ length: count }, (_, idx) => ({
       chapterId: `${bookId}-ep-${idx + 1}`,
       episodeNumber: idx + 1,
-      title: isMovie && count <= 1 ? drama?.title || 'Full Movie' : `Episode ${idx + 1}`,
+      title:
+        isMovie && count <= 1
+          ? drama?.title || t.detail.hdMovie
+          : formatEpisodeNumberLabel(idx + 1, t, language),
       isVipLocked: Boolean(drama?.isVip && idx >= 5),
     }));
-  }, [episodes, drama?.chapterCount, drama?.isVip, drama?.title, bookId, isMovie]);
+  }, [episodes, drama?.chapterCount, drama?.isVip, drama?.title, bookId, isMovie, t, language]);
 
   const relatedItems = useMemo(() => {
     const ssrRelatedRaw =
@@ -482,7 +487,7 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
           }}
           className="hover:text-white transition-colors"
         >
-          {language === 'id' ? 'Beranda' : 'Home'}
+          {t.nav.home}
         </a>
         <ChevronRight className="w-3.5 h-3.5 opacity-60" />
         <a
@@ -646,10 +651,10 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
           <div className="flex flex-wrap justify-center gap-1.5 mb-4">
             {(drama.tags && drama.tags.length > 0
               ? drama.tags.slice(0, 8)
-              : ['Drama Pendek']
+              : [t.detail.shortDramaTag]
             ).map((tag) => {
-              const tagSlug =
-                tag === 'Drama Pendek' ? 'drama' : slugifyDramaTitle(tag);
+              const isFallbackTag = !(drama.tags && drama.tags.length > 0);
+              const tagSlug = isFallbackTag ? 'drama' : slugifyDramaTitle(tag);
               return (
                 <a
                   key={tag}
@@ -658,7 +663,7 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
                     if (!onSelectTag) return;
                     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
                     e.preventDefault();
-                    onSelectTag(tag === 'Drama Pendek' ? 'drama' : tag);
+                    onSelectTag(isFallbackTag ? 'drama' : tag);
                   }}
                   className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white/5 hover:bg-white/15 border border-white/10 text-xs font-medium text-[#D4D4D8] hover:text-white transition-colors"
                 >
@@ -687,12 +692,8 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
               {hasVerifiedSubIndoLabel(drama)
                 ? t.detail.subIndoLabel
                 : drama.hasSubIndo === false
-                  ? language === 'id'
-                    ? 'Bahasa Asli'
-                    : 'Original Audio'
-                  : language === 'id'
-                    ? 'Subtitle tersedia di pemutar'
-                    : 'Subtitles in player'}
+                  ? t.detail.originalAudio
+                  : t.detail.subtitlesInPlayer}
             </span>
             <span className="inline-flex items-center gap-1">
               <Clock className="w-3.5 h-3.5 text-[#D4AF37]" />
@@ -728,7 +729,7 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
                   ? `${t.sections.resumeEp} ${resumePoint.episode}`
                   : isSingleMovie
                     ? t.hero.playNow
-                    : `${t.detail.watchPrefix} ${t.detail.episodeShort} 1`}
+                    : `${t.detail.watchPrefix} ${formatEpisodeNumberLabel(1, t, language)}`}
               </span>
             </button>
 
@@ -774,7 +775,7 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
                     onMouseEnter={() => setHoverStar(star)}
                     onMouseLeave={() => setHoverStar(0)}
                     onClick={() => setDramaRating(drama.bookId, drama.provider, star)}
-                    aria-label={`${star} stars`}
+                    aria-label={`${t.engagement.rateTitle}: ${star}/5`}
                     className="p-1 rounded hover:scale-110 transition-transform"
                   >
                     <Star
@@ -800,44 +801,50 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
             </h2>
           {(() => {
             const cleanedSynopsis = cleanSynopsis(drama.description);
+            const castList =
+              drama.actors && drama.actors.length > 0
+                ? drama.actors
+                : drama.protagonist
+                  ? drama.protagonist
+                      .split(',')
+                      .map((s) => s.trim())
+                      .filter(Boolean)
+                  : undefined;
+            const summaryInput = {
+              title: drama.title,
+              slug: drama.slug,
+              providerName: drama.provider,
+              description: cleanedSynopsis,
+              genres: drama.tags,
+              episodeCount: totalEpisodes,
+              status: drama.status,
+              year: drama.year,
+              area: drama.area,
+              director: drama.director,
+              cast: castList,
+              isMovie: isSingleMovie,
+              hasVerifiedSubIndo: drama.hasSubIndo,
+            };
+            const isIndonesianMode = language === 'id';
             const persistedIdSummary =
+              isIndonesianMode &&
               typeof drama.seoSummaryId === 'string' &&
               drama.seoSummaryId.trim().length > 0 &&
               !detectDirtyText(drama.seoSummaryId).dirty
                 ? drama.seoSummaryId.trim()
                 : '';
             const showIdSummary =
-              isPredominantlyEnglishDramaMetadata({
+              isIndonesianMode &&
+              (isPredominantlyEnglishDramaMetadata({
                 title: drama.title,
                 description: cleanedSynopsis,
                 tags: drama.tags,
                 protagonist: drama.protagonist,
                 area: drama.area,
-              }) || (!cleanedSynopsis && Boolean(persistedIdSummary));
+              }) ||
+                (!cleanedSynopsis && Boolean(persistedIdSummary)));
             const generatedIdSummary = showIdSummary
-              ? buildUniqueIndonesianDetailSummary({
-                  title: drama.title,
-                  slug: drama.slug,
-                  providerName: drama.provider,
-                  description: cleanedSynopsis,
-                  genres: drama.tags,
-                  episodeCount: totalEpisodes,
-                  status: drama.status,
-                  year: drama.year,
-                  area: drama.area,
-                  director: drama.director,
-                  cast:
-                    drama.actors && drama.actors.length > 0
-                      ? drama.actors
-                      : drama.protagonist
-                        ? drama.protagonist
-                            .split(',')
-                            .map((s) => s.trim())
-                            .filter(Boolean)
-                        : undefined,
-                  isMovie: isSingleMovie,
-                  hasVerifiedSubIndo: drama.hasSubIndo,
-                })
+              ? buildUniqueIndonesianDetailSummary(summaryInput)
               : null;
             const idSummary = showIdSummary
               ? persistedIdSummary
@@ -852,21 +859,25 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
                   }
                 : generatedIdSummary
               : null;
+            const nonIdSummary = !isIndonesianMode
+              ? buildUniqueEnglishDetailSummary(summaryInput)
+              : null;
+            const contextualSummary = idSummary || nonIdSummary;
             return (
               <>
                 <p className="text-xs sm:text-sm text-[#D4D4D8] leading-relaxed">
                   {cleanedSynopsis ||
                     `${drama.title} (${formatProviderDisplayName(drama.provider)}) — ${t.detail.tapToStartEp1}`}
                 </p>
-                {idSummary && (
+                {contextualSummary && (
                   <section
-                    className="kd-id-summary pt-2.5 border-t border-white/10 space-y-1.5"
-                    aria-label="Ringkasan Bahasa Indonesia"
+                    className={`${isIndonesianMode ? 'kd-id-summary' : 'kd-context-summary'} pt-2.5 border-t border-white/10 space-y-1.5`}
+                    aria-label={t.detail.contextualSummaryAria}
                   >
                     <h3 className="text-xs font-bold text-[#FDE68A]">
-                      {idSummary.heading}
+                      {contextualSummary.heading}
                     </h3>
-                    {idSummary.paragraphs.map((p, idx) => (
+                    {contextualSummary.paragraphs.map((p, idx) => (
                       <p
                         key={idx}
                         className="text-xs sm:text-sm text-[#D4D4D8] leading-relaxed"
@@ -959,7 +970,7 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
                 <span className="tabular-nums">
                   {isSingleMovie
                     ? t.detail.hdMovie
-                    : `${t.detail.episodeShort} ${ep.episodeNumber}`}
+                    : formatEpisodeNumberLabel(ep.episodeNumber, t, language)}
                 </span>
                 {isLocked && (
                   <span className="inline-flex items-center gap-0.5 text-[9px] text-[#D4AF37]">
@@ -997,17 +1008,17 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
 
       {/* Crawlable Catalog Navigation Strip */}
       <nav
-        aria-label="Navigasi Katalog"
+        aria-label={t.detail.catalogNavAria}
         className="rounded-2xl bg-[#111014] border border-white/10 p-4 flex flex-wrap items-center gap-2 text-xs"
       >
         <span className="text-[#A1A1AA] font-semibold mr-1">
-          {language === 'id' ? 'Jelajahi KanoDrama:' : 'Explore KanoDrama:'}
+          {t.detail.explorePrefix}
         </span>
         {[
-          { href: '/latest', label: language === 'id' ? 'Rilis Terbaru' : 'Latest Releases' },
-          { href: '/trending', label: language === 'id' ? 'Trending' : 'Trending' },
-          { href: '/explore', label: language === 'id' ? 'Jelajahi Katalog' : 'Explore' },
-          { href: '/providers', label: language === 'id' ? 'Semua Provider' : 'Providers' },
+          { href: '/latest', label: t.sections.newReleases },
+          { href: '/trending', label: t.nav.trending },
+          { href: '/explore', label: t.nav.explore },
+          { href: '/providers', label: t.nav.providers },
           {
             href: `/provider/${getProviderRouteSlug(drama.provider)}`,
             label: formatProviderDisplayName(drama.provider),

@@ -2781,3 +2781,16 @@ export function generateMetadata(
     },
   };
 }
+
+export function formatEpisodeNumberLabel(
+  episodeNumber: number,
+  t: Pick<Translations, 'detail'>,
+  language: LanguageCode
+): string {
+  const safeEp = Math.max(1, Math.floor(Number(episodeNumber) || 1));
+  if (language === 'cn') return `第 ${safeEp} ${t.detail.episodeUnit}`;
+  if (language === 'ja') return `第${safeEp}${t.detail.episodeUnit}`;
+  if (language === 'ko') return `${safeEp}${t.detail.episodeUnit}`;
+  return `${t.detail.episodeShort} ${safeEp}`;
+}
+

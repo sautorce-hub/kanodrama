@@ -2323,6 +2323,174 @@ export function buildUniqueIndonesianDetailSummary(input: {
 
 export const generateSeoSummaryId = buildUniqueIndonesianDetailSummary;
 
+function formatEnglishList(items: string[]): string {
+  const clean = items.map((s) => s.trim()).filter(Boolean);
+  if (clean.length === 0) return '';
+  if (clean.length === 1) return clean[0];
+  if (clean.length === 2) return `${clean[0]} and ${clean[1]}`;
+  return `${clean.slice(0, -1).join(', ')}, and ${clean[clean.length - 1]}`;
+}
+
+function buildEnglishPremiseCue(
+  title: string,
+  description: string,
+  genres: string[]
+): string {
+  const hay = `${title} ${description} ${genres.join(' ')}`.toLowerCase();
+  const cues: string[] = [];
+
+  if (/\b(mafia|mob|gang|underworld|cartel|syndicate)\b/i.test(hay)) {
+    cues.push('power struggles in the criminal underworld and shifting family loyalties');
+  }
+  if (/\b(boxing|champ|champion|fighter|martial|ring|arena)\b/i.test(hay)) {
+    cues.push('the journey of a skilled fighter concealing their true strength');
+  }
+  if (/\b(bride|marriage|married|wedding|husband|wife|contract|fiance|fiancee)\b/i.test(hay)) {
+    cues.push('an unexpected marriage arrangement that grows into genuine trust under pressure');
+  }
+  if (/\b(ceo|boss|billionaire|tycoon|company|corporate|empire|heir|heiress|foreclosure|bakery|cafe|business)\b/i.test(hay)) {
+    cues.push('high-stakes boardroom rivalry, hidden status, and corporate ambition');
+  }
+  if (/\b(revenge|betray|betrayal|rebirth|reborn|enemy|court|truth)\b/i.test(hay)) {
+    cues.push('uncovering past betrayals and orchestrating calculated countermoves');
+  }
+  if (/\b(hidden|secret|disguise|undercover|identity)\b/i.test(hay) && cues.length < 2) {
+    cues.push('concealed identities that reshape every relationship in the story');
+  }
+  if (/\b(palace|emperor|empress|king|queen|princess|prince|royal|dynasty|historical)\b/i.test(hay) && cues.length < 2) {
+    cues.push('court intrigue and strategic battles to protect royal honor');
+  }
+
+  if (cues.length === 0) {
+    return 'emotional conflict shaped by personal ambition, buried secrets, and decisive turning points';
+  }
+  return cues.slice(0, 2).join(' combined with ');
+}
+
+export function buildUniqueEnglishDetailSummary(input: {
+  title: string;
+  slug?: string;
+  providerName?: string;
+  description?: string | null;
+  genres?: string[];
+  episodeCount?: number;
+  status?: string;
+  year?: string | number;
+  area?: string;
+  director?: string;
+  cast?: string[];
+  isMovie?: boolean;
+  hasVerifiedSubIndo?: boolean;
+}): { heading: string; paragraphs: string[] } {
+  const cleanTitle = cleanSeoDescription(input.title) || 'Featured Title';
+  const cleanSourceDesc = cleanSeoDescription(input.description);
+  const rawProv = input.providerName
+    ? formatProviderDisplayName(input.providerName)
+    : '';
+  const providerDisplay =
+    rawProv && rawProv !== 'All Providers' ? rawProv : 'KanoDrama';
+  const cleanGenres = Array.from(
+    new Set(
+      (input.genres || [])
+        .map((g) => cleanSeoDescription(g))
+        .filter(Boolean)
+    )
+  ).slice(0, 4);
+  const genrePhrase = formatEnglishList(cleanGenres);
+  const epCount =
+    typeof input.episodeCount === 'number' && Number.isFinite(input.episodeCount)
+      ? Math.max(0, Math.floor(input.episodeCount))
+      : 0;
+  const isSingleMovie = Boolean(input.isMovie) && epCount <= 1;
+  const cleanStatus = cleanSeoDescription(input.status || '').toLowerCase();
+  const statusPhrase =
+    cleanStatus === 'completed' || cleanStatus === 'tamat'
+      ? 'completed so viewers can binge the full storyline from opening scene to finale'
+      : cleanStatus === 'ongoing'
+        ? 'ongoing with regular episode updates added to the catalog'
+        : 'structured to keep tension moving cleanly across every story arc';
+  const yearText = input.year ? String(input.year).trim() : '';
+  const areaText = cleanSeoDescription(input.area || '');
+  const directorText = cleanSeoDescription(input.director || '');
+  const castList = (input.cast || [])
+    .map((c) => cleanSeoDescription(c))
+    .filter(Boolean)
+    .slice(0, 3);
+
+  const premiseCue = buildEnglishPremiseCue(
+    cleanTitle,
+    cleanSourceDesc,
+    cleanGenres
+  );
+
+  const variant = hashDeterministicText(
+    `${input.slug || cleanTitle}|${providerDisplay}`
+  ) % 4;
+
+  const headingVariants = [
+    `Contextual Summary: ${cleanTitle}`,
+    `Story Overview & Watch Guide: ${cleanTitle}`,
+    `About ${cleanTitle} on KanoDrama`,
+    `Series Context & Episode Guide: ${cleanTitle}`,
+  ];
+
+  const episodeFact = isSingleMovie
+    ? 'presented as a full-length feature film for uninterrupted viewing'
+    : epCount > 0
+      ? `told across ${epCount} compact episodes built for brisk pacing from start to climax`
+      : 'delivered in a fast-paced vertical episode format focused directly on the core conflict';
+
+  const originFactParts = [
+    yearText ? `released in ${yearText}` : '',
+    areaText ? `set in ${areaText}` : '',
+    directorText ? `directed by ${directorText}` : '',
+  ].filter(Boolean);
+  const originSentence =
+    originFactParts.length > 0
+      ? ` This title is listed as ${originFactParts.join(', ')} with crisp modern staging.`
+      : ' Each chapter keeps the narrative momentum tight and centered on character dynamics.';
+  const castSentence =
+    castList.length > 0
+      ? ` Key cast members featured in the series include ${formatEnglishList(castList)}.`
+      : '';
+
+  let introParagraph = '';
+  if (variant === 0) {
+    introParagraph = `${cleanTitle} is a ${isSingleMovie ? 'featured movie' : 'short drama series'} from ${providerDisplay} that${
+      genrePhrase ? ` blends ${genrePhrase}` : ' explores emotional drama'
+    } around ${premiseCue}. The release is ${episodeFact}, and it is ${statusPhrase}.${originSentence}${castSentence}`;
+  } else if (variant === 1) {
+    introParagraph = `From the ${providerDisplay} catalog, ${cleanTitle} delivers a${
+      genrePhrase ? ` ${genrePhrase}` : ' dramatic'
+    } storyline centered on ${premiseCue}. It is ${episodeFact} and ${statusPhrase}.${originSentence}${castSentence}`;
+  } else if (variant === 2) {
+    introParagraph = `Available via ${providerDisplay}, ${cleanTitle}${
+      genrePhrase ? ` highlights themes of ${genrePhrase}` : ' brings sharp dramatic tension'
+    } through ${premiseCue}. The story is ${episodeFact}, while remaining ${statusPhrase}.${castSentence}${originSentence}`;
+  } else {
+    introParagraph = `For viewers browsing ${genrePhrase ? `${genrePhrase} titles` : 'short dramas'} on ${providerDisplay}, ${cleanTitle} stands out with a focus on ${premiseCue}. It is ${episodeFact} and ${statusPhrase}.${originSentence}${castSentence}`;
+  }
+
+  const subPhrase =
+    input.hasVerifiedSubIndo === false
+      ? 'adaptive HD streaming tailored for mobile and desktop screens'
+      : 'adaptive HD playback with selectable in-player subtitles where available';
+  const guideVariants = [
+    `On KanoDrama, the ${cleanTitle} detail page organizes episode order, provider metadata, and quick links to the ${providerDisplay} hub alongside related genres. Viewers can start streaming immediately with ${subPhrase} and follow every turning point seamlessly.`,
+    `Audiences on KanoDrama can review the ${cleanTitle} overview, check the full episode index, and jump into matching recommendations right from this page. Playback supports ${subPhrase}, plus direct navigation back to ${providerDisplay} and similar genre collections.`,
+    `This ${cleanTitle} overview on KanoDrama outlines the central premise without spoiling late-series twists while keeping every episode accessible in sequence. Select any chapter to launch ${subPhrase}, or explore related ${providerDisplay} titles linked below.`,
+    `Through KanoDrama, all episode links for ${cleanTitle} stay clearly structured so you can pick up from Episode 1 or resume your latest chapter anytime. Enjoy ${subPhrase} and browse connected ${providerDisplay} series and topic pages across the catalog.`,
+  ];
+
+  return {
+    heading: headingVariants[variant],
+    paragraphs: [
+      introParagraph.replace(/\s+/g, ' ').trim(),
+      guideVariants[variant].replace(/\s+/g, ' ').trim(),
+    ],
+  };
+}
+
 export function buildDramaSeoMetadata(
   drama: DramaItem,
   originUrl: string = DEFAULT_SITE_ORIGIN,

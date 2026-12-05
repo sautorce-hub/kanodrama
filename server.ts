@@ -166,6 +166,7 @@ import {
   buildDescriptivePosterAlt,
   buildDramaJsonLd,
   buildDramaMetaTags,
+  buildUniqueEnglishDetailSummary,
   buildUniqueIndonesianDetailSummary,
   cleanSeoDescription,
   cleanSynopsis,
@@ -3139,35 +3140,39 @@ function injectDramaSeoIntoHtml(
     .filter(Boolean)
     .join(' · ');
 
+  const summaryCast = drama.protagonist
+    ? drama.protagonist
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : undefined;
+  const dramaSummaryInput = {
+    title: drama.title,
+    slug,
+    providerName: drama.provider,
+    description: cleanedRawSynopsis,
+    genres: built.genre,
+    episodeCount: verifiedEpCount > 0 ? verifiedEpCount : undefined,
+    status: drama.status,
+    year: drama.year,
+    area: drama.area,
+    director: drama.director,
+    cast: summaryCast,
+    isMovie: false,
+    hasVerifiedSubIndo: hasVerifiedSub,
+  };
   const needsIdContextSummary =
-    isPredominantlyEnglishDramaMetadata({
+    isId &&
+    (isPredominantlyEnglishDramaMetadata({
       title: drama.title,
       description: cleanedRawSynopsis,
       tags: built.genre,
       protagonist: drama.protagonist,
       area: drama.area,
-    }) || (!cleanedRawSynopsis && Boolean(cleanedSummary));
+    }) ||
+      (!cleanedRawSynopsis && Boolean(cleanedSummary)));
   const generatedIdSummary = needsIdContextSummary
-    ? buildUniqueIndonesianDetailSummary({
-        title: drama.title,
-        slug,
-        providerName: drama.provider,
-        description: cleanedRawSynopsis,
-        genres: built.genre,
-        episodeCount: verifiedEpCount > 0 ? verifiedEpCount : undefined,
-        status: drama.status,
-        year: drama.year,
-        area: drama.area,
-        director: drama.director,
-        cast: drama.protagonist
-          ? drama.protagonist
-              .split(',')
-              .map((s) => s.trim())
-              .filter(Boolean)
-          : undefined,
-        isMovie: false,
-        hasVerifiedSubIndo: hasVerifiedSub,
-      })
+    ? buildUniqueIndonesianDetailSummary(dramaSummaryInput)
     : null;
   const idContextSummary = needsIdContextSummary
     ? cleanedSummary
@@ -3182,13 +3187,22 @@ function injectDramaSeoIntoHtml(
         }
       : generatedIdSummary
     : null;
+  const enContextSummary = !isId
+    ? buildUniqueEnglishDetailSummary(dramaSummaryInput)
+    : null;
   const ssrIdSummaryHtml = idContextSummary
     ? `<section class="kd-id-summary" aria-label="Ringkasan Bahasa Indonesia"><h2>${escapeHtmlAttr(
         idContextSummary.heading
       )}</h2>${idContextSummary.paragraphs
         .map((p) => `<p>${escapeHtmlAttr(p)}</p>`)
         .join('')}</section>`
-    : '';
+    : enContextSummary
+      ? `<section class="kd-context-summary" aria-label="Contextual Summary"><h2>${escapeHtmlAttr(
+          enContextSummary.heading
+        )}</h2>${enContextSummary.paragraphs
+          .map((p) => `<p>${escapeHtmlAttr(p)}</p>`)
+          .join('')}</section>`
+      : '';
   const ssrEpisodeNumbers =
     episodes.length > 0
       ? episodes.slice(0, 100).map((ep) => ({
@@ -3237,7 +3251,7 @@ function injectDramaSeoIntoHtml(
     : '';
   const ssrEpisodesSectionHtml =
     ssrEpisodeLinks
-      ? `<section aria-label="Episodes">
+      ? `<section aria-label="${escapeHtmlAttr(dLabels.episodesTitle)}">
         <h2>${escapeHtmlAttr(dLabels.episodesTitle)}${verifiedEpCount > 0 ? ` (${verifiedEpCount})` : ''}</h2>
         <ul>${ssrEpisodeLinks}</ul>
       </section>`
@@ -3822,27 +3836,33 @@ function injectMovieSeoIntoHtml(
         : escapeHtmlAttr(g);
     })
     .join(' · ');
-  const needsMovieIdSummary = isPredominantlyEnglishDramaMetadata({
-    title: cleanMovieBaseTitle,
+  const movieSummaryInput = {
+    title: displayMovieTitle,
+    slug: movieSlug,
+    providerName: movieProviderLabel,
     description: rawDesc,
-    tags: built.genre,
+    genres: built.genre,
+    episodeCount: isSeries ? episodes.length : 1,
+    year: movie.year,
     area: movie.area,
-  });
+    director: movie.director,
+    cast: movie.actors,
+    isMovie: isSingleFilm,
+    hasVerifiedSubIndo: hasVerifiedSub,
+  };
+  const needsMovieIdSummary =
+    isId &&
+    isPredominantlyEnglishDramaMetadata({
+      title: cleanMovieBaseTitle,
+      description: rawDesc,
+      tags: built.genre,
+      area: movie.area,
+    });
   const movieIdSummary = needsMovieIdSummary
-    ? buildUniqueIndonesianDetailSummary({
-        title: displayMovieTitle,
-        slug: movieSlug,
-        providerName: movieProviderLabel,
-        description: rawDesc,
-        genres: built.genre,
-        episodeCount: isSeries ? episodes.length : 1,
-        year: movie.year,
-        area: movie.area,
-        director: movie.director,
-        cast: movie.actors,
-        isMovie: isSingleFilm,
-        hasVerifiedSubIndo: hasVerifiedSub,
-      })
+    ? buildUniqueIndonesianDetailSummary(movieSummaryInput)
+    : null;
+  const movieEnSummary = !isId
+    ? buildUniqueEnglishDetailSummary(movieSummaryInput)
     : null;
   const ssrMovieIdSummaryHtml = movieIdSummary
     ? `<section class="kd-id-summary" aria-label="Ringkasan Bahasa Indonesia"><h2>${escapeHtmlAttr(
@@ -3850,7 +3870,13 @@ function injectMovieSeoIntoHtml(
       )}</h2>${movieIdSummary.paragraphs
         .map((p) => `<p>${escapeHtmlAttr(p)}</p>`)
         .join('')}</section>`
-    : '';
+    : movieEnSummary
+      ? `<section class="kd-context-summary" aria-label="Contextual Summary"><h2>${escapeHtmlAttr(
+          movieEnSummary.heading
+        )}</h2>${movieEnSummary.paragraphs
+          .map((p) => `<p>${escapeHtmlAttr(p)}</p>`)
+          .join('')}</section>`
+      : '';
   const ssrRelatedMovieHtml =
     relatedItems.length > 0
       ? `<section aria-label="${escapeHtmlAttr(mLabels.related)}"><h2>${escapeHtmlAttr(mLabels.related)}</h2><ul>${relatedItems
