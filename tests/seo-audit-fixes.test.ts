@@ -2710,6 +2710,26 @@ test('15. Sitemaps never return 503 on DB/upstream outages, Home/Explore/Detail 
       assert.match(homeHtml, /streaming drama/i);
       assert.match(homeHtml, /sinopsis/i);
       assert.match(homeHtml, /episode lengkap/i);
+      assert.match(homeHtml, /nonton drama pendek/i);
+      assert.match(homeHtml, /drama pendek sub indo/i);
+      assert.match(homeHtml, /streaming drama asia/i);
+      assert.equal((homeHtml.match(/<h1\b/gi) || []).length, 1, 'Home SSR must have exactly one <h1>');
+      assert.match(homeHtml, /<h2>Akulah yang Tentukan Kemenangan<\/h2>/);
+      assert.match(homeHtml, /<h2>\(Sulih Suara\) Ayah Pendiam, Dewa Kematian<\/h2>/);
+      assert.match(homeHtml, /<h2>Surga Kejam Obsesi Gelap<\/h2>/);
+      assert.match(homeHtml, /<h2>Hotel di Tengah Kiamat 1<\/h2>/);
+      assert.match(homeHtml, /<h2>Mendadak Jadi Istri Miliuner<\/h2>/);
+      assert.match(homeHtml, /<h2>Kejutan Putri yang Bodoh \(Sulih Suara\)<\/h2>/);
+      assert.match(homeHtml, /Tonton Sekarang/);
+      assert.match(
+        homeHtml,
+        /href="https:\/\/kano-drama\.live\/(?:explore\?q=Akulah%20yang%20Tentukan%20Kemenangan|[^"]+\/detail\/[^"]+)"/
+      );
+      const exploreQueryRes = await fetch(
+        `${base}/explore?q=${encodeURIComponent('Akulah yang Tentukan Kemenangan')}`,
+        { headers: googlebotHeaders }
+      );
+      assert.equal(exploreQueryRes.status, 200);
 
       // WIB for Indonesian vs UTC for English/other
       assert.equal(getCanonicalTimeZone('id'), 'Asia/Jakarta');

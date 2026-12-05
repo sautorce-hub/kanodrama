@@ -19,7 +19,7 @@ import { ProviderEndpointSection } from './ProviderEndpointSection';
 import { useDramaContext } from '../context/DramaContext';
 import { DEFAULT_SITE_ORIGIN } from '../i18n/helpers';
 import { getProviderRouteSlug } from '../constants/providerLogos';
-import { slugifyDramaTitle } from '../utils/seo';
+import { slugifyDramaTitle, stripDubbingMarkerForLookup } from '../utils/seo';
 import {
   ALL_PROVIDER_ADAPTERS,
   PROVIDER_FILTERS,
@@ -137,12 +137,22 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
   const { t, language } = useDramaContext();
   const [visibleExtraCount, setVisibleExtraCount] = useState(6);
 
+  const readUrlQueryParam = () => {
+    if (typeof window === 'undefined') return '';
+    try {
+      return (new URLSearchParams(window.location.search).get('q') || '').trim();
+    } catch {
+      return '';
+    }
+  };
+  const initialUrlQuery = readUrlQueryParam();
+
   // Advanced Filtering & Genre Navigation State
   const [filterGenre, setFilterGenre] = useState<string>('All');
   const [filterStatus, setFilterStatus] = useState<'all' | 'Ongoing' | 'Completed'>('all');
   const [filterSort, setFilterSort] = useState<'popular' | 'rating' | 'newest'>('popular');
-  const [filterQuery, setFilterQuery] = useState<string>('');
-  const [debouncedQuery, setDebouncedQuery] = useState<string>('');
+  const [filterQuery, setFilterQuery] = useState<string>(initialUrlQuery);
+  const [debouncedQuery, setDebouncedQuery] = useState<string>(initialUrlQuery);
   const [filteredItems, setFilteredItems] = useState<DramaItem[]>([]);
   const [filteredTotal, setFilteredTotal] = useState<number>(0);
   const [filterLoading, setFilterLoading] = useState<boolean>(false);
@@ -161,37 +171,164 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
     return () => window.clearTimeout(timer);
   }, [filterQuery]);
 
+  useEffect(() => {
+    const syncQueryFromUrl = () => {
+      const nextQ = readUrlQueryParam();
+      setFilterQuery(nextQ);
+      setDebouncedQuery(nextQ);
+    };
+    const onExploreQueryEvent = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ q?: string }>).detail;
+      const nextQ = (detail?.q ?? readUrlQueryParam()).trim();
+      setFilterQuery(nextQ);
+      setDebouncedQuery(nextQ);
+    };
+    window.addEventListener('popstate', syncQueryFromUrl);
+    window.addEventListener('kd:explore-query', onExploreQueryEvent);
+    return () => {
+      window.removeEventListener('popstate', syncQueryFromUrl);
+      window.removeEventListener('kd:explore-query', onExploreQueryEvent);
+    };
+  }, []);
+
+  const searchLoadedClientCatalog = useCallback(
+    (rawQ: string): DramaItem[] => {
+      const cleanQ = rawQ.trim().toLowerCase();
+      const strippedQ = stripDubbingMarkerForLookup(rawQ).toLowerCase();
+      if (!cleanQ && !strippedQ) return [];
+      const pool: DramaItem[] = [
+        ...(trendingItems ?? []),
+        ...recommendedItems,
+        ...newReleaseItems,
+        ...dbRankingFeed.items,
+        ...nsTrendingFeed.items,
+        ...arAsianFeed.items,
+        ...mlRankFeed.items,
+        ...dbForYouFeed.items,
+        ...nsForYouFeed.items,
+        ...arForYouFeed.items,
+        ...mlForYouFeed.items,
+        ...dbNewFeed.items,
+        ...nsAllFeed.items,
+        ...mlNewFeed.items,
+        ...dbVipFeed.items,
+        ...combinedAnimeItems,
+        ...combinedDubbingItems,
+      ];
+      const seen = new Set<string>();
+      const matches: DramaItem[] = [];
+      for (const item of pool) {
+        if (!item?.bookId || !item?.title) continue;
+        const key = `${item.provider}:${item.bookId}`;
+        if (seen.has(key)) continue;
+        const titleLower = item.title.toLowerCase();
+        const titleStripped = stripDubbingMarkerForLookup(item.title).toLowerCase();
+        const descLower = (item.description || '').toLowerCase();
+        const isHit =
+          titleLower.includes(cleanQ) ||
+          (strippedQ && (titleLower.includes(strippedQ) || titleStripped.includes(strippedQ))) ||
+          descLower.includes(cleanQ);
+        if (isHit) {
+          seen.add(key);
+          matches.push(item);
+        }
+      }
+      return matches;
+    },
+    [
+      trendingItems,
+      recommendedItems,
+      newReleaseItems,
+      dbRankingFeed.items,
+      nsTrendingFeed.items,
+      arAsianFeed.items,
+      mlRankFeed.items,
+      dbForYouFeed.items,
+      nsForYouFeed.items,
+      arForYouFeed.items,
+      mlForYouFeed.items,
+      dbNewFeed.items,
+      nsAllFeed.items,
+      mlNewFeed.items,
+      dbVipFeed.items,
+      combinedAnimeItems,
+      combinedDubbingItems,
+    ]
+  );
+
   const fetchFilteredCatalog = useCallback(
     async (offsetVal: number, append: boolean) => {
       if (append) setFilterLoadingMore(true);
       else setFilterLoading(true);
       try {
-        const params = new URLSearchParams({
-          sort: filterSort,
-          status: filterStatus,
-          provider: selectedProvider,
-          limit: '24',
-          offset: String(offsetVal),
-        });
-        if (filterGenre !== 'All') params.set('genre', filterGenre);
-        if (debouncedQuery) params.set('q', debouncedQuery);
-        const res = await fetch(`/api/catalog/filter?${params.toString()}`);
-        if (!res.ok) return;
-        const json = (await res.json()) as {
-          items?: DramaItem[];
-          total?: number;
+        const buildParams = (qOverride?: string) => {
+          const p = new URLSearchParams({
+            sort: filterSort,
+            status: filterStatus,
+            provider: selectedProvider,
+            limit: '24',
+            offset: String(offsetVal),
+          });
+          if (filterGenre !== 'All') p.set('genre', filterGenre);
+          const qVal = (qOverride ?? debouncedQuery).trim();
+          if (qVal) p.set('q', qVal);
+          return p;
         };
-        const incoming = Array.isArray(json.items) ? json.items : [];
-        setFilteredTotal(Number(json.total) || incoming.length);
+
+        const res = await fetch(`/api/catalog/filter?${buildParams().toString()}`);
+        let incoming: DramaItem[] = [];
+        let totalCount = 0;
+        if (res.ok) {
+          const json = (await res.json()) as {
+            items?: DramaItem[];
+            total?: number;
+          };
+          incoming = Array.isArray(json.items) ? json.items : [];
+          totalCount = Number(json.total) || incoming.length;
+        }
+
+        if (incoming.length === 0 && offsetVal === 0 && debouncedQuery) {
+          const strippedQ = stripDubbingMarkerForLookup(debouncedQuery);
+          if (strippedQ && strippedQ.toLowerCase() !== debouncedQuery.toLowerCase()) {
+            const retryRes = await fetch(
+              `/api/catalog/filter?${buildParams(strippedQ).toString()}`
+            ).catch(() => null);
+            if (retryRes?.ok) {
+              const retryJson = (await retryRes.json()) as {
+                items?: DramaItem[];
+                total?: number;
+              };
+              incoming = Array.isArray(retryJson.items) ? retryJson.items : [];
+              totalCount = Number(retryJson.total) || incoming.length;
+            }
+          }
+          if (incoming.length === 0) {
+            incoming = searchLoadedClientCatalog(debouncedQuery);
+            totalCount = incoming.length;
+          }
+        }
+
+        setFilteredTotal(totalCount);
         setFilteredItems((prev) => (append ? [...prev, ...incoming] : incoming));
       } catch {
-        if (!append) setFilteredItems([]);
+        if (!append) {
+          const fallback = debouncedQuery ? searchLoadedClientCatalog(debouncedQuery) : [];
+          setFilteredTotal(fallback.length);
+          setFilteredItems(fallback);
+        }
       } finally {
         setFilterLoading(false);
         setFilterLoadingMore(false);
       }
     },
-    [filterGenre, filterStatus, filterSort, selectedProvider, debouncedQuery]
+    [
+      filterGenre,
+      filterStatus,
+      filterSort,
+      selectedProvider,
+      debouncedQuery,
+      searchLoadedClientCatalog,
+    ]
   );
 
   useEffect(() => {
@@ -205,6 +342,9 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
     setFilterSort('popular');
     setFilterQuery('');
     setDebouncedQuery('');
+    if (typeof window !== 'undefined' && window.location.search) {
+      window.history.replaceState({ tab: 'explore' }, '', '/explore');
+    }
   };
 
   const FILTER_GENRES = [

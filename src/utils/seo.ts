@@ -3539,3 +3539,95 @@ export function generateSitemapXml(
     )
     .join('\n')}\n</urlset>`;
 }
+
+export interface HomeEditorialSpotlightItem {
+  title: string;
+  description: string;
+}
+
+export const HOME_EDITORIAL_INTRO_ID = {
+  heading: 'Akulah yang Tentukan Kemenangan',
+  description:
+    'Temukan kisah penuh intrik, romansa, aksi, dan kejutan di KanoDrama. Jelajahi pilihan untuk nonton drama pendek, menikmati drama pendek sub indo, dan mengikuti streaming drama asia dalam pengalaman menonton yang praktis.',
+} as const;
+
+export const HOME_EDITORIAL_SPOTLIGHTS: readonly HomeEditorialSpotlightItem[] = [
+  {
+    title: 'Akulah yang Tentukan Kemenangan',
+    description:
+      'Kurosawa Souma menyembunyikan identitasnya sebagai CEO konglomerat. Ia bertemu Midou Ayano, pengusaha yang dibantunya melalui investasi besar. Meski direndahkan mantan tunangan dan para elite, Souma tetap tenang hingga akhirnya mengungkap jati dirinya di sebuah pesta.',
+  },
+  {
+    title: '(Sulih Suara) Ayah Pendiam, Dewa Kematian',
+    description:
+      'Kisah tentang sosok ayah pendiam dengan rahasia dan kemampuan yang mengejutkan. Saksikan dalam mode teater HD vertikal di KanoDrama.',
+  },
+  {
+    title: 'Surga Kejam Obsesi Gelap',
+    description:
+      'Drama tentang cinta terlarang dan dunia mafia, menghadirkan hubungan penuh ketegangan serta pilihan yang berisiko.',
+  },
+  {
+    title: 'Hotel di Tengah Kiamat 1',
+    description:
+      'Di kota yang dipenuhi zombie, Xia Yan membuka hotel yang lama tak memiliki tamu. Kedatangan Feng Bei yang mencari perlindungan mengawali rangkaian peristiwa yang mengungkap kekuatan Xia Yan dan misteri dunia baru.',
+  },
+  {
+    title: 'Mendadak Jadi Istri Miliuner',
+    description:
+      'Luciana Bridge mengetahui perselingkuhan suaminya saat hendak menyampaikan kabar kehamilannya. Setelah mengetahui bahwa anaknya berasal dari sperma David Carlson, seorang miliarder, Luciana tinggal di rumah David. Kedekatan mereka segera berkembang menjadi hubungan yang lebih rumit.',
+  },
+  {
+    title: 'Kejutan Putri yang Bodoh (Sulih Suara)',
+    description:
+      'Jenny Sanjaya tampak seperti putri bungsu yang tidak berbakat, tetapi sebenarnya ia menyembunyikan kecerdasan dan keahlian sebagai pengacara. Ancaman terhadap keluarganya membuat Jenny harus bertindak.',
+  },
+];
+
+export function stripDubbingMarkerForLookup(rawTitle: string): string {
+  return String(rawTitle || '')
+    .replace(/(?:\(|\[)\s*(?:sulih\s*suara|dubbing|dubbed|sub\s*indo|indo\s*sub)\s*(?:\)|\])/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function findMatchingCatalogItem<
+  T extends { title?: string; slug?: string },
+>(spotlightTitle: string, candidates: readonly T[]): T | null {
+  if (!spotlightTitle || !Array.isArray(candidates) || candidates.length === 0) {
+    return null;
+  }
+  const norm = (s?: string) =>
+    String(s || '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+  const exactNorm = norm(spotlightTitle);
+  const strippedNorm = norm(stripDubbingMarkerForLookup(spotlightTitle));
+  const exactSlug = slugifyDramaTitle(spotlightTitle);
+  const strippedSlug = slugifyDramaTitle(strippedNorm);
+
+  for (const item of candidates) {
+    if (norm(item.title) === exactNorm) return item;
+  }
+  for (const item of candidates) {
+    const itemStripped = norm(stripDubbingMarkerForLookup(item.title || ''));
+    if (strippedNorm && itemStripped === strippedNorm) return item;
+  }
+  for (const item of candidates) {
+    const candSlug = String(item.slug || '').trim().toLowerCase();
+    const titleSlug = slugifyDramaTitle(item.title || '');
+    const strippedTitleSlug = slugifyDramaTitle(
+      stripDubbingMarkerForLookup(item.title || '')
+    );
+    if (
+      (exactSlug && (candSlug === exactSlug || titleSlug === exactSlug)) ||
+      (strippedSlug &&
+        (candSlug === strippedSlug || strippedTitleSlug === strippedSlug))
+    ) {
+      return item;
+    }
+  }
+  return null;
+}
+

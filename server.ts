@@ -163,6 +163,8 @@ import {
 } from './src/i18n/helpers.ts';
 import {
   BRAND_LOGO_ICON_PATH,
+  HOME_EDITORIAL_INTRO_ID,
+  HOME_EDITORIAL_SPOTLIGHTS,
   buildDescriptivePosterAlt,
   buildDramaJsonLd,
   buildDramaMetaTags,
@@ -171,6 +173,7 @@ import {
   cleanSeoDescription,
   cleanSynopsis,
   detectDirtyText,
+  findMatchingCatalogItem,
   hasStrictLegacyProviderIdSuffix,
   isPredominantlyEnglishDramaMetadata,
   resolveCanonicalDramaSlug,
@@ -4197,6 +4200,7 @@ ${prevNextHead ? `${prevNextHead}\n` : ''}${buildHreflangLinksHtml(canonicalUrl)
 interface HomeSsrFeaturedData {
   dramas: SsrRelatedLink[];
   movies: SsrRelatedLink[];
+  spotlightCandidates?: SsrRelatedLink[];
 }
 
 interface SsrSectionCatalogItem {
@@ -4395,6 +4399,31 @@ function buildSsrHomeRootHtml(
           .join('')}</ul><p><a href="${brandOrigin}/explore?page=2">${escapeHtmlAttr(hCopy.explore)}</a></p></section>`
       : '';
 
+  const homeSpotlightPool: SsrRelatedLink[] = [
+    ...(featured?.dramas ?? []),
+    ...(featured?.spotlightCandidates ?? []),
+  ];
+  const homeEditorialHtml =
+    ssrLang === 'id'
+      ? `<section aria-label="Sorotan Drama Pendek Pilihan">
+      <h2>${escapeHtmlAttr(HOME_EDITORIAL_INTRO_ID.heading)}</h2>
+      <p>${escapeHtmlAttr(HOME_EDITORIAL_INTRO_ID.description)}</p>
+      ${HOME_EDITORIAL_SPOTLIGHTS.map((item) => {
+        const matched = findMatchingCatalogItem(item.title, homeSpotlightPool);
+        const targetHref = matched
+          ? `${brandOrigin}/${getProviderRouteSlug(matched.provider)}/detail/${encodeURIComponent(matched.slug)}`
+          : `${brandOrigin}/explore?q=${encodeURIComponent(item.title)}`;
+        return `<article>
+        <a href="${escapeHtmlAttr(targetHref)}">
+          <h2>${escapeHtmlAttr(item.title)}</h2>
+          <p>${escapeHtmlAttr(item.description)}</p>
+          <span>Tonton Sekarang &rarr;</span>
+        </a>
+      </article>`;
+      }).join('\n      ')}
+    </section>`
+      : '';
+
   return `<main class="max-w-6xl mx-auto px-4 py-8 text-[#FAFAFA]">
     <header>
       <h1>${hCopy.h1}</h1>
@@ -4430,6 +4459,7 @@ function buildSsrHomeRootHtml(
         .join('')}</ul>
     </nav>
     ${featuredItemsHtml}
+    ${homeEditorialHtml}
   </main>`;
 }
 
@@ -12350,7 +12380,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         try {
           const [cachedDramasRes, catalogFallback, cachedMoviesRes, peekHome] = await Promise.race([
             Promise.all([
-              getCachedDramasForSitemap(120).catch(() => ({ dramas: [], tags: [] })),
+              getCachedDramasForSitemap(500).catch(() => ({ dramas: [], tags: [] })),
               filterCatalogFromDb({
                 sort: 'popular',
                 limit: SSR_CATALOG_PAGE_SIZE,
@@ -12415,11 +12445,13 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
           }
 
           // Round-robin across providers so major providers (melolov2, dramaboxv2, animex, etc.) are represented
-          const dramaLinks: SsrRelatedLink[] = [];
           const queues = Array.from(byProvider.values());
+          const allSpotlightCandidates = queues.flat();
+          const dramaLinks: SsrRelatedLink[] = [];
+          const rrQueues = queues.map((q) => [...q]);
           while (dramaLinks.length < SSR_CATALOG_PAGE_SIZE) {
             let addedInRound = false;
-            for (const q of queues) {
+            for (const q of rrQueues) {
               const next = q.shift();
               if (next) {
                 dramaLinks.push(next);
@@ -12443,8 +12475,12 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
               slug: m.slug,
               provider: /^ls-/i.test(m.slug) ? 'LookSeries' : 'LK21',
             }));
-          if (dramaLinks.length > 0 || movieLinks.length > 0) {
-            homeFeatured = { dramas: dramaLinks, movies: movieLinks };
+          if (dramaLinks.length > 0 || movieLinks.length > 0 || allSpotlightCandidates.length > 0) {
+            homeFeatured = {
+              dramas: dramaLinks,
+              movies: movieLinks,
+              spotlightCandidates: allSpotlightCandidates,
+            };
           }
         } catch {
           // Proceed cleanly without featured SSR links on timeout

@@ -91,8 +91,11 @@ import {
   parseProviderFromRouteSlug,
 } from './constants/providerLogos';
 import {
+  HOME_EDITORIAL_INTRO_ID,
+  HOME_EDITORIAL_SPOTLIGHTS,
   extractLegacySlugLookupCandidates,
   findDramaInLookupCache,
+  findMatchingCatalogItem,
   getDramaPath,
   getWatchPath,
   resolveCanonicalDramaSlug,
@@ -2457,8 +2460,32 @@ export default function App() {
         handleNavigateTab('mylist');
         return;
       }
-      if (lower === '/explore') {
-        handleNavigateTab('explore');
+      const [pathOnly, queryString = ''] = normalized.split('?');
+      const lowerPathOnly = pathOnly.toLowerCase().replace(/\/+$/, '') || '/';
+      if (lowerPathOnly === '/explore') {
+        if (queryString) {
+          setSearchModalOpen(false);
+          setProviderHubOpen(false);
+          setActiveDramaRoute(null);
+          setActiveSeoLanding(null);
+          setInvalidProviderSlug(null);
+          if (activeTab === 'providers') {
+            setSelectedProvider('All');
+          }
+          setActiveTab('explore');
+          const nextFull = `/explore?${queryString}`;
+          if (`${window.location.pathname}${window.location.search}` !== nextFull) {
+            window.history.pushState({ tab: 'explore' }, '', nextFull);
+          }
+          syncSectionDocumentSeo('explore', language);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          const nextQ = new URLSearchParams(queryString).get('q') || '';
+          window.dispatchEvent(
+            new CustomEvent('kd:explore-query', { detail: { q: nextQ } })
+          );
+        } else {
+          handleNavigateTab('explore');
+        }
         return;
       }
       if (lower === '/movies') {
@@ -4750,6 +4777,107 @@ export default function App() {
                   </nav>
                 </section>
               </LazySection>
+
+              {language === 'id' && (
+                <section
+                  aria-label="Sorotan Drama Pendek Pilihan"
+                  className="max-w-[1440px] mx-auto px-4 md:px-8 pb-10"
+                >
+                  <div className="rounded-2xl bg-[#111014] border border-white/10 p-5 sm:p-7 space-y-6">
+                    <header className="space-y-2 max-w-4xl">
+                      <h2 className="text-lg sm:text-xl font-bold text-white tracking-tight">
+                        {HOME_EDITORIAL_INTRO_ID.heading}
+                      </h2>
+                      <p className="text-xs sm:text-sm text-[#D4D4D8] leading-relaxed">
+                        {HOME_EDITORIAL_INTRO_ID.description}
+                      </p>
+                    </header>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                      {HOME_EDITORIAL_SPOTLIGHTS.map((item) => {
+                        const catalogCandidates: DramaItem[] = [
+                          ...(homeCatalog?.heroSpotlights ?? []),
+                          ...(homeCatalog?.trendingTop ?? []),
+                          ...(homeCatalog?.hotReleases ?? []),
+                          ...(homeCatalog?.catalogGrid ?? []),
+                          ...trendingOnKanoItems,
+                          ...recommendedItems,
+                          ...newReleaseItems,
+                          ...dbRankingFeed.items,
+                          ...nsTrendingFeed.items,
+                          ...arAsianFeed.items,
+                          ...mlRankFeed.items,
+                          ...combinedAnimeItems,
+                          ...combinedDubbingItems,
+                        ];
+                        const matchedDrama = findMatchingCatalogItem(
+                          item.title,
+                          catalogCandidates
+                        );
+                        const resolvedSlug = matchedDrama
+                          ? resolveCanonicalDramaSlug({
+                              title: matchedDrama.title,
+                              slug: matchedDrama.slug,
+                              bookId: matchedDrama.bookId,
+                              provider: matchedDrama.provider,
+                            })
+                          : '';
+                        const targetPath = matchedDrama
+                          ? getDramaPath(
+                              matchedDrama.bookId,
+                              matchedDrama.title,
+                              matchedDrama.provider,
+                              resolvedSlug
+                            )
+                          : `/explore?q=${encodeURIComponent(item.title)}`;
+                        const targetHref = `${DEFAULT_SITE_ORIGIN}${targetPath}`;
+
+                        return (
+                          <a
+                            key={item.title}
+                            href={targetHref}
+                            onClick={(e) => {
+                              if (
+                                e.metaKey ||
+                                e.ctrlKey ||
+                                e.shiftKey ||
+                                e.altKey ||
+                                e.button !== 0
+                              ) {
+                                return;
+                              }
+                              e.preventDefault();
+                              if (matchedDrama) {
+                                openDramaRoute(matchedDrama);
+                              } else {
+                                window.dispatchEvent(
+                                  new CustomEvent('kd:navigate-path', {
+                                    detail: { path: targetPath },
+                                  })
+                                );
+                              }
+                            }}
+                            className="group flex flex-col justify-between gap-3 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 hover:border-[var(--cd-accent)]/70 p-4 transition-all duration-200 hover:-translate-y-0.5 cursor-pointer shadow-sm hover:shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cd-accent)]"
+                          >
+                            <article className="space-y-2">
+                              <h2 className="text-sm sm:text-base font-bold text-white group-hover:text-[#FDE68A] leading-snug transition-colors">
+                                {item.title}
+                              </h2>
+                              <p className="text-xs sm:text-sm text-[#A1A1AA] group-hover:text-[#D4D4D8] leading-relaxed transition-colors">
+                                {item.description}
+                              </p>
+                            </article>
+                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#FDE68A] group-hover:text-white transition-colors pt-1">
+                              <span>Tonton Sekarang</span>
+                              <ChevronRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+                            </span>
+                          </a>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </section>
+              )}
                 </>
               )}
             </>
