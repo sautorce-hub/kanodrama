@@ -123,7 +123,7 @@ function assertCleanDetailHeadAndJsonLd(
   const canonicalUrl = canonicals[0];
 
   assert.ok(title.length > 10 && title.includes('| KanoDrama'), `Title invalid: ${title}`);
-  assert.ok(!title.includes('Nonton Drama Pendek, Serial Asia & Film Sub Indo HD'), 'Must not leak homepage title');
+  assert.ok(!title.includes('Nonton drama pendek sub indo streaming drama asia Seru! | KanoDrama HD'), 'Must not leak homepage title');
   assert.ok(description.length >= 20 && description.length <= 160, `Description length out of bounds (${description.length}): ${description}`);
   assert.ok(
     !/\[Judul Drama\]|\[URL canonical|URL_POSTER_VALID|HouseDrama|kano-drama\.xyz|api\.molatv\.id|episode\s+lengkap|full\s+episode/i.test(

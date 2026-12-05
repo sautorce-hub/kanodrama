@@ -3986,7 +3986,7 @@ test('KanoDrama Points, Anti-Cheat, Referral, Withdrawal & SEO Full Audit', asyn
     });
 
     const hId = extractMeta(homeIdHtml);
-    assert.match(hId.title, /Drama Pendek.*Serial Asia.*Film Sub Indo HD/i);
+    assert.equal(hId.title, 'Nonton drama pendek sub indo streaming drama asia Seru! | KanoDrama HD');
     assert.match(hId.desc, /drama pendek/i);
     assert.match(hId.desc, /Drama China/i);
     assert.match(hId.desc, /tanpa iklan/i);

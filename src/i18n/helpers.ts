@@ -804,7 +804,7 @@ const SECTION_SEO_COPY: Record<
   id: {
     home: {
       path: '/',
-      title: 'KanoDrama — Nonton Drama Pendek, Serial Asia & Film Sub Indo HD',
+      title: 'Nonton drama pendek sub indo streaming drama asia Seru! | KanoDrama HD',
       description:
         'Nonton & streaming drama pendek, drama China & Korea, serta film sub Indo episode lengkap gratis tanpa iklan plus sinopsis & poin reward di KanoDrama.',
     },
