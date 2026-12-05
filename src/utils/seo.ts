@@ -3555,7 +3555,7 @@ export const HOME_EDITORIAL_INTRO_ID = {
   subheading:
     'Nonton Drama Pendek & Streaming Drama Asia — Pilihan Drama Pendek Sub Indo HD',
   description:
-    'Temukan kisah penuh intrik, romansa, aksi, dan kejutan di KanoDrama. Jelajahi pilihan untuk nonton drama pendek, menikmati drama pendek sub indo, dan mengikuti streaming drama asia episode lengkap dalam pengalaman menonton yang praktis.',
+    'Temukan kisah penuh intrik, romansa, aksi, dan kejutan untuk nonton serial pendek HD di KanoDrama. Jelajahi pilihan untuk nonton drama pendek, menikmati drama pendek sub indo, dan mengikuti streaming drama asia episode lengkap dalam pengalaman menonton yang praktis.',
 } as const;
 
 export const HOME_EDITORIAL_SPOTLIGHTS: readonly HomeEditorialSpotlightItem[] = [

@@ -39,6 +39,7 @@ import {
 } from '../src/i18n/helpers';
 import { resolveProgrammaticLanding } from '../src/utils/programmaticSeo';
 import {
+  HOME_EDITORIAL_INTRO_ID,
   buildDescriptivePosterAlt,
   buildDramaSeoMetadata,
   buildUniqueIndonesianDetailSummary,
@@ -4183,7 +4184,7 @@ test('18. On-page SEO: no home meta keywords, single H1 + H1-H3 keywords on home
         assert.doesNotMatch(html, /HouseDrama|house-drama\.xyz/i);
       }
 
-      // 2. Homepage ID headings (H1-H3) must naturally include all 3 phrases
+      // 2. Homepage ID headings (H1-H3) & editorial body copy must naturally include all required phrases
       const homeIdHtml = await fetch(`${base}/?lang=id`, { headers: botHeaders }).then((r) => r.text());
       const headingText = Array.from(homeIdHtml.matchAll(/<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]>/gi))
         .map((m) => m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase())
@@ -4191,6 +4192,26 @@ test('18. On-page SEO: no home meta keywords, single H1 + H1-H3 keywords on home
       assert.ok(headingText.includes('nonton drama pendek'), 'Home H1-H3 must contain "nonton drama pendek"');
       assert.ok(headingText.includes('drama pendek sub indo'), 'Home H1-H3 must contain "drama pendek sub indo"');
       assert.ok(headingText.includes('streaming drama asia'), 'Home H1-H3 must contain "streaming drama asia"');
+      assert.ok(
+        homeIdHtml.toLowerCase().includes('nonton serial pendek hd'),
+        'Home SSR must contain exact phrase "nonton serial pendek hd"'
+      );
+      assert.ok(
+        HOME_EDITORIAL_INTRO_ID.description.toLowerCase().includes('nonton serial pendek hd'),
+        'HOME_EDITORIAL_INTRO_ID.description must contain "nonton serial pendek hd"'
+      );
+      assert.ok(
+        HOME_EDITORIAL_INTRO_ID.description.toLowerCase().includes('nonton drama pendek'),
+        'HOME_EDITORIAL_INTRO_ID.description must contain "nonton drama pendek"'
+      );
+      assert.ok(
+        HOME_EDITORIAL_INTRO_ID.description.toLowerCase().includes('drama pendek sub indo'),
+        'HOME_EDITORIAL_INTRO_ID.description must contain "drama pendek sub indo"'
+      );
+      assert.ok(
+        HOME_EDITORIAL_INTRO_ID.description.toLowerCase().includes('streaming drama asia'),
+        'HOME_EDITORIAL_INTRO_ID.description must contain "streaming drama asia"'
+      );
 
       // 3. All 11 keyword sub-menu routes linked from Home SSR, return HTTP 200, and have keyword in <title>
       for (const item of keywordTargets) {
