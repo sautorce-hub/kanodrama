@@ -2863,7 +2863,8 @@ function upsertJsonLdScript(data: Record<string, unknown>) {
 
 function applyMetadataToDocument(
   meta: GeneratedSeoMetadata,
-  noIndex = false
+  noIndex = false,
+  options?: { omitKeywords?: boolean }
 ) {
   if (typeof document === 'undefined') return;
   const primaryImg = meta.openGraph.images[0];
@@ -2871,7 +2872,11 @@ function applyMetadataToDocument(
   document.documentElement.lang = meta.htmlLang;
   document.title = meta.title;
   upsertMetaTag('name', 'description', meta.description);
-  upsertMetaTag('name', 'keywords', meta.keywords);
+  if (options?.omitKeywords) {
+    removeMetaTag('name', 'keywords');
+  } else {
+    upsertMetaTag('name', 'keywords', meta.keywords);
+  }
   upsertMetaTag(
     'name',
     'robots',
@@ -2932,7 +2937,7 @@ export function syncHomeDocumentSeo(lang: LanguageCode = 'id') {
     origin,
     pathname: '/',
   });
-  applyMetadataToDocument(meta);
+  applyMetadataToDocument(meta, false, { omitKeywords: true });
   upsertJsonLdScript({
     '@context': 'https://schema.org',
     '@graph': [
@@ -3547,8 +3552,10 @@ export interface HomeEditorialSpotlightItem {
 
 export const HOME_EDITORIAL_INTRO_ID = {
   heading: 'Akulah yang Tentukan Kemenangan',
+  subheading:
+    'Nonton Drama Pendek & Streaming Drama Asia — Pilihan Drama Pendek Sub Indo HD',
   description:
-    'Temukan kisah penuh intrik, romansa, aksi, dan kejutan di KanoDrama. Jelajahi pilihan untuk nonton drama pendek, menikmati drama pendek sub indo, dan mengikuti streaming drama asia dalam pengalaman menonton yang praktis.',
+    'Temukan kisah penuh intrik, romansa, aksi, dan kejutan di KanoDrama. Jelajahi pilihan untuk nonton drama pendek, menikmati drama pendek sub indo, dan mengikuti streaming drama asia episode lengkap dalam pengalaman menonton yang praktis.',
 } as const;
 
 export const HOME_EDITORIAL_SPOTLIGHTS: readonly HomeEditorialSpotlightItem[] = [

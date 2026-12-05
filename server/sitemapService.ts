@@ -763,10 +763,11 @@ function buildCoreStaticSitemapEntries(
     pushStatic(`${siteOrigin}/provider/${provSlug}`, 'daily', '0.85', staticRevisionDate);
   }
 
-  // Curated genre landing pages (HTTP 200)
+  // Curated genre & keyword sub-menu landing pages (HTTP 200)
   for (const preset of CURATED_PROGRAMMATIC_PAGES) {
     if (deps && !deps.isValidSitemapSlug(preset.slug)) continue;
-    pushStatic(`${siteOrigin}/genre/${preset.slug}`, 'daily', '0.85', staticRevisionDate);
+    const baseSegment = preset.preferredBasePath === 'category' ? 'category' : 'genre';
+    pushStatic(`${siteOrigin}/${baseSegment}/${preset.slug}`, 'daily', '0.85', staticRevisionDate);
   }
 
   // Active topic/tag landing pages (HTTP 200)

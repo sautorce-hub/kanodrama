@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
 import test from 'node:test';
 import type { AddressInfo } from 'node:net';
 
@@ -4112,4 +4114,136 @@ test('20. Comprehensive SEO hardening: centralized helpers, WebPage/ImageObject 
     }
   );
 });
+
+test('18. On-page SEO: no home meta keywords, single H1 + H1-H3 keywords on home, and 11 keyword sub-menu routes with matching titles', async (t) => {
+  clearSitemapServiceCache();
+
+  // Verify static /index.html has no <meta name="keywords">
+  const indexHtml = fs.readFileSync(path.join(process.cwd(), 'index.html'), 'utf8');
+  assert.doesNotMatch(
+    indexHtml,
+    /<meta\b[^>]*name=["']keywords["'][^>]*>/i,
+    'Static index.html must not contain <meta name="keywords">'
+  );
+
+  // Verify client CSR sources remove keywords on home and expose sub-menu navigation + headings
+  const seoTs = fs.readFileSync(path.join(process.cwd(), 'src/utils/seo.ts'), 'utf8');
+  assert.match(seoTs, /omitKeywords\s*\??\s*:\s*boolean/);
+  assert.match(seoTs, /removeMetaTag\(['"]name['"],\s*['"]keywords['"]\)/);
+
+  const navbarTsx = fs.readFileSync(path.join(process.cwd(), 'src/components/Navbar.tsx'), 'utf8');
+  const footerTsx = fs.readFileSync(path.join(process.cwd(), 'src/components/Footer.tsx'), 'utf8');
+  const appTsx = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.match(navbarTsx, /KEYWORD_SUBMENU_PAGES/);
+  assert.match(footerTsx, /KEYWORD_SUBMENU_PAGES/);
+  assert.match(appTsx, /KEYWORD_SUBMENU_PAGES/);
+  assert.match(appTsx, /Streaming Drama Asia/i);
+  assert.match(appTsx, /Nonton Drama Pendek & Drama Pendek Sub Indo/i);
+
+  const keywordTargets = [
+    { slug: 'drama-china-terbaru', keyword: 'drama china terbaru' },
+    { slug: 'drama-korea-terbaru', keyword: 'drama korea terbaru' },
+    { slug: 'nonton-film-pendek-online', keyword: 'nonton film pendek online' },
+    { slug: 'sinopsis-drama-pendek', keyword: 'sinopsis drama pendek' },
+    { slug: 'drama-romantis-pendek', keyword: 'drama romantis pendek' },
+    { slug: 'drama-balas-dendam-pendek', keyword: 'drama balas dendam pendek' },
+    { slug: 'nonton-drama-tanpa-iklan', keyword: 'nonton drama tanpa iklan' },
+    { slug: 'daftar-drama-terbaru', keyword: 'daftar drama terbaru' },
+    { slug: 'kanodrama', keyword: 'kanodrama' },
+    { slug: 'watch-short-dramas-online', keyword: 'watch short dramas online' },
+    { slug: 'asian-short-drama-sub-indo', keyword: 'asian short drama sub indo' },
+  ];
+
+  await withTestServer(
+    () =>
+      new Response(JSON.stringify({ data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    async (base) => {
+      const botHeaders = {
+        'User-Agent': 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+      };
+
+      // 1. Homepage checks (ID & EN)
+      for (const homePath of ['/?lang=id', '/?lang=en']) {
+        const res = await fetch(`${base}${homePath}`, { headers: botHeaders });
+        assert.equal(res.status, 200);
+        const html = await res.text();
+        assert.doesNotMatch(
+          html,
+          /<meta\b[^>]*name=["']keywords["'][^>]*>/i,
+          `${homePath} must NOT render <meta name="keywords">`
+        );
+        assert.equal(
+          (html.match(/<h1\b/gi) || []).length,
+          1,
+          `${homePath} must contain strictly ONE <h1>`
+        );
+        assert.doesNotMatch(html, /HouseDrama|house-drama\.xyz/i);
+      }
+
+      // 2. Homepage ID headings (H1-H3) must naturally include all 3 phrases
+      const homeIdHtml = await fetch(`${base}/?lang=id`, { headers: botHeaders }).then((r) => r.text());
+      const headingText = Array.from(homeIdHtml.matchAll(/<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]>/gi))
+        .map((m) => m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase())
+        .join(' | ');
+      assert.ok(headingText.includes('nonton drama pendek'), 'Home H1-H3 must contain "nonton drama pendek"');
+      assert.ok(headingText.includes('drama pendek sub indo'), 'Home H1-H3 must contain "drama pendek sub indo"');
+      assert.ok(headingText.includes('streaming drama asia'), 'Home H1-H3 must contain "streaming drama asia"');
+
+      // 3. All 11 keyword sub-menu routes linked from Home SSR, return HTTP 200, and have keyword in <title>
+      for (const item of keywordTargets) {
+        assert.ok(
+          homeIdHtml.includes(`href="https://kano-drama.live/category/${item.slug}"`),
+          `Home SSR must link to /category/${item.slug}`
+        );
+
+        const [idRes, enRes, bareRes] = await Promise.all([
+          fetch(`${base}/category/${item.slug}?lang=id`, { headers: botHeaders }),
+          fetch(`${base}/category/${item.slug}?lang=en`, { headers: botHeaders }),
+          fetch(`${base}/${item.slug}`, { redirect: 'manual', headers: botHeaders }),
+        ]);
+
+        assert.equal(idRes.status, 200, `/category/${item.slug}?lang=id must return 200`);
+        assert.equal(enRes.status, 200, `/category/${item.slug}?lang=en must return 200`);
+        assert.equal(bareRes.status, 301, `/${item.slug} must redirect 301 to /category/${item.slug}`);
+        assert.equal(
+          bareRes.headers.get('location'),
+          `/category/${item.slug}`
+        );
+
+        const [idHtml, enHtml] = await Promise.all([idRes.text(), enRes.text()]);
+        const idTitle = extractTagContent(idHtml, /<title>([^<]+)<\/title>/i).toLowerCase();
+        const enTitle = extractTagContent(enHtml, /<title>([^<]+)<\/title>/i).toLowerCase();
+        assert.ok(
+          idTitle.includes(item.keyword),
+          `/category/${item.slug}?lang=id <title> ("${idTitle}") must include "${item.keyword}"`
+        );
+        assert.ok(
+          enTitle.includes(item.keyword),
+          `/category/${item.slug}?lang=en <title> ("${enTitle}") must include "${item.keyword}"`
+        );
+        assert.doesNotMatch(idHtml, /HouseDrama|house-drama\.xyz/i);
+        assert.doesNotMatch(enHtml, /HouseDrama|house-drama\.xyz/i);
+      }
+
+      // 4. Sitemap & timezone checks preserved
+      const [staticXml, v2Res] = await Promise.all([
+        fetch(`${base}/sitemaps/static.xml`).then((r) => r.text()),
+        fetch(`${base}/sitemaps/v2/sitemap.xml`, { headers: botHeaders }),
+      ]);
+      for (const item of keywordTargets) {
+        assert.ok(
+          staticXml.includes(`https://kano-drama.live/category/${item.slug}`),
+          `static.xml must include /category/${item.slug}`
+        );
+      }
+      assert.equal(v2Res.status, 404);
+      assert.equal(getCanonicalTimeZone('id'), 'Asia/Jakarta');
+      assert.equal(getCanonicalTimeZone('en'), 'UTC');
+    }
+  );
+});
+
 

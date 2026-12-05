@@ -139,6 +139,8 @@ import { createLookSeriesRouter } from './server/lookseriesRouter.ts';
 import {
   buildProviderSeoLanding,
   CURATED_PROGRAMMATIC_PAGES,
+  KEYWORD_SUBMENU_PAGES,
+  KEYWORD_SUBMENU_SLUG_SET,
   type ProgrammaticLandingConfig,
   resolveProgrammaticLanding,
 } from './src/utils/programmaticSeo.ts';
@@ -3933,6 +3935,61 @@ function injectMovieSeoIntoHtml(
   return injectRootSsrMarkup(withHead, ssrMovieRootHtml);
 }
 
+async function resolveLandingCacheFallbackItems(
+  landing: ProgrammaticLandingConfig,
+  limit: number,
+  offset: number
+): Promise<{ items: Array<Record<string, unknown>>; total: number }> {
+  const peekHome = await peekCachedHomeDataForSsr('All').catch(() => null);
+  const sitemapDramas = await getCachedDramasForSitemap(300).catch(() => ({ dramas: [] }));
+  const rawPool: Array<Record<string, unknown>> = [
+    ...((peekHome?.catalogGrid ?? []) as unknown as Array<Record<string, unknown>>),
+    ...((peekHome?.trendingTop ?? []) as unknown as Array<Record<string, unknown>>),
+    ...((peekHome?.hotReleases ?? []) as unknown as Array<Record<string, unknown>>),
+    ...((peekHome?.heroSpotlights ?? []) as unknown as Array<Record<string, unknown>>),
+    ...(sitemapDramas.dramas as unknown as Array<Record<string, unknown>>),
+  ];
+
+  const deduped: Array<Record<string, unknown>> = [];
+  const seen = new Set<string>();
+  for (const item of rawPool) {
+    const title = cleanText(item.title ?? item.bookName);
+    const prov = cleanText(item.provider, 'DramaBoxV2');
+    const id = cleanText(item.bookId ?? item.drama_id ?? item.id);
+    if (!title) continue;
+    const key = id ? `${prov}:${id}`.toLowerCase() : title.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(item);
+  }
+
+  const needles = [landing.filter.genre, landing.filter.q, landing.searchFallbackQuery]
+    .filter((v): v is string => Boolean(v && v.trim()))
+    .map((v) => v.trim().toLowerCase());
+
+  const matched =
+    needles.length > 0
+      ? deduped.filter((item) => {
+          const hay = [
+            cleanText(item.title ?? item.bookName),
+            cleanText(item.description ?? item.introduction),
+            Array.isArray(item.tags) ? item.tags.join(' ') : '',
+            cleanText(item.provider),
+          ]
+            .join(' ')
+            .toLowerCase();
+          return needles.some((n) => hay.includes(n));
+        })
+      : [];
+
+  const finalPool = matched.length >= 4 ? matched : deduped;
+  const safeOffset = Math.max(0, Math.min(offset, Math.max(0, finalPool.length - 1)));
+  return {
+    items: finalPool.slice(safeOffset, safeOffset + limit),
+    total: finalPool.length,
+  };
+}
+
 function injectProgrammaticSeoIntoHtml(
   html: string,
   origin: string,
@@ -4158,18 +4215,29 @@ ${prevNextHead ? `${prevNextHead}\n` : ''}${buildHreflangLinksHtml(canonicalUrl)
     SSR_CATALOG_PAGE_SIZE,
     ssrLang
   );
-  const relatedStripHtml = [
-    ...landing.relatedSlugs.map(
-      (r) =>
-        `<a href="${brandOrigin}${escapeHtmlAttr(r.path)}">${escapeHtmlAttr(r.label)}</a>`
-    ),
-    `<a href="${brandOrigin}/latest">${ssrLang === 'id' ? 'Rilis Terbaru' : 'Latest Releases'}</a>`,
-    `<a href="${brandOrigin}/trending">Trending</a>`,
-    `<a href="${brandOrigin}/providers">${ssrLang === 'id' ? 'Semua Provider' : 'Providers'}</a>`,
-    `<a href="${brandOrigin}/provider/dramaboxv2">DramaBox V2</a>`,
-    `<a href="${brandOrigin}/provider/melolov2">Melolo V2</a>`,
-    `<a href="${brandOrigin}/provider/netshort">NetShort</a>`,
-  ].join(' · ');
+  const relatedLinksSeen = new Set<string>();
+  const relatedLinksArr: string[] = [];
+  const pushRelatedLink = (pathValue: string, labelText: string) => {
+    const normalized = pathValue.startsWith('/') ? pathValue : `/${pathValue}`;
+    if (relatedLinksSeen.has(normalized)) return;
+    relatedLinksSeen.add(normalized);
+    relatedLinksArr.push(
+      `<a href="${brandOrigin}${escapeHtmlAttr(normalized)}">${escapeHtmlAttr(labelText)}</a>`
+    );
+  };
+  for (const r of landing.relatedSlugs) {
+    pushRelatedLink(r.path, r.label);
+  }
+  for (const kwPreset of KEYWORD_SUBMENU_PAGES) {
+    pushRelatedLink(`/category/${kwPreset.slug}`, kwPreset.label);
+  }
+  pushRelatedLink('/latest', ssrLang === 'id' ? 'Rilis Terbaru' : 'Latest Releases');
+  pushRelatedLink('/trending', 'Trending');
+  pushRelatedLink('/providers', ssrLang === 'id' ? 'Semua Provider' : 'Providers');
+  pushRelatedLink('/provider/dramaboxv2', 'DramaBox V2');
+  pushRelatedLink('/provider/melolov2', 'Melolo V2');
+  pushRelatedLink('/provider/netshort', 'NetShort');
+  const relatedStripHtml = relatedLinksArr.join(' · ');
   const ssrFaqHtml =
     landing.faqs.length > 0
       ? `<section aria-label="Frequently Asked Questions"><h2>Frequently Asked Questions</h2><dl>${landing.faqs
@@ -4246,8 +4314,8 @@ function buildSsrHomeRootHtml(
       latest: 'Rilis Terbaru',
       vip: 'Koleksi VIP',
       popularProviders: 'Platform &amp; Provider Populer',
-      curatedGenres: 'Genre &amp; Koleksi Pilihan',
-      popularTitle: 'Drama Pendek &amp; Film Populer di KanoDrama',
+      curatedGenres: 'Streaming Drama Asia, Genre &amp; Koleksi Pilihan',
+      popularTitle: 'Nonton Drama Pendek Sub Indo &amp; Film Populer di KanoDrama',
     },
     en: {
       h1: 'KanoDrama — Watch Short Dramas, Asian Series &amp; HD Movies Ad-Free',
@@ -4407,6 +4475,7 @@ function buildSsrHomeRootHtml(
     ssrLang === 'id'
       ? `<section aria-label="Sorotan Drama Pendek Pilihan">
       <h2>${escapeHtmlAttr(HOME_EDITORIAL_INTRO_ID.heading)}</h2>
+      <h3>${escapeHtmlAttr(HOME_EDITORIAL_INTRO_ID.subheading)}</h3>
       <p>${escapeHtmlAttr(HOME_EDITORIAL_INTRO_ID.description)}</p>
       ${HOME_EDITORIAL_SPOTLIGHTS.map((item) => {
         const matched = findMatchingCatalogItem(item.title, homeSpotlightPool);
@@ -4457,6 +4526,13 @@ function buildSsrHomeRootHtml(
             `<li><a href="${brandOrigin}/genre/${encodeURIComponent(g.slug)}">${escapeHtmlAttr(g.label)}</a></li>`
         )
         .join('')}</ul>
+    </nav>
+    <nav aria-label="${ssrLang === 'id' ? 'Sub-Menu Kategori &amp; Kata Kunci' : 'Curated Short Drama Sub-Menu'}">
+      <h3>${ssrLang === 'id' ? 'Sub-Menu Kategori Nonton Drama Pendek &amp; Drama Pendek Sub Indo' : 'Curated Short Drama Sub-Menu'}</h3>
+      <ul>${KEYWORD_SUBMENU_PAGES.map(
+        (k) =>
+          `<li><a href="${brandOrigin}/category/${encodeURIComponent(k.slug)}">${escapeHtmlAttr(k.label)}</a></li>`
+      ).join('')}</ul>
     </nav>
     ${featuredItemsHtml}
     ${homeEditorialHtml}
@@ -4822,8 +4898,11 @@ function injectPageMetadataIntoHtml(
   const isPrivatePage = page === 'watchlist' || page === 'dashboard';
   const seoHeadBlock = `
     <title>${escapeHtmlAttr(pageMetaTitle)}</title>
-    <meta name="description" content="${escapeHtmlAttr(meta.description)}" />
-    <meta name="keywords" content="${escapeHtmlAttr(meta.keywords)}" />
+    <meta name="description" content="${escapeHtmlAttr(meta.description)}" />${
+      page === 'home'
+        ? ''
+        : `\n    <meta name="keywords" content="${escapeHtmlAttr(meta.keywords)}" />`
+    }
     <meta name="robots" content="${isPrivatePage ? 'noindex, nofollow' : 'index, follow, max-image-preview:large'}" />
     <link rel="canonical" href="${escapeHtmlAttr(meta.canonicalUrl)}" />
 ${prevNextHead ? `${prevNextHead}\n` : ''}${buildHreflangLinksHtml(meta.canonicalUrl)}
@@ -9729,6 +9808,20 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         });
       }
 
+      if (result.items.length === 0) {
+        const cacheFallback = await resolveLandingCacheFallbackItems(
+          landing,
+          limit,
+          offset
+        );
+        if (cacheFallback.items.length > 0) {
+          result = {
+            items: cacheFallback.items as unknown as typeof result.items,
+            total: cacheFallback.total,
+          };
+        }
+      }
+
       if (page === 1 && basePath === 'tag' && !req.query.sort && result.items.length > 1) {
         result = { ...result, items: [...result.items].reverse() };
       }
@@ -11005,6 +11098,16 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         return;
       }
 
+      const bareKeywordSlugMatch = cleanPath.match(/^\/([^/]+)$/i);
+      if (bareKeywordSlugMatch) {
+        const candidateSlug = decodeURIComponent(bareKeywordSlugMatch[1]).trim().toLowerCase();
+        if (KEYWORD_SUBMENU_SLUG_SET.has(candidateSlug)) {
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+          res.redirect(301, buildCanonicalRedirectUrl(req, `/category/${candidateSlug}`));
+          return;
+        }
+      }
+
       const emptySlugScopedMatch = cleanPath.match(
         /^\/([a-z0-9_]+)\/(detail|watch)$/i
       );
@@ -11873,6 +11976,19 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
               limit: SSR_CATALOG_PAGE_SIZE,
               offset: 0,
             });
+          }
+          if (filtered.items.length === 0) {
+            const cacheFallback = await resolveLandingCacheFallbackItems(
+              landing,
+              SSR_CATALOG_PAGE_SIZE,
+              offset
+            );
+            if (cacheFallback.items.length > 0) {
+              filtered = {
+                items: cacheFallback.items as unknown as typeof filtered.items,
+                total: cacheFallback.total,
+              };
+            }
           }
           if (baseKind === 'tag' && pageParam === 1 && filtered.items.length > 1) {
             filtered = { ...filtered, items: [...filtered.items].reverse() };

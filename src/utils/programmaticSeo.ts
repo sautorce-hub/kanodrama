@@ -39,10 +39,16 @@ export interface ProviderSeoLandingConfig {
 export interface CuratedLandingPreset {
   slug: string;
   label: string;
+  preferredBasePath?: 'genre' | 'category';
   h1: string;
+  h1Id?: string;
   title: string;
+  titleId?: string;
+  genreTitle?: string;
   description: string;
+  descriptionId?: string;
   intro: string;
+  introId?: string;
   genre?: string;
   status?: 'all' | 'Ongoing' | 'Completed';
   sort?: 'popular' | 'rating' | 'newest';
@@ -51,7 +57,7 @@ export interface CuratedLandingPreset {
   keywords: string[];
 }
 
-export const CURATED_PROGRAMMATIC_PAGES: CuratedLandingPreset[] = [
+const BASE_CURATED_PROGRAMMATIC_PAGES: CuratedLandingPreset[] = [
   {
     slug: 'ceo',
     label: 'CEO Dramas',
@@ -311,6 +317,309 @@ export const CURATED_PROGRAMMATIC_PAGES: CuratedLandingPreset[] = [
     keywords: ['best vertical dramas', 'viral short dramas', 'micro drama streaming', 'top mini series'],
   },
 ];
+
+export const KEYWORD_SUBMENU_PAGES: CuratedLandingPreset[] = [
+  {
+    slug: 'drama-china-terbaru',
+    label: 'Drama China Terbaru',
+    preferredBasePath: 'category',
+    titleId: 'Drama China Terbaru Sub Indo HD — Nonton Online | KanoDrama',
+    title: 'Drama China Terbaru — Latest Chinese Short Dramas | KanoDrama',
+    genreTitle: 'Koleksi Drama China Terbaru Sub Indo HD | KanoDrama',
+    h1Id: 'Drama China Terbaru — Koleksi Short Drama Mandarin Sub Indo HD',
+    h1: 'Drama China Terbaru — Latest Chinese Vertical Short Dramas HD',
+    descriptionId:
+      'Nonton drama china terbaru sub Indo gratis kualitas HD di KanoDrama. Update harian serial pendek Mandarin penuh episode tanpa iklan.',
+    description:
+      'Watch Drama China Terbaru (latest Chinese short dramas) with Indonesian and English subtitles in crisp vertical HD on KanoDrama.',
+    introId:
+      'Temukan koleksi drama china terbaru sub Indo dengan alur cerita cepat, romansa CEO, kisah pewaris rahasia, dan rilis harian dari berbagai platform populer.',
+    intro:
+      'Discover Drama China Terbaru featuring daily Chinese vertical short dramas, contract marriages, and hidden billionaire twists in HD.',
+    sort: 'newest',
+    q: 'China',
+    searchFallbackQuery: 'CEO',
+    keywords: [
+      'drama china terbaru',
+      'nonton drama china terbaru sub indo',
+      'short drama mandarin terbaru',
+      'streaming drama china hd',
+    ],
+  },
+  {
+    slug: 'drama-korea-terbaru',
+    label: 'Drama Korea Terbaru',
+    preferredBasePath: 'category',
+    titleId: 'Drama Korea Terbaru Sub Indo HD — Streaming Gratis | KanoDrama',
+    title: 'Drama Korea Terbaru — Latest Korean Short Dramas | KanoDrama',
+    genreTitle: 'Koleksi Drama Korea Terbaru Sub Indo HD | KanoDrama',
+    h1Id: 'Drama Korea Terbaru — Serial Pendek & K-Drama Pilihan Sub Indo',
+    h1: 'Drama Korea Terbaru — Trending Korean Short Dramas & Mini-Series',
+    descriptionId:
+      'Streaming drama korea terbaru sub Indo HD gratis di KanoDrama. Temukan K-drama pendek romantis, balas dendam, dan cerita seru setiap hari.',
+    description:
+      'Stream Drama Korea Terbaru (latest Korean short dramas) with crisp HD video and multi-language subtitles ad-free on KanoDrama.',
+    introId:
+      'Nikmati pilihan drama korea terbaru sub Indo dengan episode ringkas penuh emosi, akting memikat, dan kualitas streaming HD yang lancar.',
+    intro:
+      'Watch Drama Korea Terbaru with crisp vertical framing, fast-paced romance, and emotional K-drama mini-series updated daily.',
+    sort: 'newest',
+    q: 'Korea',
+    searchFallbackQuery: 'Romance',
+    keywords: [
+      'drama korea terbaru',
+      'streaming drama korea terbaru sub indo',
+      'k-drama pendek hd',
+      'nonton drama korea online',
+    ],
+  },
+  {
+    slug: 'nonton-film-pendek-online',
+    label: 'Nonton Film Pendek Online',
+    preferredBasePath: 'category',
+    titleId: 'Nonton Film Pendek Online Gratis HD Sub Indo | KanoDrama',
+    title: 'Nonton Film Pendek Online — Stream Short Films HD | KanoDrama',
+    genreTitle: 'Katalog Nonton Film Pendek Online HD | KanoDrama',
+    h1Id: 'Nonton Film Pendek Online — Streaming Vertikal HD Sub Indo',
+    h1: 'Nonton Film Pendek Online — Free HD Vertical Short Films',
+    descriptionId:
+      'Nonton film pendek online gratis tanpa iklan di KanoDrama. Koleksi micro-drama dan film pendek sub Indo kualitas HD siap tonton di ponsel maupun desktop.',
+    description:
+      'Nonton Film Pendek Online free in Full HD on KanoDrama—instant streaming of vertical mini-movies and short dramas with subtitles.',
+    introId:
+      'Akses katalog lengkap untuk nonton film pendek online secara instan dengan pemutar adaptif 9:16, dukungan subtitle Indonesia, dan progres tontonan tersimpan.',
+    intro:
+      'Stream Nonton Film Pendek Online instantly in crisp vertical theater or full-screen cinema mode with multi-language subtitles.',
+    sort: 'popular',
+    searchFallbackQuery: 'Love',
+    keywords: [
+      'nonton film pendek online',
+      'film pendek sub indo gratis',
+      'streaming film pendek hd',
+      'micro drama online',
+    ],
+  },
+  {
+    slug: 'sinopsis-drama-pendek',
+    label: 'Sinopsis Drama Pendek',
+    preferredBasePath: 'category',
+    titleId: 'Sinopsis Drama Pendek Lengkap & Daftar Episode | KanoDrama',
+    title: 'Sinopsis Drama Pendek — Story Summaries & Guides | KanoDrama',
+    genreTitle: 'Panduan Sinopsis Drama Pendek Lengkap | KanoDrama',
+    h1Id: 'Sinopsis Drama Pendek — Ringkasan Cerita & Panduan Episode',
+    h1: 'Sinopsis Drama Pendek — Complete Story Synopses & Episodes',
+    descriptionId:
+      'Baca sinopsis drama pendek lengkap sebelum menonton di KanoDrama. Tersedia ringkasan alur cerita, jumlah episode, dan tautan streaming sub Indo HD.',
+    description:
+      'Read complete Sinopsis Drama Pendek story summaries, character previews, and full episode guides before streaming on KanoDrama.',
+    introId:
+      'Jelajahi halaman sinopsis drama pendek yang merangkum konflik utama, daftar episode, dan detail pemeran sebelum Anda mulai menonton episode pertama.',
+    intro:
+      'Explore Sinopsis Drama Pendek with concise story overviews, verified episode counts, and direct links to every episode.',
+    sort: 'popular',
+    searchFallbackQuery: 'Romance',
+    keywords: [
+      'sinopsis drama pendek',
+      'ringkasan cerita drama pendek',
+      'daftar episode drama sub indo',
+      'alur cerita short drama',
+    ],
+  },
+  {
+    slug: 'drama-romantis-pendek',
+    label: 'Drama Romantis Pendek',
+    preferredBasePath: 'category',
+    titleId: 'Drama Romantis Pendek Sub Indo HD — Kisah Cinta | KanoDrama',
+    title: 'Drama Romantis Pendek — Best Romance Mini-Series | KanoDrama',
+    genreTitle: 'Koleksi Drama Romantis Pendek Sub Indo | KanoDrama',
+    h1Id: 'Drama Romantis Pendek — Serial Cinta & Pernikahan Kontrak',
+    h1: 'Drama Romantis Pendek — Contract Marriage & Love Stories',
+    descriptionId:
+      'Nonton drama romantis pendek sub Indo HD paling bikin baper di KanoDrama. Pilihan cinta pertama, pernikahan kontrak, dan CEO romantis full episode.',
+    description:
+      'Watch Drama Romantis Pendek featuring heartwarming love stories, flash marriages, and sweet CEO romances in HD on KanoDrama.',
+    introId:
+      'Kumpulan drama romantis pendek pilihan dengan kisah cinta manis, pernikahan mendadak, dan chemistry kuat yang seru ditonton maraton.',
+    intro:
+      'Browse Drama Romantis Pendek packed with heartfelt reunions, contract marriages, and sweet romance mini-series in HD.',
+    genre: 'Romance',
+    sort: 'popular',
+    searchFallbackQuery: 'Romance',
+    keywords: [
+      'drama romantis pendek',
+      'drama cinta sub indo',
+      'pernikahan kontrak romantis',
+      'short drama romance hd',
+    ],
+  },
+  {
+    slug: 'drama-balas-dendam-pendek',
+    label: 'Drama Balas Dendam Pendek',
+    preferredBasePath: 'category',
+    titleId: 'Drama Balas Dendam Pendek Sub Indo HD — Karma | KanoDrama',
+    title: 'Drama Balas Dendam Pendek — Payback Short Series | KanoDrama',
+    genreTitle: 'Koleksi Drama Balas Dendam Pendek HD | KanoDrama',
+    h1Id: 'Drama Balas Dendam Pendek — Kisah Reborn & Pengkhianatan',
+    h1: 'Drama Balas Dendam Pendek — Rebirth & Payback Short Dramas',
+    descriptionId:
+      'Streaming drama balas dendam pendek sub Indo HD di KanoDrama. Saksikan pembalikan nasib pewaris tersembunyi, kisah reborn, dan karma penuh ketegangan.',
+    description:
+      'Stream Drama Balas Dendam Pendek packed with rebirth comebacks, secret heirs, and thrilling payback arcs in HD on KanoDrama.',
+    introId:
+      'Saksikan drama balas dendam pendek paling menegangkan, mulai dari tokoh utama yang terlahir kembali hingga pewaris rahasia yang membongkar pengkhianatan.',
+    intro:
+      'Experience Drama Balas Dendam Pendek filled with rebirth second chances, poetic justice, and high-stakes family rivalries.',
+    genre: 'Revenge',
+    sort: 'popular',
+    searchFallbackQuery: 'Revenge',
+    keywords: [
+      'drama balas dendam pendek',
+      'drama reborn sub indo',
+      'drama pengkhianatan karma',
+      'revenge short drama hd',
+    ],
+  },
+  {
+    slug: 'nonton-drama-tanpa-iklan',
+    label: 'Nonton Drama Tanpa Iklan',
+    preferredBasePath: 'category',
+    titleId: 'Nonton Drama Tanpa Iklan Gratis Full Episode HD | KanoDrama',
+    title: 'Nonton Drama Tanpa Iklan — Ad-Free Short Dramas | KanoDrama',
+    genreTitle: 'Portal Nonton Drama Tanpa Iklan HD | KanoDrama',
+    h1Id: 'Nonton Drama Tanpa Iklan — Streaming Cepat & Jernih Full HD',
+    h1: 'Nonton Drama Tanpa Iklan — Ad-Free HD Short Drama Streaming',
+    descriptionId:
+      'Nikmati nonton drama tanpa iklan yang mengganggu di KanoDrama. Pemutaran cepat, episode lengkap sub Indo HD, dan bebas gangguan pop-up.',
+    description:
+      'Enjoy Nonton Drama Tanpa Iklan on KanoDrama with fast, uninterrupted ad-free HD vertical short drama streaming.',
+    introId:
+      'Rasakan kenyamanan nonton drama tanpa iklan dengan transisi episode otomatis, pemuatan video cepat, dan kualitas gambar tajam hingga episode terakhir.',
+    intro:
+      'Stream Nonton Drama Tanpa Iklan with seamless auto-next episodes, fast CDN playback, and crisp HD picture quality.',
+    status: 'Completed',
+    sort: 'popular',
+    searchFallbackQuery: 'Complete',
+    keywords: [
+      'nonton drama tanpa iklan',
+      'streaming drama bebas iklan',
+      'nonton short drama gratis hd',
+      'drama tamat full episode',
+    ],
+  },
+  {
+    slug: 'daftar-drama-terbaru',
+    label: 'Daftar Drama Terbaru',
+    preferredBasePath: 'category',
+    titleId: 'Daftar Drama Terbaru Hari Ini — Rilis Sub Indo | KanoDrama',
+    title: 'Daftar Drama Terbaru — Fresh Short Drama Index | KanoDrama',
+    genreTitle: 'Indeks Daftar Drama Terbaru Sub Indo | KanoDrama',
+    h1Id: 'Daftar Drama Terbaru — Update Serial Pendek Asia Terkini',
+    h1: 'Daftar Drama Terbaru — Newest Short Drama Releases Index',
+    descriptionId:
+      'Cek daftar drama terbaru yang baru rilis hari ini di KanoDrama. Katalog lengkap serial pendek China, Korea, dan Asia sub Indo kualitas HD.',
+    description:
+      'Browse Daftar Drama Terbaru on KanoDrama featuring daily newly released Chinese, Korean, and Asian short dramas in HD.',
+    introId:
+      'Pantau daftar drama terbaru yang diperbarui setiap hari dari puluhan penyedia resmi—lengkap dengan jumlah episode, genre, dan akses tonton instan.',
+    intro:
+      'Stay updated with Daftar Drama Terbaru indexing fresh vertical series arrivals, episode counts, and instant HD playback.',
+    sort: 'newest',
+    searchFallbackQuery: 'Love',
+    keywords: [
+      'daftar drama terbaru',
+      'update drama pendek hari ini',
+      'rilis drama asia terbaru',
+      'katalog drama sub indo baru',
+    ],
+  },
+  {
+    slug: 'kanodrama',
+    label: 'KanoDrama',
+    preferredBasePath: 'category',
+    titleId: 'KanoDrama — Nonton Drama Pendek & Serial Asia Sub Indo HD',
+    title: 'KanoDrama — Free Vertical Short Dramas & Asian Series HD',
+    genreTitle: 'Katalog Resmi KanoDrama — Drama Pendek Sub Indo HD',
+    h1Id: 'KanoDrama — Portal Resmi Drama Pendek & Streaming Asia HD',
+    h1: 'KanoDrama — Official Short Drama & Asian Series Hub in HD',
+    descriptionId:
+      'KanoDrama adalah platform streaming drama pendek vertikal, serial China, Korea, dan film Asia sub Indo gratis tanpa iklan dengan kualitas HD.',
+    description:
+      'KanoDrama is your streaming destination for free ad-free vertical short dramas, Asian mini-series, and HD movies with subtitles.',
+    introId:
+      'Selamat datang di halaman resmi KanoDrama—jelajahi ribuan judul drama pendek vertikal, serial Asia terpopuler, dan fitur poin hadiah dalam satu tempat.',
+    intro:
+      'Welcome to KanoDrama—explore curated vertical short dramas, trending Asian series, and multi-provider HD streaming in one hub.',
+    sort: 'popular',
+    searchFallbackQuery: 'CEO',
+    keywords: [
+      'kanodrama',
+      'kano drama live',
+      'nonton drama pendek kanodrama',
+      'streaming drama asia sub indo',
+    ],
+  },
+  {
+    slug: 'watch-short-dramas-online',
+    label: 'Watch Short Dramas Online',
+    preferredBasePath: 'category',
+    titleId: 'Watch Short Dramas Online Sub Indo & English HD | KanoDrama',
+    title: 'Watch Short Dramas Online Free in Full HD | KanoDrama',
+    genreTitle: 'Watch Short Dramas Online — Vertical Series | KanoDrama',
+    h1Id: 'Watch Short Dramas Online — Streaming Drama Pendek HD Gratis',
+    h1: 'Watch Short Dramas Online — Free Vertical Mini-Series in HD',
+    descriptionId:
+      'Watch short dramas online gratis di KanoDrama dengan subtitle Indonesia dan Inggris. Ribuan episode drama vertikal HD siap tonton instan.',
+    description:
+      'Watch short dramas online free in Full HD on KanoDrama with English and Indonesian subtitles across 82+ vertical drama catalogs.',
+    introId:
+      'Watch short dramas online dengan kualitas HD tajam, episode 1–2 menit yang seru, serta pilihan subtitle Inggris dan Bahasa Indonesia langsung di browser.',
+    intro:
+      'Watch short dramas online with instant 9:16 mobile-first streaming, completed bingeable seasons, and clean multi-language subtitles.',
+    sort: 'popular',
+    searchFallbackQuery: 'Love',
+    keywords: [
+      'watch short dramas online',
+      'free vertical mini series',
+      'watch chinese short dramas hd',
+      'stream short drama episodes',
+    ],
+  },
+  {
+    slug: 'asian-short-drama-sub-indo',
+    label: 'Asian Short Drama Sub Indo',
+    preferredBasePath: 'category',
+    titleId: 'Asian Short Drama Sub Indo HD — Streaming Gratis | KanoDrama',
+    title: 'Asian Short Drama Sub Indo — Chinese & Korean Series | KanoDrama',
+    genreTitle: 'Katalog Asian Short Drama Sub Indo HD | KanoDrama',
+    h1Id: 'Asian Short Drama Sub Indo — Pilihan Serial China & Korea',
+    h1: 'Asian Short Drama Sub Indo — Curated Asian Mini-Series HD',
+    descriptionId:
+      'Streaming asian short drama sub Indo HD di KanoDrama. Koleksi lengkap drama pendek China, Korea, dan Asia dengan terjemahan Bahasa Indonesia.',
+    description:
+      'Stream Asian Short Drama Sub Indo in HD on KanoDrama—curated Chinese, Korean, and Asian mini-series with Indonesian & English subtitles.',
+    introId:
+      'Kurasi Asian short drama sub Indo terbaik lintas negara dan penyedia—mulai dari kisah modern perkotaan hingga drama istana kolosal.',
+    intro:
+      'Explore Asian Short Drama Sub Indo bringing together popular Chinese, Korean, and regional vertical dramas with crisp Indonesian subtitles.',
+    sort: 'popular',
+    searchFallbackQuery: 'Romance',
+    keywords: [
+      'asian short drama sub indo',
+      'streaming drama asia sub indo',
+      'drama pendek asia hd',
+      'asian mini series subtitles',
+    ],
+  },
+];
+
+export const CURATED_PROGRAMMATIC_PAGES: CuratedLandingPreset[] = [
+  ...BASE_CURATED_PROGRAMMATIC_PAGES,
+  ...KEYWORD_SUBMENU_PAGES,
+];
+
+export const KEYWORD_SUBMENU_SLUG_SET = new Set<string>(
+  KEYWORD_SUBMENU_PAGES.map((p) => p.slug)
+);
 
 const CURATED_MAP = new Map<string, CuratedLandingPreset>(
   CURATED_PROGRAMMATIC_PAGES.map((p) => [p.slug, p])
@@ -683,27 +992,35 @@ export function resolveProgrammaticLanding(
     }
 
     if (basePath === 'category') {
-      const title = isId
-        ? clampMeta(`Kategori ${exactPreset.label}: Koleksi Serial Pendek HD | KanoDrama`, 72)
-        : clampMeta(`Category ${exactPreset.label}: Curated Drama Series HD | KanoDrama`, 72);
-      const description = isId
-        ? clampMeta(
-            `Katalog kategori ${exactPreset.label} sub Indo full episode HD. Streaming drama pendek vertikal gratis lintas 82+ platform hanya di KanoDrama.`,
-            160
-          )
-        : clampMeta(
-            `Browse the ${exactPreset.label} category hub with curated full-season short dramas and multi-language subtitles on KanoDrama.`,
-            160
-          );
+      const title = exactPreset.titleId
+        ? clampMeta(isId ? exactPreset.titleId : exactPreset.title, 72)
+        : isId
+          ? clampMeta(`Kategori ${exactPreset.label}: Koleksi Serial Pendek HD | KanoDrama`, 72)
+          : clampMeta(`Category ${exactPreset.label}: Curated Drama Series HD | KanoDrama`, 72);
+      const description = exactPreset.descriptionId
+        ? clampMeta(isId ? exactPreset.descriptionId : exactPreset.description, 160)
+        : isId
+          ? clampMeta(
+              `Katalog kategori ${exactPreset.label} sub Indo full episode HD. Streaming drama pendek vertikal gratis lintas 82+ platform hanya di KanoDrama.`,
+              160
+            )
+          : clampMeta(
+              `Browse the ${exactPreset.label} category hub with curated full-season short dramas and multi-language subtitles on KanoDrama.`,
+              160
+            );
       return {
         slug: combinedSlug,
         label: exactPreset.label,
         basePath,
         canonicalPath,
         routeKindLabel: isId ? 'Kategori Pilihan' : 'Curated Category',
-        h1: isId
-          ? `Kategori ${exactPreset.label} — Serial Drama Pendek HD`
-          : `${exactPreset.label} Category — Vertical Short Dramas`,
+        h1: exactPreset.h1Id
+          ? isId
+            ? exactPreset.h1Id
+            : exactPreset.h1
+          : isId
+            ? `Kategori ${exactPreset.label} — Serial Drama Pendek HD`
+            : `${exactPreset.label} Category — Vertical Short Dramas`,
         title,
         description,
         keywords: buildGenreKeywords(
@@ -712,9 +1029,13 @@ export function resolveProgrammaticLanding(
           isId,
           exactPreset.keywords
         ),
-        intro: isId
-          ? `Telusuri koleksi kategori ${exactPreset.label} dengan episode penuh Sub Indo HD, sinkronisasi progres tontonan, dan peringkat popularitas lintas 82+ platform resmi.`
-          : exactPreset.intro,
+        intro: exactPreset.introId
+          ? isId
+            ? exactPreset.introId
+            : exactPreset.intro
+          : isId
+            ? `Telusuri koleksi kategori ${exactPreset.label} dengan episode penuh Sub Indo HD, sinkronisasi progres tontonan, dan peringkat popularitas lintas 82+ platform resmi.`
+            : exactPreset.intro,
         longDescription: buildTopicLongDescription(exactPreset.label, 'category', lang),
         filter: {
           genre: exactPreset.genre,
@@ -729,24 +1050,32 @@ export function resolveProgrammaticLanding(
     }
 
     // Default: 'genre'
-    const genreTitle = isId
-      ? clampMeta(`Genre ${exactPreset.label}: Katalog Drama Pendek Sub Indo HD | KanoDrama`, 72)
-      : clampMeta(exactPreset.title, 72);
-    const genreDesc = isId
-      ? clampMeta(
-          `Jelajahi katalog utama genre ${exactPreset.label} terpopuler sub Indo HD. Nonton online full episode & rating tertinggi di KanoDrama.`,
-          160
-        )
-      : clampMeta(exactPreset.description, 160);
+    const genreTitle = exactPreset.genreTitle
+      ? clampMeta(isId ? exactPreset.genreTitle : exactPreset.title, 72)
+      : isId
+        ? clampMeta(`Genre ${exactPreset.label}: Katalog Drama Pendek Sub Indo HD | KanoDrama`, 72)
+        : clampMeta(exactPreset.title, 72);
+    const genreDesc = exactPreset.descriptionId
+      ? clampMeta(isId ? exactPreset.descriptionId : exactPreset.description, 160)
+      : isId
+        ? clampMeta(
+            `Jelajahi katalog utama genre ${exactPreset.label} terpopuler sub Indo HD. Nonton online full episode & rating tertinggi di KanoDrama.`,
+            160
+          )
+        : clampMeta(exactPreset.description, 160);
     return {
       slug: combinedSlug,
       label: exactPreset.label,
       basePath,
       canonicalPath,
       routeKindLabel: isId ? 'Direktori Genre' : 'Curated Genre Directory',
-      h1: isId
-        ? `Genre ${exactPreset.label} — Katalog Drama Pendek Sub Indo HD`
-        : exactPreset.h1,
+      h1: exactPreset.h1Id
+        ? isId
+          ? exactPreset.h1Id
+          : exactPreset.h1
+        : isId
+          ? `Genre ${exactPreset.label} — Katalog Drama Pendek Sub Indo HD`
+          : exactPreset.h1,
       title: genreTitle,
       description: genreDesc,
       keywords: buildGenreKeywords(
@@ -755,9 +1084,13 @@ export function resolveProgrammaticLanding(
         isId,
         exactPreset.keywords
       ),
-      intro: isId
-        ? `Jelajahi katalog utama genre ${exactPreset.label} terpopuler di KanoDrama dalam kualitas HD vertikal 9:16, dilengkapi filter status tamat dan peringkat rating penonton.`
-        : exactPreset.intro,
+      intro: exactPreset.introId
+        ? isId
+          ? exactPreset.introId
+          : exactPreset.intro
+        : isId
+          ? `Jelajahi katalog utama genre ${exactPreset.label} terpopuler di KanoDrama dalam kualitas HD vertikal 9:16, dilengkapi filter status tamat dan peringkat rating penonton.`
+          : exactPreset.intro,
       longDescription: buildTopicLongDescription(exactPreset.label, 'genre', lang),
       filter: {
         genre: exactPreset.genre,

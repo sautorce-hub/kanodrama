@@ -106,6 +106,10 @@ import {
   syncProviderDocumentSeo,
   syncSectionDocumentSeo,
 } from './utils/seo';
+import {
+  KEYWORD_SUBMENU_PAGES,
+  KEYWORD_SUBMENU_SLUG_SET,
+} from './utils/programmaticSeo';
 import { buildPickedForYouRecommendations } from './utils/recommendations';
 import type {
   DramaItem,
@@ -936,12 +940,21 @@ interface SeoLandingRouteState {
 function parseSeoLandingFromPath(pathname: string): SeoLandingRouteState | null {
   const pathOnly = pathname.split('#')[0].split('?')[0] || '';
   const match = pathOnly.match(/^\/(genre|category|tag)\/([^/]+)(?:\/([^/]+))?/i);
-  if (!match) return null;
-  const basePath = match[1].toLowerCase() as 'genre' | 'tag' | 'category';
-  const slug = safeDecodeURIComponent(match[2]).trim().toLowerCase();
-  const modifier = match[3] ? safeDecodeURIComponent(match[3]).trim().toLowerCase() : undefined;
-  if (!slug) return null;
-  return { basePath, slug, modifier };
+  if (match) {
+    const basePath = match[1].toLowerCase() as 'genre' | 'tag' | 'category';
+    const slug = safeDecodeURIComponent(match[2]).trim().toLowerCase();
+    const modifier = match[3] ? safeDecodeURIComponent(match[3]).trim().toLowerCase() : undefined;
+    if (!slug) return null;
+    return { basePath, slug, modifier };
+  }
+  const bareMatch = pathOnly.match(/^\/([^/]+)\/?$/i);
+  if (bareMatch) {
+    const bareSlug = safeDecodeURIComponent(bareMatch[1]).trim().toLowerCase();
+    if (KEYWORD_SUBMENU_SLUG_SET.has(bareSlug)) {
+      return { basePath: 'category', slug: bareSlug };
+    }
+  }
+  return null;
 }
 
 function parseSeoLandingFromLocation(): SeoLandingRouteState | null {
@@ -2604,7 +2617,12 @@ export default function App() {
 
   const closeSeoLandingRoute = useCallback(() => {
     setActiveSeoLanding(null);
-    if (/^\/(genre|category|tag)\//i.test(window.location.pathname)) {
+    const curPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+    const curSlug = curPath.replace(/^\//, '');
+    if (
+      /^\/(genre|category|tag)\//i.test(window.location.pathname) ||
+      KEYWORD_SUBMENU_SLUG_SET.has(curSlug)
+    ) {
       window.history.pushState({}, '', '/');
     }
     syncHomeDocumentSeo(language);
@@ -4163,6 +4181,11 @@ export default function App() {
         activeTab={activeTab}
         selectedProvider={selectedProvider}
         hasActiveSubRoute={Boolean(activeDramaRoute || activeSeoLanding)}
+        activeSeoPath={
+          activeSeoLanding
+            ? `/${activeSeoLanding.basePath}/${activeSeoLanding.slug}`
+            : ''
+        }
         onSelectTab={handleNavigateTab}
         onOpenProviderHub={handleOpenProviderHub}
       />
@@ -4739,11 +4762,20 @@ export default function App() {
                   {/* Crawlable Taxonomy & Provider Directory Links */}
                   <nav
                     aria-label={t.detail.directoryNavAria}
-                    className="mt-8 rounded-2xl bg-[#111014] border border-white/10 p-4 sm:p-5 space-y-2.5"
+                    className="mt-8 rounded-2xl bg-[#111014] border border-white/10 p-4 sm:p-5 space-y-3"
                   >
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-[#D4AF37]">
-                      {t.detail.directoryTitle}
-                    </p>
+                    <div className="space-y-1">
+                      <h2 className="text-xs font-bold uppercase tracking-wider text-[#D4AF37]">
+                        {language === 'id'
+                          ? 'Streaming Drama Asia — Direktori Populer & Penyedia Resmi'
+                          : t.detail.directoryTitle}
+                      </h2>
+                      <h3 className="text-sm font-semibold text-white">
+                        {language === 'id'
+                          ? 'Sub-Menu Nonton Drama Pendek & Drama Pendek Sub Indo'
+                          : 'Keyword Category Sub-Menu'}
+                      </h3>
+                    </div>
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       {[
                         { path: '/latest', label: t.sections.newReleases },
@@ -4757,6 +4789,10 @@ export default function App() {
                         { path: '/provider/melolov2', label: 'Melolo V2' },
                         { path: '/provider/netshort', label: 'NetShort' },
                         { path: '/provider/animex', label: 'AnimeX' },
+                        ...KEYWORD_SUBMENU_PAGES.map((item) => ({
+                          path: `/category/${item.slug}`,
+                          label: item.label,
+                        })),
                       ].map((linkItem) => (
                         <a
                           key={linkItem.path}
@@ -4788,6 +4824,9 @@ export default function App() {
                       <h2 className="text-lg sm:text-xl font-bold text-white tracking-tight">
                         {HOME_EDITORIAL_INTRO_ID.heading}
                       </h2>
+                      <h3 className="text-sm sm:text-base font-semibold text-[#FDE68A] tracking-tight">
+                        {HOME_EDITORIAL_INTRO_ID.subheading}
+                      </h3>
                       <p className="text-xs sm:text-sm text-[#D4D4D8] leading-relaxed">
                         {HOME_EDITORIAL_INTRO_ID.description}
                       </p>

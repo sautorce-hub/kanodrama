@@ -18,12 +18,15 @@ import {
   Layers,
   Clapperboard,
   Coins,
+  ChevronDown,
+  Tag,
 } from 'lucide-react';
 import { KanoDramaLogo } from './CoffeeDramaLogo';
 import { PWAInstallButton } from './PWAInstallBanner';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { useDramaContext } from '../context/DramaContext';
 import { DEFAULT_SITE_ORIGIN, getLanguageIntlLocale } from '../i18n/helpers';
+import { KEYWORD_SUBMENU_PAGES } from '../utils/programmaticSeo';
 import type {
   AccentThemeId,
   LanguageCode,
@@ -44,6 +47,7 @@ interface DesktopSidebarProps {
   activeTab: NavTab;
   selectedProvider: ProviderId;
   hasActiveSubRoute: boolean;
+  activeSeoPath?: string;
   onSelectTab: (tab: NavTab) => void;
   onOpenProviderHub: () => void;
 }
@@ -89,10 +93,12 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
   activeTab,
   selectedProvider,
   hasActiveSubRoute,
+  activeSeoPath = '',
   onSelectTab,
   onOpenProviderHub,
 }) => {
   const { t, language, user, myListItems, pointsBalance } = useDramaContext();
+  const [subMenuExpanded, setSubMenuExpanded] = useState(true);
   const rewardsLabel = t.rewards.navLabel;
 
   const primaryItems: Array<{
@@ -219,6 +225,57 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
             </span>
           )}
         </a>
+
+        {/* Keyword Sub-Menu Categories (Desktop lg+ collapsible list) */}
+        <div className="hidden lg:block pt-3 mt-2 border-t border-white/10">
+          <button
+            type="button"
+            onClick={() => setSubMenuExpanded((prev) => !prev)}
+            aria-expanded={subMenuExpanded}
+            className="w-full px-3 py-1.5 flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-[#A1A1AA] hover:text-white transition-colors"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <Tag className="w-3.5 h-3.5 text-[#D4AF37]" />
+              <span>{language === 'id' ? 'Sub-Menu Kategori' : 'Category Sub-Menu'}</span>
+            </span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 transition-transform ${
+                subMenuExpanded ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+          {subMenuExpanded && (
+            <nav aria-label="Sub-Menu Kategori" className="mt-1 space-y-0.5">
+              {KEYWORD_SUBMENU_PAGES.map((item) => {
+                const targetPath = `/category/${item.slug}`;
+                const isSubActive = activeSeoPath === targetPath;
+                return (
+                  <a
+                    key={item.slug}
+                    href={`${DEFAULT_SITE_ORIGIN}${targetPath}`}
+                    onClick={(e) => {
+                      if (!isPlainLeftClick(e)) return;
+                      e.preventDefault();
+                      window.dispatchEvent(
+                        new CustomEvent('kd:navigate-path', {
+                          detail: { path: targetPath },
+                        })
+                      );
+                    }}
+                    aria-current={isSubActive ? 'page' : undefined}
+                    className={`block px-3 py-1.5 rounded-lg text-[11px] leading-snug transition-colors truncate ${
+                      isSubActive
+                        ? 'bg-[var(--cd-accent-soft)] border border-[var(--cd-accent)]/50 cd-accent-text font-semibold'
+                        : 'text-[#A1A1AA] hover:text-white hover:bg-white/5'
+                    }`}
+                  >
+                    {item.label}
+                  </a>
+                );
+              })}
+            </nav>
+          )}
+        </div>
       </div>
 
       {/* Bottom Anchored Movies Route Link */}
@@ -272,10 +329,12 @@ export const Navbar: React.FC<NavbarProps> = ({
     setHighContrast,
   } = useDramaContext();
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
+  const [subMenuOpen, setSubMenuOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [avatarBroken, setAvatarBroken] = useState(false);
 
   const rightRef = useRef<HTMLDivElement>(null);
+  const subMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setAvatarBroken(false);
@@ -286,10 +345,14 @@ export const Navbar: React.FC<NavbarProps> = ({
       if (rightRef.current && !rightRef.current.contains(e.target as Node)) {
         setThemeMenuOpen(false);
       }
+      if (subMenuRef.current && !subMenuRef.current.contains(e.target as Node)) {
+        setSubMenuOpen(false);
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setThemeMenuOpen(false);
+        setSubMenuOpen(false);
         setMobileMenuOpen(false);
       }
     };
@@ -355,8 +418,64 @@ export const Navbar: React.FC<NavbarProps> = ({
           </a>
         </div>
 
-        {/* Right Zone: Theme, Language, Search, Points, and Mobile Menu */}
+        {/* Right Zone: Sub-Menu, Theme, Language, Search, Points, and Mobile Menu */}
         <div className="flex items-center gap-1 sm:gap-2 shrink-0 min-w-0">
+          {/* Desktop Sub-Menu Dropdown */}
+          <div ref={subMenuRef} className="relative hidden md:block">
+            <button
+              type="button"
+              onClick={() => {
+                setSubMenuOpen((prev) => !prev);
+                setThemeMenuOpen(false);
+              }}
+              aria-expanded={subMenuOpen}
+              aria-label="Sub-Menu Kategori Drama"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--cd-surface)] border border-[var(--cd-border)] hover:border-[var(--cd-accent)] text-xs font-semibold text-[#FAFAFA] transition-colors whitespace-nowrap"
+            >
+              <Tag className="w-3.5 h-3.5 text-[#D4AF37]" />
+              <span>Sub-Menu</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-[#A1A1AA] transition-transform ${
+                  subMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+            {subMenuOpen && (
+              <nav
+                aria-label="Sub-Menu Kategori Drama"
+                className="absolute right-0 top-full mt-2 w-72 rounded-2xl bg-[#141418]/95 backdrop-blur-xl border border-white/15 shadow-2xl p-2.5 z-50 space-y-1"
+              >
+                <p className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#D4AF37]">
+                  {language === 'id' ? 'Sub-Menu Kategori Drama' : 'Drama Category Sub-Menu'}
+                </p>
+                <div className="max-h-[65vh] overflow-y-auto space-y-0.5">
+                  {KEYWORD_SUBMENU_PAGES.map((item) => {
+                    const targetPath = `/category/${item.slug}`;
+                    return (
+                      <a
+                        key={item.slug}
+                        href={`${DEFAULT_SITE_ORIGIN}${targetPath}`}
+                        onClick={(e) => {
+                          if (!isPlainLeftClick(e)) return;
+                          e.preventDefault();
+                          setSubMenuOpen(false);
+                          window.dispatchEvent(
+                            new CustomEvent('kd:navigate-path', {
+                              detail: { path: targetPath },
+                            })
+                          );
+                        }}
+                        className="block px-2.5 py-1.5 rounded-xl text-xs text-[#E4E4E7] hover:text-white hover:bg-white/10 transition-colors"
+                      >
+                        {item.label}
+                      </a>
+                    );
+                  })}
+                </div>
+              </nav>
+            )}
+          </div>
+
           <PWAInstallButton variant="header" />
 
           {/* Accent Theme & Contrast Customizer */}
@@ -667,6 +786,37 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </a>
               );
             })}
+          </div>
+
+          {/* Mobile Drawer Keyword Sub-Menu Grid */}
+          <div className="pt-2 border-t border-white/10 space-y-2">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-[#D4AF37]">
+              {language === 'id' ? 'Sub-Menu Kategori Drama' : 'Drama Sub-Menu Categories'}
+            </p>
+            <div className="grid grid-cols-2 gap-1.5">
+              {KEYWORD_SUBMENU_PAGES.map((item) => {
+                const targetPath = `/category/${item.slug}`;
+                return (
+                  <a
+                    key={item.slug}
+                    href={`${DEFAULT_SITE_ORIGIN}${targetPath}`}
+                    onClick={(e) => {
+                      if (!isPlainLeftClick(e)) return;
+                      e.preventDefault();
+                      setMobileMenuOpen(false);
+                      window.dispatchEvent(
+                        new CustomEvent('kd:navigate-path', {
+                          detail: { path: targetPath },
+                        })
+                      );
+                    }}
+                    className="min-h-[36px] px-2.5 py-1.5 rounded-xl text-[11px] font-medium flex items-center bg-white/[0.03] border border-white/5 text-[#E4E4E7] hover:text-white hover:bg-white/[0.07] transition-colors"
+                  >
+                    <span className="truncate">{item.label}</span>
+                  </a>
+                );
+              })}
+            </div>
           </div>
 
           {/* Dedicated Poin & Referral Shortcut Row */}

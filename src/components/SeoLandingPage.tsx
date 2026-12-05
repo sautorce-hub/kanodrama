@@ -373,7 +373,11 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
           </p>
           <div className="flex flex-nowrap items-center gap-2 overflow-x-auto scrollbar-none pb-1">
             {CURATED_PROGRAMMATIC_PAGES.map((preset) => {
-              const targetPath = `/${basePath}/${preset.slug}`;
+              const effectiveBase =
+                basePath !== 'tag' && preset.preferredBasePath === 'category'
+                  ? 'category'
+                  : basePath;
+              const targetPath = `/${effectiveBase}/${preset.slug}`;
               const isCurrent = landing.canonicalPath === targetPath;
               return (
                 <a
@@ -515,6 +519,9 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
             { path: '/provider/dramaboxv2', label: 'DramaBox V2' },
             { path: '/provider/melolov2', label: 'Melolo V2' },
             { path: '/provider/netshort', label: 'NetShort' },
+            ...CURATED_PROGRAMMATIC_PAGES.filter((p) => p.preferredBasePath === 'category').map(
+              (p) => ({ path: `/category/${p.slug}`, label: p.label })
+            ),
           ].map((navLink) => (
             <a
               key={navLink.path}

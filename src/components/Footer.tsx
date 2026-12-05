@@ -13,6 +13,7 @@ import { LanguageSwitcher } from './LanguageSwitcher';
 import { PWAInstallButton } from './PWAInstallBanner';
 import { useDramaContext } from '../context/DramaContext';
 import { DEFAULT_SITE_ORIGIN, getLanguageIntlLocale } from '../i18n/helpers';
+import { KEYWORD_SUBMENU_PAGES } from '../utils/programmaticSeo';
 import type { LegalModalTopic } from '../types/drama';
 
 interface VisitorStats {
@@ -463,7 +464,40 @@ export const Footer: React.FC = () => {
             </div>
           </div>
 
-          <div className="mt-10 pt-6 border-t border-white/[0.06] text-center">
+          {/* Keyword Sub-Menu Categories */}
+          <nav
+            aria-label={language === 'id' ? 'Sub-Menu Populer' : 'Popular Sub-Menu'}
+            className="mt-8 pt-6 border-t border-white/[0.06] space-y-3"
+          >
+            <h3 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#D4D4D8]">
+              {language === 'id' ? 'Sub-Menu Populer' : 'Popular Sub-Menu'}
+            </h3>
+            <div className="flex flex-wrap items-center gap-2">
+              {KEYWORD_SUBMENU_PAGES.map((item) => {
+                const targetPath = `/category/${item.slug}`;
+                return (
+                  <a
+                    key={item.slug}
+                    href={`${DEFAULT_SITE_ORIGIN}${targetPath}`}
+                    onClick={(e) => {
+                      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                      e.preventDefault();
+                      window.dispatchEvent(
+                        new CustomEvent('kd:navigate-path', {
+                          detail: { path: targetPath },
+                        })
+                      );
+                    }}
+                    className="px-3 py-1.5 rounded-full bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 text-xs text-[#A1A1AA] hover:text-white transition-colors"
+                  >
+                    {item.label}
+                  </a>
+                );
+              })}
+            </div>
+          </nav>
+
+          <div className="mt-8 pt-6 border-t border-white/[0.06] text-center">
             <p className="text-xs text-[#71717A] tracking-wide leading-relaxed">
               {t.footer.rights}
             </p>
