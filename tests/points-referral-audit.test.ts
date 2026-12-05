@@ -3987,10 +3987,10 @@ test('KanoDrama Points, Anti-Cheat, Referral, Withdrawal & SEO Full Audit', asyn
 
     const hId = extractMeta(homeIdHtml);
     assert.equal(hId.title, 'Nonton drama pendek sub indo streaming drama asia Seru! | KanoDrama HD');
-    assert.match(hId.desc, /drama pendek/i);
-    assert.match(hId.desc, /Drama China/i);
-    assert.match(hId.desc, /tanpa iklan/i);
-    assert.match(hId.desc, /poin reward/i);
+    assert.equal(
+      hId.desc,
+      'Nikmati nonton drama pendek dan drama pendek sub indo di Kano Drama. Streaming drama asia, saksikan CEO rahasia membalikkan hinaan di pesta.'
+    );
     assert.ok(!hId.desc.endsWith('...'), 'Home ID description must not be truncated');
     assert.equal(hId.ogTitle, hId.title);
     assert.equal(hId.ogDesc, hId.desc);

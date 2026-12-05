@@ -806,7 +806,7 @@ const SECTION_SEO_COPY: Record<
       path: '/',
       title: 'Nonton drama pendek sub indo streaming drama asia Seru! | KanoDrama HD',
       description:
-        'Nonton & streaming drama pendek, drama China & Korea, serta film sub Indo episode lengkap gratis tanpa iklan plus sinopsis & poin reward di KanoDrama.',
+        'Nikmati nonton drama pendek dan drama pendek sub indo di Kano Drama. Streaming drama asia, saksikan CEO rahasia membalikkan hinaan di pesta.',
     },
     movies: {
       path: '/movies',
