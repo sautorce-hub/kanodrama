@@ -125,7 +125,7 @@ import type {
   ProviderName,
   WatchStatusFilter,
 } from './types/drama';
-import { Navbar, DesktopSidebar } from './components/Navbar';
+import { Navbar, DesktopSidebar, SubMenuStrip } from './components/Navbar';
 import { HeroSpotlight } from './components/HeroSpotlight';
 import { CarouselRow } from './components/CarouselRow';
 import { DramaCard } from './components/DramaCard';
@@ -932,16 +932,16 @@ function parseDramaRouteFromLocation(): {
 }
 
 interface SeoLandingRouteState {
-  basePath: 'genre' | 'tag' | 'category';
+  basePath: 'genre' | 'tag' | 'category' | 'sub-menu';
   slug: string;
   modifier?: string;
 }
 
 function parseSeoLandingFromPath(pathname: string): SeoLandingRouteState | null {
   const pathOnly = pathname.split('#')[0].split('?')[0] || '';
-  const match = pathOnly.match(/^\/(genre|category|tag)\/([^/]+)(?:\/([^/]+))?/i);
+  const match = pathOnly.match(/^\/(genre|category|tag|sub-menu)\/([^/]+)(?:\/([^/]+))?/i);
   if (match) {
-    const basePath = match[1].toLowerCase() as 'genre' | 'tag' | 'category';
+    const basePath = match[1].toLowerCase() as 'genre' | 'tag' | 'category' | 'sub-menu';
     const slug = safeDecodeURIComponent(match[2]).trim().toLowerCase();
     const modifier = match[3] ? safeDecodeURIComponent(match[3]).trim().toLowerCase() : undefined;
     if (!slug) return null;
@@ -951,7 +951,7 @@ function parseSeoLandingFromPath(pathname: string): SeoLandingRouteState | null 
   if (bareMatch) {
     const bareSlug = safeDecodeURIComponent(bareMatch[1]).trim().toLowerCase();
     if (KEYWORD_SUBMENU_SLUG_SET.has(bareSlug)) {
-      return { basePath: 'category', slug: bareSlug };
+      return { basePath: 'sub-menu', slug: bareSlug };
     }
   }
   return null;
@@ -2620,7 +2620,7 @@ export default function App() {
     const curPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
     const curSlug = curPath.replace(/^\//, '');
     if (
-      /^\/(genre|category|tag)\//i.test(window.location.pathname) ||
+      /^\/(genre|category|tag|sub-menu)\//i.test(window.location.pathname) ||
       KEYWORD_SUBMENU_SLUG_SET.has(curSlug)
     ) {
       window.history.pushState({}, '', '/');
@@ -4171,6 +4171,11 @@ export default function App() {
     <div className="min-h-screen bg-[var(--cd-bg)] text-[#FAFAFA] flex flex-col overflow-x-hidden">
       <Navbar
         activeTab={activeTab}
+        activeSeoPath={
+          activeSeoLanding
+            ? `/${activeSeoLanding.basePath}/${activeSeoLanding.slug}`
+            : ''
+        }
         onSelectTab={handleNavigateTab}
         languageLoading={languageLoading}
         onChangeLanguage={handleChangeLanguage}
@@ -4191,6 +4196,13 @@ export default function App() {
       />
 
       <div className="flex-1 flex flex-col md:pl-[72px] lg:pl-[216px] min-w-0">
+      <SubMenuStrip
+        activeSeoPath={
+          activeSeoLanding
+            ? `/${activeSeoLanding.basePath}/${activeSeoLanding.slug}`
+            : ''
+        }
+      />
 
       {activeDramaRoute ? (
         <main className="flex-1">
@@ -4790,7 +4802,7 @@ export default function App() {
                         { path: '/provider/netshort', label: 'NetShort' },
                         { path: '/provider/animex', label: 'AnimeX' },
                         ...KEYWORD_SUBMENU_PAGES.map((item) => ({
-                          path: `/category/${item.slug}`,
+                          path: `/sub-menu/${item.slug}`,
                           label: item.label,
                         })),
                       ].map((linkItem) => (

@@ -37,6 +37,7 @@ import type {
 
 interface NavbarProps {
   activeTab: NavTab;
+  activeSeoPath?: string;
   onSelectTab: (tab: NavTab) => void;
   languageLoading: boolean;
   onChangeLanguage: (lang: LanguageCode, pref?: LanguagePreference) => void;
@@ -247,7 +248,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
           {subMenuExpanded && (
             <nav aria-label="Sub-Menu Kategori" className="mt-1 space-y-0.5">
               {KEYWORD_SUBMENU_PAGES.map((item) => {
-                const targetPath = `/category/${item.slug}`;
+                const targetPath = `/sub-menu/${item.slug}`;
                 const isSubActive = activeSeoPath === targetPath;
                 return (
                   <a
@@ -307,8 +308,51 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
   );
 };
 
+export const SubMenuStrip: React.FC<{ activeSeoPath?: string }> = ({
+  activeSeoPath = '',
+}) => {
+  const { language } = useDramaContext();
+  return (
+    <nav
+      aria-label={language === 'id' ? 'Sub-Menu Kategori Populer' : 'Popular Sub-Menu Categories'}
+      className="xl:hidden border-b border-white/[0.06] bg-[var(--cd-bg)]/90 px-3 sm:px-6 py-2"
+    >
+      <div className="max-w-[1440px] mx-auto flex items-center gap-1.5 overflow-x-auto scrollbar-none">
+        {KEYWORD_SUBMENU_PAGES.map((item) => {
+          const targetPath = `/sub-menu/${item.slug}`;
+          const isActive = activeSeoPath === targetPath;
+          return (
+            <a
+              key={item.slug}
+              href={`${DEFAULT_SITE_ORIGIN}${targetPath}`}
+              onClick={(e) => {
+                if (!isPlainLeftClick(e)) return;
+                e.preventDefault();
+                window.dispatchEvent(
+                  new CustomEvent('kd:navigate-path', {
+                    detail: { path: targetPath },
+                  })
+                );
+              }}
+              aria-current={isActive ? 'page' : undefined}
+              className={`px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap shrink-0 border transition-colors ${
+                isActive
+                  ? 'bg-[var(--cd-accent-soft)] border-[var(--cd-accent)]/50 cd-accent-text font-semibold'
+                  : 'bg-white/[0.03] border-white/10 text-[#D4D4D8] hover:text-white hover:border-white/25'
+              }`}
+            >
+              {item.label}
+            </a>
+          );
+        })}
+      </div>
+    </nav>
+  );
+};
+
 export const Navbar: React.FC<NavbarProps> = ({
   activeTab,
+  activeSeoPath = '',
   onSelectTab,
   languageLoading,
   onChangeLanguage,
@@ -418,6 +462,40 @@ export const Navbar: React.FC<NavbarProps> = ({
           </a>
         </div>
 
+        {/* Center Zone (Desktop xl+): Direct Top Sub-Menu Links */}
+        <nav
+          aria-label="Sub-Menu Kategori Unggulan"
+          className="hidden xl:flex items-center gap-1 min-w-0"
+        >
+          {KEYWORD_SUBMENU_PAGES.slice(0, 4).map((item) => {
+            const targetPath = `/sub-menu/${item.slug}`;
+            const isActive = activeSeoPath === targetPath;
+            return (
+              <a
+                key={item.slug}
+                href={`${DEFAULT_SITE_ORIGIN}${targetPath}`}
+                onClick={(e) => {
+                  if (!isPlainLeftClick(e)) return;
+                  e.preventDefault();
+                  window.dispatchEvent(
+                    new CustomEvent('kd:navigate-path', {
+                      detail: { path: targetPath },
+                    })
+                  );
+                }}
+                aria-current={isActive ? 'page' : undefined}
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
+                  isActive
+                    ? 'bg-[var(--cd-accent-soft)] border border-[var(--cd-accent)]/50 cd-accent-text font-semibold'
+                    : 'text-[#D4D4D8] hover:text-white hover:bg-white/5'
+                }`}
+              >
+                {item.label}
+              </a>
+            );
+          })}
+        </nav>
+
         {/* Right Zone: Sub-Menu, Theme, Language, Search, Points, and Mobile Menu */}
         <div className="flex items-center gap-1 sm:gap-2 shrink-0 min-w-0">
           {/* Desktop Sub-Menu Dropdown */}
@@ -450,7 +528,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </p>
                 <div className="max-h-[65vh] overflow-y-auto space-y-0.5">
                   {KEYWORD_SUBMENU_PAGES.map((item) => {
-                    const targetPath = `/category/${item.slug}`;
+                    const targetPath = `/sub-menu/${item.slug}`;
                     return (
                       <a
                         key={item.slug}
@@ -795,7 +873,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             </p>
             <div className="grid grid-cols-2 gap-1.5">
               {KEYWORD_SUBMENU_PAGES.map((item) => {
-                const targetPath = `/category/${item.slug}`;
+                const targetPath = `/sub-menu/${item.slug}`;
                 return (
                   <a
                     key={item.slug}

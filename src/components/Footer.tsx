@@ -474,7 +474,7 @@ export const Footer: React.FC = () => {
             </h3>
             <div className="flex flex-wrap items-center gap-2">
               {KEYWORD_SUBMENU_PAGES.map((item) => {
-                const targetPath = `/category/${item.slug}`;
+                const targetPath = `/sub-menu/${item.slug}`;
                 return (
                   <a
                     key={item.slug}

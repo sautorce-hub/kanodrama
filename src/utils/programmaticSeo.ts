@@ -6,7 +6,7 @@ export interface ProgrammaticFaqItem {
 export interface ProgrammaticLandingConfig {
   slug: string;
   label: string;
-  basePath: 'genre' | 'tag' | 'category';
+  basePath: 'genre' | 'tag' | 'category' | 'sub-menu';
   canonicalPath: string;
   routeKindLabel: string;
   h1: string;
@@ -39,7 +39,7 @@ export interface ProviderSeoLandingConfig {
 export interface CuratedLandingPreset {
   slug: string;
   label: string;
-  preferredBasePath?: 'genre' | 'category';
+  preferredBasePath?: 'genre' | 'category' | 'sub-menu';
   h1: string;
   h1Id?: string;
   title: string;
@@ -322,7 +322,7 @@ export const KEYWORD_SUBMENU_PAGES: CuratedLandingPreset[] = [
   {
     slug: 'drama-china-terbaru',
     label: 'Drama China Terbaru',
-    preferredBasePath: 'category',
+    preferredBasePath: 'sub-menu',
     titleId: 'Drama China Terbaru Sub Indo HD — Nonton Online | KanoDrama',
     title: 'Drama China Terbaru — Latest Chinese Short Dramas | KanoDrama',
     genreTitle: 'Koleksi Drama China Terbaru Sub Indo HD | KanoDrama',
@@ -349,7 +349,7 @@ export const KEYWORD_SUBMENU_PAGES: CuratedLandingPreset[] = [
   {
     slug: 'drama-korea-terbaru',
     label: 'Drama Korea Terbaru',
-    preferredBasePath: 'category',
+    preferredBasePath: 'sub-menu',
     titleId: 'Drama Korea Terbaru Sub Indo HD — Streaming Gratis | KanoDrama',
     title: 'Drama Korea Terbaru — Latest Korean Short Dramas | KanoDrama',
     genreTitle: 'Koleksi Drama Korea Terbaru Sub Indo HD | KanoDrama',
@@ -376,7 +376,7 @@ export const KEYWORD_SUBMENU_PAGES: CuratedLandingPreset[] = [
   {
     slug: 'nonton-film-pendek-online',
     label: 'Nonton Film Pendek Online',
-    preferredBasePath: 'category',
+    preferredBasePath: 'sub-menu',
     titleId: 'Nonton Film Pendek Online Gratis HD Sub Indo | KanoDrama',
     title: 'Nonton Film Pendek Online — Stream Short Films HD | KanoDrama',
     genreTitle: 'Katalog Nonton Film Pendek Online HD | KanoDrama',
@@ -402,7 +402,7 @@ export const KEYWORD_SUBMENU_PAGES: CuratedLandingPreset[] = [
   {
     slug: 'sinopsis-drama-pendek',
     label: 'Sinopsis Drama Pendek',
-    preferredBasePath: 'category',
+    preferredBasePath: 'sub-menu',
     titleId: 'Sinopsis Drama Pendek Lengkap & Daftar Episode | KanoDrama',
     title: 'Sinopsis Drama Pendek — Story Summaries & Guides | KanoDrama',
     genreTitle: 'Panduan Sinopsis Drama Pendek Lengkap | KanoDrama',
@@ -428,7 +428,7 @@ export const KEYWORD_SUBMENU_PAGES: CuratedLandingPreset[] = [
   {
     slug: 'drama-romantis-pendek',
     label: 'Drama Romantis Pendek',
-    preferredBasePath: 'category',
+    preferredBasePath: 'sub-menu',
     titleId: 'Drama Romantis Pendek Sub Indo HD — Kisah Cinta | KanoDrama',
     title: 'Drama Romantis Pendek — Best Romance Mini-Series | KanoDrama',
     genreTitle: 'Koleksi Drama Romantis Pendek Sub Indo | KanoDrama',
@@ -455,7 +455,7 @@ export const KEYWORD_SUBMENU_PAGES: CuratedLandingPreset[] = [
   {
     slug: 'drama-balas-dendam-pendek',
     label: 'Drama Balas Dendam Pendek',
-    preferredBasePath: 'category',
+    preferredBasePath: 'sub-menu',
     titleId: 'Drama Balas Dendam Pendek Sub Indo HD — Karma | KanoDrama',
     title: 'Drama Balas Dendam Pendek — Payback Short Series | KanoDrama',
     genreTitle: 'Koleksi Drama Balas Dendam Pendek HD | KanoDrama',
@@ -482,7 +482,7 @@ export const KEYWORD_SUBMENU_PAGES: CuratedLandingPreset[] = [
   {
     slug: 'nonton-drama-tanpa-iklan',
     label: 'Nonton Drama Tanpa Iklan',
-    preferredBasePath: 'category',
+    preferredBasePath: 'sub-menu',
     titleId: 'Nonton Drama Tanpa Iklan Gratis Full Episode HD | KanoDrama',
     title: 'Nonton Drama Tanpa Iklan — Ad-Free Short Dramas | KanoDrama',
     genreTitle: 'Portal Nonton Drama Tanpa Iklan HD | KanoDrama',
@@ -509,7 +509,7 @@ export const KEYWORD_SUBMENU_PAGES: CuratedLandingPreset[] = [
   {
     slug: 'daftar-drama-terbaru',
     label: 'Daftar Drama Terbaru',
-    preferredBasePath: 'category',
+    preferredBasePath: 'sub-menu',
     titleId: 'Daftar Drama Terbaru Hari Ini — Rilis Sub Indo | KanoDrama',
     title: 'Daftar Drama Terbaru — Fresh Short Drama Index | KanoDrama',
     genreTitle: 'Indeks Daftar Drama Terbaru Sub Indo | KanoDrama',
@@ -535,7 +535,7 @@ export const KEYWORD_SUBMENU_PAGES: CuratedLandingPreset[] = [
   {
     slug: 'kanodrama',
     label: 'KanoDrama',
-    preferredBasePath: 'category',
+    preferredBasePath: 'sub-menu',
     titleId: 'KanoDrama — Nonton Drama Pendek & Serial Asia Sub Indo HD',
     title: 'KanoDrama — Free Vertical Short Dramas & Asian Series HD',
     genreTitle: 'Katalog Resmi KanoDrama — Drama Pendek Sub Indo HD',
@@ -561,7 +561,7 @@ export const KEYWORD_SUBMENU_PAGES: CuratedLandingPreset[] = [
   {
     slug: 'watch-short-dramas-online',
     label: 'Watch Short Dramas Online',
-    preferredBasePath: 'category',
+    preferredBasePath: 'sub-menu',
     titleId: 'Watch Short Dramas Online Sub Indo & English HD | KanoDrama',
     title: 'Watch Short Dramas Online Free in Full HD | KanoDrama',
     genreTitle: 'Watch Short Dramas Online — Vertical Series | KanoDrama',
@@ -587,7 +587,7 @@ export const KEYWORD_SUBMENU_PAGES: CuratedLandingPreset[] = [
   {
     slug: 'asian-short-drama-sub-indo',
     label: 'Asian Short Drama Sub Indo',
-    preferredBasePath: 'category',
+    preferredBasePath: 'sub-menu',
     titleId: 'Asian Short Drama Sub Indo HD — Streaming Gratis | KanoDrama',
     title: 'Asian Short Drama Sub Indo — Chinese & Korean Series | KanoDrama',
     genreTitle: 'Katalog Asian Short Drama Sub Indo HD | KanoDrama',
@@ -746,7 +746,7 @@ function buildTagKeywords(
 
 function buildTopicLongDescription(
   topicTitle: string,
-  basePath: 'genre' | 'tag' | 'category',
+  basePath: 'genre' | 'tag' | 'category' | 'sub-menu',
   lang: string = 'id'
 ): string {
   const isId = lang === 'id';
@@ -754,18 +754,19 @@ function buildTopicLongDescription(
     if (basePath === 'tag') {
       return `Koleksi tema #${topicTitle} di KanoDrama mengumpulkan serial drama pendek vertikal dengan fokus trope dan konflik cerita yang paling dicari penonton Indonesia. Setiap judul disusun rapi bersama informasi penyedia resmi, jumlah episode, status rilis bila tersedia, serta tautan langsung ke halaman detail dan pemutar episode agar Anda mudah memilih tontonan berikutnya. Anda juga dapat membandingkan rilis terbaru dengan serial berperingkat tinggi melalui filter status maupun urutan popularitas. Untuk judul yang mendukung subtitle Indonesia (Sub Indo) atau bahasa lain, opsi subtitle dapat dipilih langsung di pemutar tanpa langkah rumit, sambil menelusuri topik terkait seperti CEO Romance, Flash Marriage, dan Revenge.`;
     }
-    if (basePath === 'category') {
-      return `Direktori kategori ${topicTitle} di KanoDrama membantu penonton Indonesia menemukan pilihan drama pendek China, Korea, dan Asia vertikal dari beragam penyedia dalam satu halaman terstruktur. Daftar serial di kategori ini mencakup ringkasan cerita, penyedia sumber, serta navigasi episode yang jelas di komputer maupun ponsel. Jika ingin mempersempit pencarian, gunakan filter status Completed untuk serial yang sudah tamat atau Ongoing bagi judul yang masih berjalan, lalu urutkan berdasarkan populer atau terbaru. Ketersediaan subtitle Bahasa Indonesia (Sub Indo) dan kualitas HD mengikuti dukungan masing-masing penyedia pada setiap judul yang ditampilkan.`;
+    if (basePath === 'category' || basePath === 'sub-menu') {
+      return `Direktori ${basePath === 'sub-menu' ? 'sub-menu' : 'kategori'} ${topicTitle} di KanoDrama membantu penonton Indonesia menemukan pilihan drama pendek China, Korea, dan Asia vertikal dari beragam penyedia dalam satu halaman terstruktur. Daftar serial di halaman ini mencakup ringkasan cerita, penyedia sumber, serta navigasi episode yang jelas di komputer maupun ponsel. Jika ingin mempersempit pencarian, gunakan filter status Completed untuk serial yang sudah tamat atau Ongoing bagi judul yang masih berjalan, lalu urutkan berdasarkan populer atau terbaru. Ketersediaan subtitle Bahasa Indonesia (Sub Indo) dan kualitas HD mengikuti dukungan masing-masing penyedia pada setiap judul yang ditampilkan.`;
     }
     return `Halaman genre ${topicTitle} di KanoDrama merangkum pilihan drama pendek vertikal bertema ${topicTitle} dari berbagai penyedia populer agar penonton Indonesia tidak perlu berpindah-pindah platform. Setiap kartu serial terhubung langsung ke halaman detail resmi yang memuat ringkasan cerita, penyedia, jumlah episode, serta daftar episode yang mudah diikuti dari awal hingga akhir. Penonton dapat menyaring katalog genre ${topicTitle} berdasarkan status penayangan seperti tamat (Completed) atau masih berlangsung (Ongoing), maupun mengurutkan berdasarkan popularitas, rating penonton, dan rilis terbaru. Ketersediaan subtitle Bahasa Indonesia (Sub Indo) dapat diaktifkan langsung di pemutar pada judul yang menyediakan trek terjemahan tersebut.`;
   }
 
-  return `The ${topicTitle} ${basePath} directory on KanoDrama brings together vertical short dramas and serialized mini-hits from multiple streaming providers into one organized hub. Each listed title links directly to its detail page featuring clean story synopses, provider attribution, episode counts, and playback navigation tailored for both mobile portrait and desktop viewing. You can refine the ${topicTitle} lineup using status filters (Completed or Ongoing where reported by the provider) and sorting options including Most Popular, Highest Rated, and Newest Releases. Available subtitles—including English and Indonesian (Sub Indo) where supplied by the source catalog—load cleanly inside the player alongside quick links to adjacent genres and providers.`;
+  const labelKind = basePath === 'sub-menu' ? 'sub-menu' : basePath;
+  return `The ${topicTitle} ${labelKind} directory on KanoDrama brings together vertical short dramas and serialized mini-hits from multiple streaming providers into one organized hub. Each listed title links directly to its detail page featuring clean story synopses, provider attribution, episode counts, and playback navigation tailored for both mobile portrait and desktop viewing. You can refine the ${topicTitle} lineup using status filters (Completed or Ongoing where reported by the provider) and sorting options including Most Popular, Highest Rated, and Newest Releases. Available subtitles—including English and Indonesian (Sub Indo) where supplied by the source catalog—load cleanly inside the player alongside quick links to adjacent genres and providers.`;
 }
 
 function buildDynamicFaqs(
   topicTitle: string,
-  basePath: 'genre' | 'tag' | 'category',
+  basePath: 'genre' | 'tag' | 'category' | 'sub-menu',
   lang: string = 'id'
 ): ProgrammaticFaqItem[] {
   const isId = lang === 'id';
@@ -922,7 +923,7 @@ export function buildProviderSeoLanding(
 
 export function resolveProgrammaticLanding(
   rawSlug: string,
-  basePath: 'genre' | 'tag' | 'category' = 'genre',
+  basePath: 'genre' | 'tag' | 'category' | 'sub-menu' = 'genre',
   rawModifier?: string,
   lang: string = 'id'
 ): ProgrammaticLandingConfig {
@@ -934,10 +935,11 @@ export function resolveProgrammaticLanding(
 
   const exactPreset = CURATED_MAP.get(combinedSlug) || (!s2 ? CURATED_MAP.get(s1) : undefined);
 
-  const related = CURATED_PROGRAMMATIC_PAGES.filter(
-    (p) => p.slug !== (exactPreset?.slug || combinedSlug)
-  )
-    .slice(0, 8)
+  const relatedSource =
+    basePath === 'sub-menu' ? KEYWORD_SUBMENU_PAGES : CURATED_PROGRAMMATIC_PAGES;
+  const related = relatedSource
+    .filter((p) => p.slug !== (exactPreset?.slug || combinedSlug))
+    .slice(0, basePath === 'sub-menu' ? 10 : 8)
     .map((p) => ({
       path: `/${basePath}/${p.slug}`,
       label: basePath === 'tag' ? `#${p.label}` : p.label,
@@ -991,7 +993,7 @@ export function resolveProgrammaticLanding(
       };
     }
 
-    if (basePath === 'category') {
+    if (basePath === 'category' || basePath === 'sub-menu') {
       const title = exactPreset.titleId
         ? clampMeta(isId ? exactPreset.titleId : exactPreset.title, 72)
         : isId
@@ -1013,7 +1015,14 @@ export function resolveProgrammaticLanding(
         label: exactPreset.label,
         basePath,
         canonicalPath,
-        routeKindLabel: isId ? 'Kategori Pilihan' : 'Curated Category',
+        routeKindLabel:
+          basePath === 'sub-menu'
+            ? isId
+              ? 'Sub-Menu Pilihan'
+              : 'Curated Sub-Menu'
+            : isId
+              ? 'Kategori Pilihan'
+              : 'Curated Category',
         h1: exactPreset.h1Id
           ? isId
             ? exactPreset.h1Id
@@ -1036,7 +1045,7 @@ export function resolveProgrammaticLanding(
           : isId
             ? `Telusuri koleksi kategori ${exactPreset.label} dengan episode penuh Sub Indo HD, sinkronisasi progres tontonan, dan peringkat popularitas lintas 82+ platform resmi.`
             : exactPreset.intro,
-        longDescription: buildTopicLongDescription(exactPreset.label, 'category', lang),
+        longDescription: buildTopicLongDescription(exactPreset.label, basePath, lang),
         filter: {
           genre: exactPreset.genre,
           status: exactPreset.status || 'all',
@@ -1045,7 +1054,7 @@ export function resolveProgrammaticLanding(
         },
         searchFallbackQuery: exactPreset.searchFallbackQuery,
         relatedSlugs: related,
-        faqs: buildDynamicFaqs(exactPreset.label, 'category', lang),
+        faqs: buildDynamicFaqs(exactPreset.label, basePath, lang),
       };
     }
 
@@ -1185,17 +1194,17 @@ export function resolveProgrammaticLanding(
     };
   }
 
-  if (basePath === 'category') {
+  if (basePath === 'category' || basePath === 'sub-menu') {
     const title = isId
-      ? clampMeta(`Kategori ${readableLabel} — Koleksi Drama Pendek HD | KanoDrama`, 72)
-      : clampMeta(`Category ${readableLabel} — Vertical Short Dramas HD | KanoDrama`, 72);
+      ? clampMeta(`${readableLabel} — Koleksi Drama Pendek HD | KanoDrama`, 72)
+      : clampMeta(`${readableLabel} — Vertical Short Dramas HD | KanoDrama`, 72);
     const description = isId
       ? clampMeta(
-          `Katalog kategori ${readableLabel} sub Indo HD di KanoDrama. Tonton serial pendek gratis dari 82+ platform resmi tanpa iklan.`,
+          `Katalog ${readableLabel} sub Indo HD di KanoDrama. Tonton serial pendek gratis dari 82+ platform resmi tanpa iklan.`,
           160
         )
       : clampMeta(
-          `Explore the ${readableLabel} category catalog of vertical short dramas and Asian mini-series in HD on KanoDrama.`,
+          `Explore the ${readableLabel} catalog of vertical short dramas and Asian mini-series in HD on KanoDrama.`,
           160
         );
     return {
@@ -1203,17 +1212,24 @@ export function resolveProgrammaticLanding(
       label: readableLabel,
       basePath,
       canonicalPath,
-      routeKindLabel: isId ? 'Kategori Katalog' : 'Curated Category',
+      routeKindLabel:
+        basePath === 'sub-menu'
+          ? isId
+            ? 'Sub-Menu Pilihan'
+            : 'Curated Sub-Menu'
+          : isId
+            ? 'Kategori Katalog'
+            : 'Curated Category',
       h1: isId
-        ? `Kategori ${readableLabel} — Serial Drama Pendek HD`
-        : `${readableLabel} Category — Vertical Short Dramas`,
+        ? `${readableLabel} — Serial Drama Pendek HD`
+        : `${readableLabel} — Vertical Short Dramas HD`,
       title,
       description,
       keywords: buildGenreKeywords(readableLabel, primarySubject, isId),
       intro: isId
-        ? `Telusuri katalog kategori ${readableLabel} di KanoDrama dengan pemutaran HD vertikal, dukungan subtitle Indonesia, dan peringkat popularitas langsung.`
-        : `Browse our curated ${readableLabel} category featuring crisp vertical HD playback, episode-by-episode cloud progress sync, and live popularity rankings across top global streaming providers.`,
-      longDescription: buildTopicLongDescription(readableLabel, 'category', lang),
+        ? `Telusuri katalog ${readableLabel} di KanoDrama dengan pemutaran HD vertikal, dukungan subtitle Indonesia, dan peringkat popularitas langsung.`
+        : `Browse our curated ${readableLabel} directory featuring crisp vertical HD playback, episode-by-episode cloud progress sync, and live popularity rankings across top global streaming providers.`,
+      longDescription: buildTopicLongDescription(readableLabel, basePath, lang),
       filter: {
         genre: matchedGenre,
         status,
@@ -1222,7 +1238,7 @@ export function resolveProgrammaticLanding(
       },
       searchFallbackQuery: queryTerm || matchedGenre || readableLabel,
       relatedSlugs: related,
-      faqs: buildDynamicFaqs(`${readableLabel}`, 'category', lang),
+      faqs: buildDynamicFaqs(`${readableLabel}`, basePath, lang),
     };
   }
 

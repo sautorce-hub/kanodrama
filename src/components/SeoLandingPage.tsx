@@ -12,7 +12,7 @@ import {
 import { DramaCard } from './DramaCard';
 import { SkeletonCard } from './SkeletonCard';
 import { useDramaContext } from '../context/DramaContext';
-import { DEFAULT_SITE_ORIGIN } from '../i18n/helpers';
+import { DEFAULT_SITE_ORIGIN, formatCanonicalDate } from '../i18n/helpers';
 import { searchAllProviders } from '../services/dramaProviders';
 import {
   CURATED_PROGRAMMATIC_PAGES,
@@ -22,7 +22,7 @@ import { getDramaPath, syncProgrammaticLandingSeo } from '../utils/seo';
 import type { DramaItem } from '../types/drama';
 
 interface SeoLandingPageProps {
-  basePath: 'genre' | 'tag' | 'category';
+  basePath: 'genre' | 'tag' | 'category' | 'sub-menu';
   slug: string;
   modifier?: string;
   localPool: DramaItem[];
@@ -281,17 +281,29 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
         <header className="rounded-2xl bg-gradient-to-br from-[#161210] via-[#111014] to-[#0B0A0C] border border-white/10 p-5 sm:p-7 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-2 max-w-3xl">
-              <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#D4AF37]">
+              <div className="inline-flex flex-wrap items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#D4AF37]">
                 <Tag className="w-3.5 h-3.5" />
                 <span>{landing.routeKindLabel}</span>
                 <span aria-hidden="true">·</span>
                 <span className="tabular-nums text-[#A1A1AA]">
-                  {combinedItems.length} Series Available
+                  {combinedItems.length}{' '}
+                  {language === 'id' ? 'Serial Tersedia' : 'Series Available'}
                 </span>
+                <span aria-hidden="true">·</span>
+                <time
+                  dateTime={new Date().toISOString()}
+                  className="text-[#A1A1AA] font-medium normal-case tracking-normal"
+                >
+                  {language === 'id' ? 'Diperbarui' : 'Updated'}:{' '}
+                  {formatCanonicalDate(Date.now(), language)}
+                </time>
               </div>
               <h1 className="text-2xl sm:text-3xl md:text-4xl font-bold text-white tracking-tight leading-tight">
                 {landing.h1}
               </h1>
+              <h2 className="text-sm sm:text-base font-semibold text-[#FDE68A] tracking-tight">
+                {landing.label} — {landing.routeKindLabel}
+              </h2>
               <p className="text-xs sm:text-sm text-[#D4D4D8] leading-relaxed">
                 {landing.intro}
               </p>
@@ -314,9 +326,15 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
             <div className="flex flex-nowrap items-center gap-2 overflow-x-auto scrollbar-none">
               {(
                 [
-                  { id: 'all', label: 'All Releases' },
-                  { id: 'Completed', label: 'Completed Seasons' },
-                  { id: 'Ongoing', label: 'Ongoing Updates' },
+                  { id: 'all', label: language === 'id' ? 'Semua Rilis' : 'All Releases' },
+                  {
+                    id: 'Completed',
+                    label: language === 'id' ? 'Tamat / Lengkap' : 'Completed Seasons',
+                  },
+                  {
+                    id: 'Ongoing',
+                    label: language === 'id' ? 'Sedang Tayang' : 'Ongoing Updates',
+                  },
                 ] as const
               ).map((st) => (
                 <button
@@ -337,9 +355,21 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
             <div className="flex flex-nowrap items-center gap-2 overflow-x-auto scrollbar-none">
               {(
                 [
-                  { id: 'popular', label: 'Most Popular', icon: Flame },
-                  { id: 'rating', label: 'Highest Rated', icon: Sparkles },
-                  { id: 'newest', label: 'Newest First', icon: Compass },
+                  {
+                    id: 'popular',
+                    label: language === 'id' ? 'Paling Populer' : 'Most Popular',
+                    icon: Flame,
+                  },
+                  {
+                    id: 'rating',
+                    label: language === 'id' ? 'Rating Tertinggi' : 'Highest Rated',
+                    icon: Sparkles,
+                  },
+                  {
+                    id: 'newest',
+                    label: language === 'id' ? 'Terbaru' : 'Newest First',
+                    icon: Compass,
+                  },
                 ] as const
               ).map((s) => {
                 const Icon = s.icon;
@@ -368,15 +398,27 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
         <div className="space-y-2">
           <p className="text-[11px] font-bold uppercase tracking-wider text-[#A1A1AA]">
             {basePath === 'tag'
-              ? 'Explore Related Topics & Tag Playlists'
-              : 'Explore Related Genre Directories'}
+              ? language === 'id'
+                ? 'Jelajahi Topik & Tag Terkait'
+                : 'Explore Related Topics & Tag Playlists'
+              : basePath === 'sub-menu'
+                ? language === 'id'
+                  ? 'Jelajahi Sub-Menu Drama Lainnya'
+                  : 'Explore Other Drama Sub-Menus'
+                : language === 'id'
+                  ? 'Jelajahi Direktori Genre Terkait'
+                  : 'Explore Related Genre Directories'}
           </p>
           <div className="flex flex-nowrap items-center gap-2 overflow-x-auto scrollbar-none pb-1">
             {CURATED_PROGRAMMATIC_PAGES.map((preset) => {
               const effectiveBase =
-                basePath !== 'tag' && preset.preferredBasePath === 'category'
-                  ? 'category'
-                  : basePath;
+                basePath === 'tag'
+                  ? 'tag'
+                  : preset.preferredBasePath === 'sub-menu'
+                    ? 'sub-menu'
+                    : preset.preferredBasePath === 'category'
+                      ? 'category'
+                      : 'genre';
               const targetPath = `/${effectiveBase}/${preset.slug}`;
               const isCurrent = landing.canonicalPath === targetPath;
               return (
@@ -519,9 +561,12 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
             { path: '/provider/dramaboxv2', label: 'DramaBox V2' },
             { path: '/provider/melolov2', label: 'Melolo V2' },
             { path: '/provider/netshort', label: 'NetShort' },
-            ...CURATED_PROGRAMMATIC_PAGES.filter((p) => p.preferredBasePath === 'category').map(
-              (p) => ({ path: `/category/${p.slug}`, label: p.label })
-            ),
+            ...CURATED_PROGRAMMATIC_PAGES.filter(
+              (p) => p.preferredBasePath === 'sub-menu' || p.preferredBasePath === 'category'
+            ).map((p) => ({
+              path: `/${p.preferredBasePath === 'sub-menu' ? 'sub-menu' : 'category'}/${p.slug}`,
+              label: p.label,
+            })),
           ].map((navLink) => (
             <a
               key={navLink.path}

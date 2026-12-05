@@ -155,6 +155,7 @@ import {
 import {
   buildOgImageEndpointUrl,
   DEFAULT_SITE_ORIGIN,
+  formatCanonicalDate,
   formatProviderDisplayName,
   generateMetadata,
   getHtmlLangTag,
@@ -4086,6 +4087,10 @@ function injectProgrammaticSeoIntoHtml(
         ? isId
           ? `Tema & trope #${landing.label} (${itemListElements.length}+ pilihan: ${sampleTitles}). `
           : `#${landing.label} trope picks (${itemListElements.length}+ titles: ${sampleTitles}). `
+        : landing.basePath === 'sub-menu'
+        ? isId
+          ? `Sub-Menu ${landing.label} (${itemListElements.length}+ judul: ${sampleTitles}). `
+          : `${landing.label} sub-menu (${itemListElements.length}+ titles: ${sampleTitles}). `
         : landing.basePath === 'category'
         ? isId
           ? `Kategori ${landing.label} (${itemListElements.length}+ judul: ${sampleTitles}). `
@@ -4229,7 +4234,7 @@ ${prevNextHead ? `${prevNextHead}\n` : ''}${buildHreflangLinksHtml(canonicalUrl)
     pushRelatedLink(r.path, r.label);
   }
   for (const kwPreset of KEYWORD_SUBMENU_PAGES) {
-    pushRelatedLink(`/category/${kwPreset.slug}`, kwPreset.label);
+    pushRelatedLink(`/sub-menu/${kwPreset.slug}`, kwPreset.label);
   }
   pushRelatedLink('/latest', ssrLang === 'id' ? 'Rilis Terbaru' : 'Latest Releases');
   pushRelatedLink('/trending', 'Trending');
@@ -4238,6 +4243,8 @@ ${prevNextHead ? `${prevNextHead}\n` : ''}${buildHreflangLinksHtml(canonicalUrl)
   pushRelatedLink('/provider/melolov2', 'Melolo V2');
   pushRelatedLink('/provider/netshort', 'NetShort');
   const relatedStripHtml = relatedLinksArr.join(' · ');
+  const ssrUpdatedStamp = formatCanonicalDate(Date.now(), ssrLang);
+  const ssrUpdatedLabel = ssrLang === 'id' ? 'Diperbarui' : 'Updated';
   const ssrFaqHtml =
     landing.faqs.length > 0
       ? `<section aria-label="Frequently Asked Questions"><h2>Frequently Asked Questions</h2><dl>${landing.faqs
@@ -4250,6 +4257,8 @@ ${prevNextHead ? `${prevNextHead}\n` : ''}${buildHreflangLinksHtml(canonicalUrl)
   const ssrLandingHtml = `<main class="max-w-5xl mx-auto px-4 py-8 text-[#FAFAFA]">
     <nav aria-label="Breadcrumb"><a href="${brandOrigin}/">${escapeHtmlAttr(progLabels.home)}</a> / <a href="${brandOrigin}/explore">${escapeHtmlAttr(landing.basePath === 'tag' ? progLabels.tags : progLabels.genres)}</a> / <span>${escapeHtmlAttr(pageH1Text)}</span></nav>
     <h1>${escapeHtmlAttr(pageH1Text)}</h1>
+    <h2>${escapeHtmlAttr(landing.label)} — ${escapeHtmlAttr(landing.routeKindLabel)}</h2>
+    <p><time datetime="${new Date().toISOString()}">${escapeHtmlAttr(ssrUpdatedLabel)}: ${escapeHtmlAttr(ssrUpdatedStamp)}</time></p>
     <p><strong>${escapeHtmlAttr(landing.routeKindLabel)}</strong> — ${escapeHtmlAttr(landing.intro)}</p>
     ${landing.longDescription ? `<p>${escapeHtmlAttr(landing.longDescription)}</p>` : ''}
     ${ssrLinksHtml}
@@ -4531,7 +4540,7 @@ function buildSsrHomeRootHtml(
       <h3>${ssrLang === 'id' ? 'Sub-Menu Kategori Nonton Drama Pendek &amp; Drama Pendek Sub Indo' : 'Curated Short Drama Sub-Menu'}</h3>
       <ul>${KEYWORD_SUBMENU_PAGES.map(
         (k) =>
-          `<li><a href="${brandOrigin}/category/${encodeURIComponent(k.slug)}">${escapeHtmlAttr(k.label)}</a></li>`
+          `<li><a href="${brandOrigin}/sub-menu/${encodeURIComponent(k.slug)}">${escapeHtmlAttr(k.label)}</a></li>`
       ).join('')}</ul>
     </nav>
     ${featuredItemsHtml}
@@ -5749,6 +5758,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
           'Allow: /*/detail/',
           'Allow: /genre/',
           'Allow: /category/',
+          'Allow: /sub-menu/',
           'Allow: /tag/',
           'Allow: /vip',
           'Allow: /rewards',
@@ -9743,8 +9753,10 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       const slug = cleanText(req.query.slug, 'romance');
       const modifier = cleanText(req.query.modifier) || undefined;
       const basePathRaw = cleanText(req.query.basePath, 'genre');
-      const basePath: 'genre' | 'tag' | 'category' =
-        basePathRaw === 'tag' || basePathRaw === 'category' ? basePathRaw : 'genre';
+      const basePath: 'genre' | 'tag' | 'category' | 'sub-menu' =
+        basePathRaw === 'tag' || basePathRaw === 'category' || basePathRaw === 'sub-menu'
+          ? basePathRaw
+          : 'genre';
       const reqLang = resolveRequestLanguage(req).lang;
       const landing = resolveProgrammaticLanding(slug, basePath, modifier, reqLang);
 
@@ -11103,7 +11115,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         const candidateSlug = decodeURIComponent(bareKeywordSlugMatch[1]).trim().toLowerCase();
         if (KEYWORD_SUBMENU_SLUG_SET.has(candidateSlug)) {
           res.setHeader('Cache-Control', 'public, max-age=3600');
-          res.redirect(301, buildCanonicalRedirectUrl(req, `/category/${candidateSlug}`));
+          res.redirect(301, buildCanonicalRedirectUrl(req, `/sub-menu/${candidateSlug}`));
           return;
         }
       }
@@ -11168,7 +11180,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         !legacyProvMatch &&
         !legacySlugOrIdMatch &&
         !tagMatch
-          ? cleanPath.match(/^\/(genre|category)\/([^/]+)(?:\/([^/]+))?/i)
+          ? cleanPath.match(/^\/(genre|category|sub-menu)\/([^/]+)(?:\/([^/]+))?/i)
           : null;
 
       const sectionPageMap: Record<
@@ -11901,11 +11913,14 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
           }
         }
       } else if (tagMatch || genreMatch) {
-        const baseKind: 'genre' | 'tag' | 'category' = tagMatch
+        const matchedKind = genreMatch?.[1].toLowerCase();
+        const baseKind: 'genre' | 'tag' | 'category' | 'sub-menu' = tagMatch
           ? 'tag'
-          : genreMatch?.[1].toLowerCase() === 'category'
-          ? 'category'
-          : 'genre';
+          : matchedKind === 'sub-menu'
+            ? 'sub-menu'
+            : matchedKind === 'category'
+              ? 'category'
+              : 'genre';
         const slugSeg = tagMatch ? tagMatch[1] : genreMatch![2];
         const modSeg = genreMatch?.[3];
         const normalizedTopicSeg = decodeURIComponent(slugSeg || '')

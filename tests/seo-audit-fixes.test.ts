@@ -4213,37 +4213,68 @@ test('18. On-page SEO: no home meta keywords, single H1 + H1-H3 keywords on home
         'HOME_EDITORIAL_INTRO_ID.description must contain "streaming drama asia"'
       );
 
-      // 3. All 11 keyword sub-menu routes linked from Home SSR, return HTTP 200, and have keyword in <title>
+      // 3. All 11 keyword sub-menu routes linked from Home SSR, return HTTP 200, and have keyword in <title>, <h1>, <h2> + WIB/UTC
       for (const item of keywordTargets) {
         assert.ok(
-          homeIdHtml.includes(`href="https://kano-drama.live/category/${item.slug}"`),
-          `Home SSR must link to /category/${item.slug}`
+          homeIdHtml.includes(`href="https://kano-drama.live/sub-menu/${item.slug}"`),
+          `Home SSR must link to /sub-menu/${item.slug}`
         );
 
         const [idRes, enRes, bareRes] = await Promise.all([
-          fetch(`${base}/category/${item.slug}?lang=id`, { headers: botHeaders }),
-          fetch(`${base}/category/${item.slug}?lang=en`, { headers: botHeaders }),
+          fetch(`${base}/sub-menu/${item.slug}?lang=id`, { headers: botHeaders }),
+          fetch(`${base}/sub-menu/${item.slug}?lang=en`, { headers: botHeaders }),
           fetch(`${base}/${item.slug}`, { redirect: 'manual', headers: botHeaders }),
         ]);
 
-        assert.equal(idRes.status, 200, `/category/${item.slug}?lang=id must return 200`);
-        assert.equal(enRes.status, 200, `/category/${item.slug}?lang=en must return 200`);
-        assert.equal(bareRes.status, 301, `/${item.slug} must redirect 301 to /category/${item.slug}`);
+        assert.equal(idRes.status, 200, `/sub-menu/${item.slug}?lang=id must return 200`);
+        assert.equal(enRes.status, 200, `/sub-menu/${item.slug}?lang=en must return 200`);
+        assert.equal(bareRes.status, 301, `/${item.slug} must redirect 301 to /sub-menu/${item.slug}`);
         assert.equal(
           bareRes.headers.get('location'),
-          `/category/${item.slug}`
+          `/sub-menu/${item.slug}`
         );
 
         const [idHtml, enHtml] = await Promise.all([idRes.text(), enRes.text()]);
+        assert.equal(
+          (idHtml.match(/<h1\b/gi) || []).length,
+          1,
+          `/sub-menu/${item.slug}?lang=id must have exactly one <h1>`
+        );
+        assert.equal(
+          (enHtml.match(/<h1\b/gi) || []).length,
+          1,
+          `/sub-menu/${item.slug}?lang=en must have exactly one <h1>`
+        );
         const idTitle = extractTagContent(idHtml, /<title>([^<]+)<\/title>/i).toLowerCase();
         const enTitle = extractTagContent(enHtml, /<title>([^<]+)<\/title>/i).toLowerCase();
         assert.ok(
           idTitle.includes(item.keyword),
-          `/category/${item.slug}?lang=id <title> ("${idTitle}") must include "${item.keyword}"`
+          `/sub-menu/${item.slug}?lang=id <title> ("${idTitle}") must include "${item.keyword}"`
         );
         assert.ok(
           enTitle.includes(item.keyword),
-          `/category/${item.slug}?lang=en <title> ("${enTitle}") must include "${item.keyword}"`
+          `/sub-menu/${item.slug}?lang=en <title> ("${enTitle}") must include "${item.keyword}"`
+        );
+        const idH1 = extractTagContent(idHtml, /<h1\b[^>]*>([\s\S]*?)<\/h1>/i).toLowerCase();
+        const idH2 = extractTagContent(idHtml, /<h2\b[^>]*>([\s\S]*?)<\/h2>/i).toLowerCase();
+        const enH1 = extractTagContent(enHtml, /<h1\b[^>]*>([\s\S]*?)<\/h1>/i).toLowerCase();
+        assert.ok(
+          idH1.includes(item.keyword),
+          `/sub-menu/${item.slug}?lang=id <h1> ("${idH1}") must include "${item.keyword}"`
+        );
+        assert.ok(
+          idH2.includes(item.keyword),
+          `/sub-menu/${item.slug}?lang=id <h2> ("${idH2}") must include "${item.keyword}"`
+        );
+        assert.ok(
+          enH1.includes(item.keyword),
+          `/sub-menu/${item.slug}?lang=en <h1> ("${enH1}") must include "${item.keyword}"`
+        );
+        assert.match(idHtml, /\bWIB\b/, `/sub-menu/${item.slug}?lang=id must show WIB timezone`);
+        assert.match(enHtml, /\bUTC\b/, `/sub-menu/${item.slug}?lang=en must show UTC timezone`);
+        assert.ok(
+          idHtml.includes('https://kano-drama.live/sub-menu/'),
+          `/sub-menu/${item.slug} must include inter-sub-menu navigation links`
         );
         assert.doesNotMatch(idHtml, /HouseDrama|house-drama\.xyz/i);
         assert.doesNotMatch(enHtml, /HouseDrama|house-drama\.xyz/i);
@@ -4256,8 +4287,8 @@ test('18. On-page SEO: no home meta keywords, single H1 + H1-H3 keywords on home
       ]);
       for (const item of keywordTargets) {
         assert.ok(
-          staticXml.includes(`https://kano-drama.live/category/${item.slug}`),
-          `static.xml must include /category/${item.slug}`
+          staticXml.includes(`https://kano-drama.live/sub-menu/${item.slug}`),
+          `static.xml must include /sub-menu/${item.slug}`
         );
       }
       assert.equal(v2Res.status, 404);

@@ -766,7 +766,12 @@ function buildCoreStaticSitemapEntries(
   // Curated genre & keyword sub-menu landing pages (HTTP 200)
   for (const preset of CURATED_PROGRAMMATIC_PAGES) {
     if (deps && !deps.isValidSitemapSlug(preset.slug)) continue;
-    const baseSegment = preset.preferredBasePath === 'category' ? 'category' : 'genre';
+    const baseSegment =
+      preset.preferredBasePath === 'sub-menu'
+        ? 'sub-menu'
+        : preset.preferredBasePath === 'category'
+          ? 'category'
+          : 'genre';
     pushStatic(`${siteOrigin}/${baseSegment}/${preset.slug}`, 'daily', '0.85', staticRevisionDate);
   }
 
