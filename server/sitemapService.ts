@@ -28,6 +28,10 @@ import {
   isCanonicalProviderDisambiguatedSlug,
   resolveCanonicalDramaSlug,
 } from '../src/utils/seo.ts';
+import {
+  getVerifiedAlternateGroupKey,
+  type VerifiedAlternatePair,
+} from './verifiedAlternates.ts';
 
 export const SITEMAP_STATIC_PATH = '/sitemaps/static.xml';
 export const SITEMAP_DRAMAS_PREFIX = '/sitemaps/dramas-';
@@ -43,7 +47,9 @@ export const SITEMAP_MAX_DRAMA_FILES = SITEMAP_MAX_CHILD_SITEMAPS - 1; // 1 stat
 export const SITEMAP_GOOGLE_PROTOCOL_MAX_URLS = 50_000;
 export const SITEMAP_LEGACY_MAX_URLS_PER_FILE = 1200;
 
-const SITEMAP_CACHE_SCHEMA_VERSION = 3;
+const SITEMAP_CACHE_SCHEMA_VERSION = 4;
+const SITEMAP_PRIORITY_PATH = '/sitemaps/priority.xml';
+const SITEMAP_PRIORITY_MAX_URLS = 1000;
 const SITEMAP_MAX_XML_BYTES = 45 * 1024 * 1024; // Safety margin below Google's 50 MB uncompressed cap
 const SITEMAP_MAX_CACHED_PART_XMLS = 16;
 const SITEMAP_DB_FETCH_LIMIT = 500_000;
@@ -454,6 +460,219 @@ function parseSitemapTimestampMs(rawDate: unknown): number | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Honest changefreq/priority tiers derived from the entry's lastmod age
+ * at build time; entries without a lastmod are treated as stale.
+ * Previously every drama URL was emitted as changefreq=daily with
+ * priority 0.9/0.8 regardless of age, which gave crawlers no signal
+ * about what actually changed. `daily` is kept only for recently
+ * updated pages (which may still gain episodes); older pages decay
+ * to weekly/monthly/yearly. Within the recent tier, the first 150
+ * entries in catalog order keep the previous 0.9 priority.
+ */
+export function deriveSitemapEntrySeo(
+  lastmodIso: string | undefined,
+  nowMs: number,
+  rank: number
+): { changefreq: string; priority: string } {
+  const lastmodMs = lastmodIso ? parseSitemapTimestampMs(lastmodIso) : null;
+  if (lastmodMs === null) {
+    return { changefreq: 'monthly', priority: '0.6' };
+  }
+  const ageDays = (nowMs - lastmodMs) / 86_400_000;
+  if (ageDays <= 30) {
+    // Recently updated pages may still gain episodes; daily is honest here.
+    return { changefreq: 'daily', priority: rank < 150 ? '0.9' : '0.8' };
+  }
+  if (ageDays <= 180) {
+    return { changefreq: 'weekly', priority: '0.7' };
+  }
+  if (ageDays <= 365) {
+    return { changefreq: 'monthly', priority: '0.6' };
+  }
+  return { changefreq: 'yearly', priority: '0.5' };
+}
+
+/**
+ * Evidence used to decide whether two listings that share a title key
+ * are the same story. The synopsis prefix and cover are the same
+ * discriminators the duplicate classifier in src/utils/seo.ts uses to
+ * tell `same_drama_diff_slug` apart from `distinct_same_title`
+ * (chapter-count set + first-60-chars synopsis set); the tracker uses
+ * a longer 120-char prefix for stricter evidence. A verified group
+ * key (see server/verifiedAlternates.ts) is stronger evidence than
+ * either: it is only ever assigned from the curated verified-pairs
+ * list, never from title similarity.
+ */
+export interface SitemapIdentityDiscriminator {
+  description?: string;
+  cover?: string;
+  verifiedGroupKey?: string | null;
+}
+
+export interface SitemapIdentityTrackerOptions {
+  /** Explicit verified pairs (tests / a DB-backed source). Defaults to the curated pairs file. */
+  verifiedAlternatePairs?: VerifiedAlternatePair[];
+}
+
+/**
+ * Normalised identity key for a drama: title words (punctuation and
+ * spacing collapsed) + provider + episode count. Two rows that share
+ * this key are candidates for being the same story under two
+ * slugs/bookIds (e.g. an English and an Indonesian listing), but the
+ * key alone is not proof: see createSitemapIdentityTracker.
+ */
+function normalizeSitemapTitleKey(
+  title: string,
+  provider: string,
+  chapterCount: number
+): string {
+  const words = String(title)
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .join(' ');
+  return `${String(provider).toLowerCase()}|${words}|${Math.max(0, Math.floor(Number(chapterCount) || 0))}`;
+}
+
+/** First 120 chars of the cleaned synopsis, lowercased and whitespace-collapsed. Empty when there is no usable synopsis. */
+export function normalizeSitemapSynopsisPrefix(
+  description: string | undefined
+): string {
+  const cleaned = cleanSynopsis(String(description ?? ''))
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.slice(0, 120);
+}
+
+/** Cover URL with query/hash stripped, lowercased. Empty when there is no usable cover. */
+export function normalizeSitemapCover(cover: string | undefined): string {
+  return String(cover ?? '')
+    .trim()
+    .split(/[?#]/)[0]
+    .replace(/\/+$/, '')
+    .toLowerCase();
+}
+
+export interface SitemapIdentityTracker {
+  /**
+   * Returns true when this drama is the first listing of its story;
+   * false when it is a duplicate to omit from sitemaps.
+   *
+   * Same provider:bookId is always a duplicate. A verified alternate
+   * group is always a duplicate of its first listing. A shared title
+   * key is only a duplicate when the discriminator evidence agrees:
+   * the cleaned synopsis prefix matches, or the cover matches. When
+   * the discriminator shows a different synopsis AND a different
+   * cover, the listing is kept as a distinct story that happens to
+   * share a title. When no discriminator evidence is supplied at
+   * all, the previous behaviour (title key alone consolidates) is
+   * kept for backwards compatibility.
+   */
+  claim(
+    title: string,
+    provider: string,
+    bookId: string,
+    chapterCount: number,
+    discriminator?: SitemapIdentityDiscriminator
+  ): boolean;
+}
+
+export function createSitemapIdentityTracker(
+  options?: SitemapIdentityTrackerOptions
+): SitemapIdentityTracker {
+  const verifiedPairs = options?.verifiedAlternatePairs;
+  const seenBookIds = new Set<string>();
+  const seenVerifiedGroups = new Set<string>();
+  const seenTitleKeys = new Set<string>();
+  const seenDiscriminatorsByTitleKey = new Map<
+    string,
+    Array<{ synopsisPrefix: string; cover: string }>
+  >();
+  return {
+    claim(title, provider, bookId, chapterCount, discriminator) {
+      const bookKey = `${String(provider).toLowerCase()}:${String(bookId)}`;
+      if (seenBookIds.has(bookKey)) {
+        return false;
+      }
+      const verifiedGroupKey =
+        discriminator?.verifiedGroupKey ??
+        getVerifiedAlternateGroupKey(provider, bookId, verifiedPairs);
+      if (verifiedGroupKey && seenVerifiedGroups.has(verifiedGroupKey)) {
+        return false;
+      }
+      const titleKey = normalizeSitemapTitleKey(title, provider, chapterCount);
+      const synopsisPrefix = normalizeSitemapSynopsisPrefix(
+        discriminator?.description
+      );
+      const cover = normalizeSitemapCover(discriminator?.cover);
+      const hasEvidence = Boolean(synopsisPrefix || cover);
+      if (seenTitleKeys.has(titleKey)) {
+        if (hasEvidence) {
+          const seen = seenDiscriminatorsByTitleKey.get(titleKey) ?? [];
+          const matchesSeen = seen.some(
+            (entry) =>
+              (synopsisPrefix !== '' && entry.synopsisPrefix === synopsisPrefix) ||
+              (cover !== '' && entry.cover === cover)
+          );
+          if (!matchesSeen) {
+            // Distinct story sharing a title: keep it, and remember
+            // its evidence so later listings compare against it too.
+            seenBookIds.add(bookKey);
+            if (verifiedGroupKey) seenVerifiedGroups.add(verifiedGroupKey);
+            seen.push({ synopsisPrefix, cover });
+            seenDiscriminatorsByTitleKey.set(titleKey, seen);
+            return true;
+          }
+        }
+        return false;
+      }
+      seenBookIds.add(bookKey);
+      if (verifiedGroupKey) seenVerifiedGroups.add(verifiedGroupKey);
+      seenTitleKeys.add(titleKey);
+      seenDiscriminatorsByTitleKey.set(titleKey, [{ synopsisPrefix, cover }]);
+      return true;
+    },
+  };
+}
+
+/**
+ * Derive honest changefreq/priority for detail entries from lastmod age
+ * (see deriveSitemapEntrySeo), in place, preserving catalog order so
+ * drama-part partitioning stays stable. Legacy part entries are left
+ * untouched (they keep the historical daily signalling).
+ */
+function finalizeSitemapDetailEntries(
+  detailEntries: SitemapUrlEntry[],
+  nowMs: number
+): void {
+  detailEntries.forEach((entry, rank) => {
+    const derived = deriveSitemapEntrySeo(entry.lastmod, nowMs, rank);
+    entry.changefreq = derived.changefreq;
+    entry.priority = derived.priority;
+  });
+}
+
+/**
+ * Most-recently-updated-first ordering (stable; entries without a
+ * lastmod sort last), used only for the small priority sitemap so the
+ * main drama parts keep their stable catalog-order partitioning.
+ */
+export function sortSitemapEntriesByRecency(
+  entries: SitemapUrlEntry[]
+): SitemapUrlEntry[] {
+  const decorated = entries.map((entry, index) => ({
+    entry,
+    index,
+    lastmodMs: parseSitemapTimestampMs(entry.lastmod) ?? 0,
+  }));
+  decorated.sort((a, b) => b.lastmodMs - a.lastmodMs || a.index - b.index);
+  return decorated.map((d) => d.entry);
 }
 
 export function formatSitemapWibIso(rawDate: unknown, fallbackIso: string): string {
@@ -966,6 +1185,7 @@ export function buildSitemapSnapshotFromCatalog(
   );
 
   const seenDetailUrls = new Set<string>();
+  const identityTracker = createSitemapIdentityTracker();
   const detailEntries: SitemapUrlEntry[] = [];
   const legacyEntries: SitemapUrlEntry[] = staticEntries.map((s) => ({
     loc: s.loc,
@@ -1032,6 +1252,22 @@ export function buildSitemapSnapshotFromCatalog(
       continue;
     }
     seenDetailUrls.add(detailLoc);
+    // One canonical listing per story: the same bookId under two slugs,
+    // or the same title/provider/episode-count under two bookIds (e.g.
+    // EN/ID listings), is listed once — but only when the synopsis
+    // prefix or cover agrees, or the listings belong to a verified
+    // alternate group. Distinct stories sharing a title are kept.
+    // Dropped rows stay live; only the sitemap omits them.
+    if (
+      !identityTracker.claim(cleanTitle, row.provider, rawId, epCount, {
+        description: row.description,
+        cover: effectiveRawCover,
+      })
+    ) {
+      buildStats.duplicatesRemoved += 1;
+      dramaIdx++;
+      continue;
+    }
 
     const parsedUpdatedMs = parseSitemapTimestampMs(row.updatedAt);
     const lastmod =
@@ -1171,6 +1407,10 @@ export function buildSitemapSnapshotFromCatalog(
     }
     movieIdx++;
   }
+
+  // Derive honest changefreq/priority from lastmod age (see
+  // finalizeSitemapDetailEntries) before slicing into drama parts.
+  finalizeSitemapDetailEntries(detailEntries, Date.now());
 
   const { batchSize, totalParts } = computeDramaSitemapPagination(detailEntries.length);
   const builtAt = Date.now();
@@ -1393,6 +1633,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
       );
 
       const seenDetailUrls = new Set<string>();
+      const identityTracker = createSitemapIdentityTracker();
       const detailEntries: SitemapUrlEntry[] = [];
       const legacyEntries: SitemapUrlEntry[] = [];
       const seenLegacy = new Set<string>();
@@ -1472,6 +1713,22 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           return;
         }
         seenDetailUrls.add(detailLoc);
+        // One canonical listing per story (see snapshot builder): the
+        // same bookId under two slugs, or the same
+        // title/provider/episode-count under two bookIds, is listed
+        // once when synopsis/cover evidence or a verified alternate
+        // group agrees. Dropped rows stay live; only the sitemap
+        // omits them.
+        if (
+          !identityTracker.claim(cleanTitle, input.provider, input.bookId, epCount, {
+            description:
+              input.description ?? enrichedDramaMeta?.description,
+            cover: effectiveRawCover,
+          })
+        ) {
+          buildStats.duplicatesRemoved += 1;
+          return;
+        }
 
         const ep1UpdatedAt = cachedDetailEnrichment.episodesByDrama
           .get(`${input.provider}:${input.bookId}`)
@@ -1850,6 +2107,10 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         return preserved;
       }
 
+      // Derive honest changefreq/priority from lastmod age (see
+      // finalizeSitemapDetailEntries) before slicing into drama parts.
+      finalizeSitemapDetailEntries(detailEntries, Date.now());
+
       const { batchSize, totalParts } = computeDramaSitemapPagination(detailEntries.length);
       const builtAt = Date.now();
       const ttl =
@@ -2168,6 +2429,40 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
     /^\/sitemaps\/dramas-([a-zA-Z0-9_-]+)\.xml\/?$/,
     handleDramasSitemapXml
   );
+  // Small priority sitemap: the most recently updated detail URLs only
+  // (recency-sorted here, not in the main parts, whose catalog-order
+  // partitioning must stay stable). It is intentionally NOT added to
+  // the 5-child sitemap index — submit it separately in Search Console
+  // so crawlers get a small, high-signal entry point for a new domain
+  // instead of only the ~54k-URL full catalog.
+  app.get([SITEMAP_PRIORITY_PATH, `${SITEMAP_PRIORITY_PATH}/`], async (req: Request, res: Response) => {
+    const siteOrigin = DEFAULT_SITE_ORIGIN;
+    try {
+      const origin = resolveOrigin(req);
+      const record = await getCacheRecord(origin);
+      const effectiveRecord =
+        record.detailEntries.length > 0
+          ? record
+          : lastHealthySitemapCache.get(siteOrigin) ||
+            sitemapCache.get(siteOrigin) ||
+            record;
+      const priorityEntries = sortSitemapEntriesByRecency(
+        effectiveRecord.detailEntries
+      ).slice(0, SITEMAP_PRIORITY_MAX_URLS);
+      const xml =
+        priorityEntries.length > 0
+          ? buildDetailRichUrlsetXmlString(priorityEntries, escapeXml)
+          : EMPTY_URLSET_XML;
+      sendXmlSuccess(
+        res,
+        xml,
+        effectiveRecord.degraded ? CACHE_CONTROL_DEGRADED : CACHE_CONTROL_PUBLIC,
+        effectiveRecord.batchSize
+      );
+    } catch {
+      sendXmlSuccess(res, EMPTY_URLSET_XML, CACHE_CONTROL_DEGRADED);
+    }
+  });
   // Legacy /sitemaps/v2/* routes cleanly return 404 XML + noindex so GSC drops fragmented episode sitemaps
   app.use('/sitemaps/v2', (_req: Request, res: Response) => {
     sendXml404(res, 'Deprecated sitemap endpoint removed');
