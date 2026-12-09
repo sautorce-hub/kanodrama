@@ -28,6 +28,10 @@ import {
   isCanonicalProviderDisambiguatedSlug,
   resolveCanonicalDramaSlug,
 } from '../src/utils/seo.ts';
+import {
+  getVerifiedAlternateGroupKey,
+  type VerifiedAlternatePair,
+} from './verifiedAlternates.ts';
 
 export const SITEMAP_STATIC_PATH = '/sitemaps/static.xml';
 export const SITEMAP_DRAMAS_PREFIX = '/sitemaps/dramas-';
@@ -492,15 +496,33 @@ export function deriveSitemapEntrySeo(
 }
 
 /**
+ * Evidence used to decide whether two listings that share a title key
+ * are the same story. The synopsis prefix and cover are the same
+ * discriminators the duplicate classifier in src/utils/seo.ts uses to
+ * tell `same_drama_diff_slug` apart from `distinct_same_title`
+ * (chapter-count set + first-60-chars synopsis set); the tracker uses
+ * a longer 120-char prefix for stricter evidence. A verified group
+ * key (see server/verifiedAlternates.ts) is stronger evidence than
+ * either: it is only ever assigned from the curated verified-pairs
+ * list, never from title similarity.
+ */
+export interface SitemapIdentityDiscriminator {
+  description?: string;
+  cover?: string;
+  verifiedGroupKey?: string | null;
+}
+
+export interface SitemapIdentityTrackerOptions {
+  /** Explicit verified pairs (tests / a DB-backed source). Defaults to the curated pairs file. */
+  verifiedAlternatePairs?: VerifiedAlternatePair[];
+}
+
+/**
  * Normalised identity key for a drama: title words (punctuation and
  * spacing collapsed) + provider + episode count. Two rows that share
- * this key are treated as the same story under two slugs/bookIds
- * (e.g. an English and an Indonesian listing) and only the first is
- * listed in sitemaps. Dropped rows stay live on the site; they are
- * only omitted from sitemaps so crawlers are not asked to index the
- * same story twice. Known trade-off: distinct stories that genuinely
- * share a title, provider and episode count would also be
- * consolidated in the sitemap.
+ * this key are candidates for being the same story under two
+ * slugs/bookIds (e.g. an English and an Indonesian listing), but the
+ * key alone is not proof: see createSitemapIdentityTracker.
  */
 function normalizeSitemapTitleKey(
   title: string,
@@ -517,23 +539,103 @@ function normalizeSitemapTitleKey(
   return `${String(provider).toLowerCase()}|${words}|${Math.max(0, Math.floor(Number(chapterCount) || 0))}`;
 }
 
-export interface SitemapIdentityTracker {
-  /** Returns true when this drama is the first listing of its story; false when it is a duplicate to omit from sitemaps. */
-  claim(title: string, provider: string, bookId: string, chapterCount: number): boolean;
+/** First 120 chars of the cleaned synopsis, lowercased and whitespace-collapsed. Empty when there is no usable synopsis. */
+export function normalizeSitemapSynopsisPrefix(
+  description: string | undefined
+): string {
+  const cleaned = cleanSynopsis(String(description ?? ''))
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.slice(0, 120);
 }
 
-export function createSitemapIdentityTracker(): SitemapIdentityTracker {
+/** Cover URL with query/hash stripped, lowercased. Empty when there is no usable cover. */
+export function normalizeSitemapCover(cover: string | undefined): string {
+  return String(cover ?? '')
+    .trim()
+    .split(/[?#]/)[0]
+    .replace(/\/+$/, '')
+    .toLowerCase();
+}
+
+export interface SitemapIdentityTracker {
+  /**
+   * Returns true when this drama is the first listing of its story;
+   * false when it is a duplicate to omit from sitemaps.
+   *
+   * Same provider:bookId is always a duplicate. A verified alternate
+   * group is always a duplicate of its first listing. A shared title
+   * key is only a duplicate when the discriminator evidence agrees:
+   * the cleaned synopsis prefix matches, or the cover matches. When
+   * the discriminator shows a different synopsis AND a different
+   * cover, the listing is kept as a distinct story that happens to
+   * share a title. When no discriminator evidence is supplied at
+   * all, the previous behaviour (title key alone consolidates) is
+   * kept for backwards compatibility.
+   */
+  claim(
+    title: string,
+    provider: string,
+    bookId: string,
+    chapterCount: number,
+    discriminator?: SitemapIdentityDiscriminator
+  ): boolean;
+}
+
+export function createSitemapIdentityTracker(
+  options?: SitemapIdentityTrackerOptions
+): SitemapIdentityTracker {
+  const verifiedPairs = options?.verifiedAlternatePairs;
   const seenBookIds = new Set<string>();
+  const seenVerifiedGroups = new Set<string>();
   const seenTitleKeys = new Set<string>();
+  const seenDiscriminatorsByTitleKey = new Map<
+    string,
+    Array<{ synopsisPrefix: string; cover: string }>
+  >();
   return {
-    claim(title, provider, bookId, chapterCount) {
+    claim(title, provider, bookId, chapterCount, discriminator) {
       const bookKey = `${String(provider).toLowerCase()}:${String(bookId)}`;
+      if (seenBookIds.has(bookKey)) {
+        return false;
+      }
+      const verifiedGroupKey =
+        discriminator?.verifiedGroupKey ??
+        getVerifiedAlternateGroupKey(provider, bookId, verifiedPairs);
+      if (verifiedGroupKey && seenVerifiedGroups.has(verifiedGroupKey)) {
+        return false;
+      }
       const titleKey = normalizeSitemapTitleKey(title, provider, chapterCount);
-      if (seenBookIds.has(bookKey) || seenTitleKeys.has(titleKey)) {
+      const synopsisPrefix = normalizeSitemapSynopsisPrefix(
+        discriminator?.description
+      );
+      const cover = normalizeSitemapCover(discriminator?.cover);
+      const hasEvidence = Boolean(synopsisPrefix || cover);
+      if (seenTitleKeys.has(titleKey)) {
+        if (hasEvidence) {
+          const seen = seenDiscriminatorsByTitleKey.get(titleKey) ?? [];
+          const matchesSeen = seen.some(
+            (entry) =>
+              (synopsisPrefix !== '' && entry.synopsisPrefix === synopsisPrefix) ||
+              (cover !== '' && entry.cover === cover)
+          );
+          if (!matchesSeen) {
+            // Distinct story sharing a title: keep it, and remember
+            // its evidence so later listings compare against it too.
+            seenBookIds.add(bookKey);
+            if (verifiedGroupKey) seenVerifiedGroups.add(verifiedGroupKey);
+            seen.push({ synopsisPrefix, cover });
+            seenDiscriminatorsByTitleKey.set(titleKey, seen);
+            return true;
+          }
+        }
         return false;
       }
       seenBookIds.add(bookKey);
+      if (verifiedGroupKey) seenVerifiedGroups.add(verifiedGroupKey);
       seenTitleKeys.add(titleKey);
+      seenDiscriminatorsByTitleKey.set(titleKey, [{ synopsisPrefix, cover }]);
       return true;
     },
   };
@@ -1152,9 +1254,16 @@ export function buildSitemapSnapshotFromCatalog(
     seenDetailUrls.add(detailLoc);
     // One canonical listing per story: the same bookId under two slugs,
     // or the same title/provider/episode-count under two bookIds (e.g.
-    // EN/ID listings), is listed once. Dropped rows stay live; only
-    // the sitemap omits them.
-    if (!identityTracker.claim(cleanTitle, row.provider, rawId, epCount)) {
+    // EN/ID listings), is listed once — but only when the synopsis
+    // prefix or cover agrees, or the listings belong to a verified
+    // alternate group. Distinct stories sharing a title are kept.
+    // Dropped rows stay live; only the sitemap omits them.
+    if (
+      !identityTracker.claim(cleanTitle, row.provider, rawId, epCount, {
+        description: row.description,
+        cover: effectiveRawCover,
+      })
+    ) {
       buildStats.duplicatesRemoved += 1;
       dramaIdx++;
       continue;
@@ -1607,8 +1716,16 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         // One canonical listing per story (see snapshot builder): the
         // same bookId under two slugs, or the same
         // title/provider/episode-count under two bookIds, is listed
-        // once. Dropped rows stay live; only the sitemap omits them.
-        if (!identityTracker.claim(cleanTitle, input.provider, input.bookId, epCount)) {
+        // once when synopsis/cover evidence or a verified alternate
+        // group agrees. Dropped rows stay live; only the sitemap
+        // omits them.
+        if (
+          !identityTracker.claim(cleanTitle, input.provider, input.bookId, epCount, {
+            description:
+              input.description ?? enrichedDramaMeta?.description,
+            cover: effectiveRawCover,
+          })
+        ) {
           buildStats.duplicatesRemoved += 1;
           return;
         }

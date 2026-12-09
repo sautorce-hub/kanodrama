@@ -116,6 +116,10 @@ import {
   registerSitemapRoutes,
   resolveGooglebotImageLoc,
 } from './server/sitemapService.ts';
+import {
+  buildVerifiedHreflangLinksHtml,
+  resolveVerifiedAlternates,
+} from './server/verifiedAlternates.ts';
 import { runCatalogSeoAudit, SeoAuditDatabaseError } from './server/seoAudit.ts';
 import {
   getLk21Detail,
@@ -496,7 +500,13 @@ if (!IS_TEST_RUNTIME && process.env.KD_DISABLE_DISK_CACHE !== '1') {
 }
 
 const BOT_USER_AGENT_REGEX =
-  /bot\b|crawler|spider|slurp|mediapartners|adsbot|bingpreview|googlebot|google-inspectiontool|storebot-google|chrome-lighthouse|screaming|bingbot|yandex|baiduspider|duckduckbot|sogou|exabot|facebookexternalhit|facebot|twitterbot|whatsapp|telegrambot|slackbot|discordbot|linkedinbot|applebot|pinterest|vkshare|semrush|ahrefs|mj12bot|dotbot|petalbot|bytespider|gptbot|oai-searchbot|chatgpt-user|claudebot|anthropic-ai|perplexitybot|ccbot|headlesschrome|phantomjs|puppeteer|playwright|selenium|webdriver|curl\/|wget\/|python-requests|python-urllib|httpx|aiohttp|axios\/|node-fetch|undici|go-http-client|java\/|okhttp|postman|insomnia|uptimerobot|pingdom|statuscake|datadog|newrelic|healthcheck|kube-probe/i;
+  /bot\b|crawler|spider|slurp|mediapartners|adsbot|bingpreview|googlebot|google-inspectiontool|storebot-google|chrome-lighthouse|screaming|bingbot|yandex|baiduspider|duckduckbot|sogou|exabot|facebookexternalhit|facebot|twitterbot|whatsapp|telegrambot|slackbot|discordbot|linkedinbot|applebot|pinterest|vkshare|semrush|ahrefs|mj12bot|dotbot|petalbot|bytespider|gptbot|oai-searchbot|chatgpt-user|claudebot|anthropic-ai|perplexitybot|ccbot|seznambot|naverbot|mojeekbot|qwantify|headlesschrome|phantomjs|puppeteer|playwright|selenium|webdriver|curl\/|wget\/|python-requests|python-urllib|httpx|aiohttp|axios\/|node-fetch|undici|go-http-client|java\/|okhttp|postman|insomnia|uptimerobot|pingdom|statuscake|datadog|newrelic|healthcheck|kube-probe/i;
+// SeznamBot, NaverBot, MojeekBot and Qwantify are verified search-crawler
+// user-agent tokens (Seznam, Naver, Mojeek, Qwant). Residual risk:
+// crawlers that send a fully browser-like user-agent with no bot
+// token will still receive the boot shell; that cannot be fixed by
+// widening this list without risking real browsers, so it is
+// documented rather than over-fixed.
 
 function isBotOrAutomatedRequest(req: Request): boolean {
   const ua = (req.get('user-agent') || '').trim();
@@ -2948,12 +2958,26 @@ function injectDramaSeoIntoHtml(
     ? `\n    <meta name="twitter:image" content="${escapeHtmlAttr(validatedPosterUrl)}" />`
     : '';
 
+  // Hreflang only for verified alternate-language pairs (see
+  // server/verifiedAlternates.ts). With no verified pair for this
+  // listing this is '' and no hreflang is emitted; title similarity
+  // alone never produces hreflang.
+  const verifiedAlternates = resolveVerifiedAlternates(
+    drama.provider,
+    drama.bookId || bookId,
+    pageCanonicalUrl
+  );
+  const hreflangHeadBlock = buildVerifiedHreflangLinksHtml(
+    pageCanonicalUrl,
+    verifiedAlternates
+  );
+
   const seoHeadBlock = `
     <title>${escapeHtmlAttr(pageTitle)}</title>
     <meta name="description" content="${escapeHtmlAttr(desc)}" />
     <meta name="keywords" content="${escapeHtmlAttr(keywords)}" />
     <meta name="robots" content="${isWatchRoute ? 'noindex, nofollow' : 'index, follow, max-image-preview:large'}" />
-    <link rel="canonical" href="${escapeHtmlAttr(pageCanonicalUrl)}" />
+    <link rel="canonical" href="${escapeHtmlAttr(pageCanonicalUrl)}" />${hreflangHeadBlock ? `\n    ${hreflangHeadBlock}` : ''}
     <meta property="og:type" content="${ogType}" />
     <meta property="og:site_name" content="KanoDrama" />
     <meta property="og:locale" content="${escapeHtmlAttr(meta.ogLocale)}" />
@@ -3273,9 +3297,9 @@ function injectDramaSeoIntoHtml(
       ${ssrTagLinks ? `<p>${escapeHtmlAttr(dLabels.genres)}: ${ssrTagLinks}</p>` : ''}
       <h2>${escapeHtmlAttr(dLabels.synopsisHeading)}</h2>
       <p itemprop="description">${escapeHtmlAttr(cleanedRawSynopsis || seriesDescription)}</p>
+      ${ssrEpisodesSectionHtml}
       ${ssrIdSummaryHtml}
       <p><a href="${brandOrigin}${escapeHtmlAttr(watchPath)}">${escapeHtmlAttr(dLabels.watchEp)}</a></p>
-      ${ssrEpisodesSectionHtml}
       ${ssrRelatedLinksHtml}
       <nav aria-label="Catalog Navigation"><a href="${brandOrigin}/latest">${isId ? 'Rilis Terbaru' : 'Latest Releases'}</a> · <a href="${brandOrigin}/explore">${escapeHtmlAttr(dLabels.explore)}</a> · <a href="${brandOrigin}/trending">Trending</a> · <a href="${brandOrigin}/providers">${escapeHtmlAttr(dLabels.providers)}</a> · <a href="${brandOrigin}/provider/${provSlug}">${escapeHtmlAttr(drama.provider)}</a> · <a href="${brandOrigin}/movies">${escapeHtmlAttr(dLabels.movies)}</a></nav>
     </article>

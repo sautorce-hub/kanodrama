@@ -16,9 +16,16 @@ import { clearHomeCatalogCache } from '../server/homeCache';
 import {
   buildSitemapSnapshotFromCatalog,
   clearSitemapServiceCache,
+  createSitemapIdentityTracker,
   deriveSitemapEntrySeo,
   sortSitemapEntriesByRecency,
 } from '../server/sitemapService';
+import {
+  buildVerifiedHreflangLinksHtml,
+  getVerifiedAlternateGroupKey,
+  resolveVerifiedAlternates,
+  type VerifiedAlternatePair,
+} from '../server/verifiedAlternates';
 
 const DAY_MS = 86_400_000;
 
@@ -67,6 +74,8 @@ function dramaRow(input: {
   slug: string;
   chapterCount: number;
   updatedAt: number;
+  description?: string;
+  cover?: string;
 }) {
   return {
     slug: input.slug,
@@ -75,8 +84,8 @@ function dramaRow(input: {
     bookId: input.bookId,
     drama_id: input.bookId,
     provider: 'DramaBoxV2',
-    cover: `https://img.kano-drama.live/${input.slug}.jpg`,
-    description: `Detail summary for ${input.title}.`,
+    cover: input.cover ?? `https://img.kano-drama.live/${input.slug}.jpg`,
+    description: input.description ?? `Detail summary for ${input.title}.`,
     chapterCount: input.chapterCount,
     chapter_count: input.chapterCount,
     genres: ['Romance'],
@@ -280,6 +289,264 @@ test('server: detail SSR for bots/curl, boot shell for browsers, XML unknowns ar
       const priorityXml = await priorityRes.text();
       assert.ok(priorityXml.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
       assert.ok(priorityXml.includes('<urlset'));
+    }
+  );
+});
+
+test('sitemap tracker: distinct stories sharing title/provider/episodes but different synopsis+cover are both kept', () => {
+  const tracker = createSitemapIdentityTracker({ verifiedAlternatePairs: [] });
+  const first = tracker.claim('Twin Title', 'DramaBoxV2', 'kd-twin-1', 40, {
+    description: 'A story about a baker who opens a night bakery in the old town.',
+    cover: 'https://img.kano-drama.live/twin-baker.jpg',
+  });
+  const second = tracker.claim('Twin Title', 'DramaBoxV2', 'kd-twin-2', 40, {
+    description: 'A completely different story about a sailor who loses his compass at sea.',
+    cover: 'https://img.kano-drama.live/twin-sailor.jpg',
+  });
+  assert.equal(first, true);
+  assert.equal(second, true);
+});
+
+test('sitemap tracker: same synopsis prefix or same cover still consolidates a title match', () => {
+  const bySynopsis = createSitemapIdentityTracker({ verifiedAlternatePairs: [] });
+  assert.equal(
+    bySynopsis.claim('Shared Story', 'DramaBoxV2', 'kd-shared-1', 30, {
+      description: 'The same opening synopsis shared by both listings, word for word.',
+      cover: 'https://img.kano-drama.live/shared-one.jpg',
+    }),
+    true
+  );
+  assert.equal(
+    bySynopsis.claim('Shared Story', 'DramaBoxV2', 'kd-shared-2', 30, {
+      description: 'The same opening synopsis shared by both listings, word for word.',
+      cover: 'https://img.kano-drama.live/shared-two.jpg',
+    }),
+    false
+  );
+
+  const byCover = createSitemapIdentityTracker({ verifiedAlternatePairs: [] });
+  assert.equal(
+    byCover.claim('Shared Story', 'DramaBoxV2', 'kd-cover-1', 30, {
+      description: 'An English synopsis for the same story.',
+      cover: 'https://img.kano-drama.live/shared-poster.jpg',
+    }),
+    true
+  );
+  assert.equal(
+    byCover.claim('Shared Story', 'DramaBoxV2', 'kd-cover-2', 30, {
+      description: 'Sinopsis Indonesia yang berbeda untuk cerita yang sama.',
+      cover: 'https://img.kano-drama.live/shared-poster.jpg?size=large',
+    }),
+    false
+  );
+});
+
+test('sitemap snapshot: distinct stories sharing a title are both listed; same synopsis is listed once', () => {
+  clearSitemapServiceCache();
+  const distinct = buildSitemapSnapshotFromCatalog({
+    siteOrigin: 'https://kano-drama.live',
+    storeInCache: false,
+    dramas: [
+      dramaRow({
+        bookId: 'kd-distinct-1',
+        title: 'Twin Title',
+        slug: 'twin-title-dramaboxv2-baker1',
+        chapterCount: 40,
+        updatedAt: Date.now() - DAY_MS,
+        description: 'A story about a baker who opens a night bakery in the old town.',
+        cover: 'https://img.kano-drama.live/twin-baker.jpg',
+      }),
+      dramaRow({
+        bookId: 'kd-distinct-2',
+        title: 'Twin Title',
+        slug: 'twin-title-dramaboxv2-sailor1',
+        chapterCount: 40,
+        updatedAt: Date.now() - DAY_MS,
+        description: 'A completely different story about a sailor who loses his compass at sea.',
+        cover: 'https://img.kano-drama.live/twin-sailor.jpg',
+      }),
+    ],
+  });
+  assert.equal(distinct.detailLocs.length, 2);
+
+  clearSitemapServiceCache();
+  const sameSynopsis = buildSitemapSnapshotFromCatalog({
+    siteOrigin: 'https://kano-drama.live',
+    storeInCache: false,
+    dramas: [
+      dramaRow({
+        bookId: 'kd-same-1',
+        title: 'Shared Story',
+        slug: 'shared-story-dramaboxv2-one1',
+        chapterCount: 30,
+        updatedAt: Date.now() - DAY_MS,
+        description: 'The same opening synopsis shared by both listings, word for word.',
+        cover: 'https://img.kano-drama.live/shared-one.jpg',
+      }),
+      dramaRow({
+        bookId: 'kd-same-2',
+        title: 'Shared Story',
+        slug: 'shared-story-dramaboxv2-two1',
+        chapterCount: 30,
+        updatedAt: Date.now() - DAY_MS,
+        description: 'The same opening synopsis shared by both listings, word for word.',
+        cover: 'https://img.kano-drama.live/shared-two.jpg',
+      }),
+    ],
+  });
+  assert.equal(sameSynopsis.detailLocs.length, 1);
+});
+
+const verifiedPairsFixture: VerifiedAlternatePair[] = [
+  {
+    provider: 'DramaBoxV2',
+    alternates: [
+      {
+        bookId: 'kd-en-9',
+        language: 'en',
+        url: 'https://kano-drama.live/dramaboxv2/detail/english-slug',
+      },
+      {
+        bookId: 'kd-id-9',
+        language: 'id',
+        url: 'https://kano-drama.live/dramaboxv2/detail/indonesian-slug',
+      },
+    ],
+  },
+];
+
+test('verified alternates: only curated pairs resolve; title similarity alone never resolves', () => {
+  // No pairs at all: nothing resolves.
+  assert.deepEqual(
+    resolveVerifiedAlternates('DramaBoxV2', 'kd-en-9', 'https://kano-drama.live/dramaboxv2/detail/english-slug', []),
+    []
+  );
+  // A title-similar listing that is not in any verified pair does not resolve,
+  // even though a verified pair exists for other bookIds.
+  assert.deepEqual(
+    resolveVerifiedAlternates('DramaBoxV2', 'kd-unmapped', 'https://kano-drama.live/dramaboxv2/detail/similar-slug', verifiedPairsFixture),
+    []
+  );
+  assert.equal(getVerifiedAlternateGroupKey('DramaBoxV2', 'kd-unmapped', verifiedPairsFixture), null);
+
+  const resolved = resolveVerifiedAlternates(
+    'DramaBoxV2',
+    'kd-id-9',
+    'https://kano-drama.live/dramaboxv2/detail/indonesian-slug',
+    verifiedPairsFixture
+  );
+  assert.equal(resolved.length, 2);
+  assert.deepEqual(
+    resolved.map((entry) => entry.language),
+    ['en', 'id']
+  );
+  assert.equal(resolved.find((entry) => entry.isSelf)?.bookId, 'kd-id-9');
+  const hreflangHtml = buildVerifiedHreflangLinksHtml(
+    'https://kano-drama.live/dramaboxv2/detail/indonesian-slug',
+    resolved
+  );
+  assert.match(hreflangHtml, /hreflang="en"/);
+  assert.match(hreflangHtml, /hreflang="id"/);
+  assert.match(hreflangHtml, /hreflang="x-default"/);
+  assert.ok(hreflangHtml.includes('https://kano-drama.live/dramaboxv2/detail/english-slug'));
+
+  // Malformed pairs are dropped entirely: a single-entry group, a
+  // duplicate language, and a non-HTTPS URL can never produce hreflang.
+  const malformed: unknown = [
+    { provider: 'DramaBoxV2', alternates: [{ bookId: 'only-one', language: 'en', url: 'https://kano-drama.live/dramaboxv2/detail/only-one' }] },
+    {
+      provider: 'DramaBoxV2',
+      alternates: [
+        { bookId: 'dup-a', language: 'en', url: 'https://kano-drama.live/dramaboxv2/detail/dup-a' },
+        { bookId: 'dup-b', language: 'en', url: 'https://kano-drama.live/dramaboxv2/detail/dup-b' },
+      ],
+    },
+    {
+      provider: 'DramaBoxV2',
+      alternates: [
+        { bookId: 'bad-a', language: 'en', url: 'http://kano-drama.live/dramaboxv2/detail/bad-a' },
+        { bookId: 'bad-b', language: 'id', url: 'https://kano-drama.live/dramaboxv2/detail/bad-b' },
+      ],
+    },
+  ];
+  assert.deepEqual(
+    resolveVerifiedAlternates('DramaBoxV2', 'only-one', 'https://kano-drama.live/dramaboxv2/detail/only-one', malformed as VerifiedAlternatePair[]),
+    []
+  );
+  assert.equal(
+    buildVerifiedHreflangLinksHtml('https://kano-drama.live/dramaboxv2/detail/x', []),
+    ''
+  );
+});
+
+test('sitemap tracker: listings in a verified alternate group consolidate even with different titles', () => {
+  const tracker = createSitemapIdentityTracker({ verifiedAlternatePairs: verifiedPairsFixture });
+  assert.equal(
+    tracker.claim('Completely Different Title A', 'DramaBoxV2', 'kd-en-9', 40, {
+      description: 'First story synopsis, entirely different wording.',
+      cover: 'https://img.kano-drama.live/first.jpg',
+    }),
+    true
+  );
+  assert.equal(
+    tracker.claim('Totally Other Title B', 'DramaBoxV2', 'kd-id-9', 40, {
+      description: 'Second story synopsis, no shared wording at all.',
+      cover: 'https://img.kano-drama.live/second.jpg',
+    }),
+    false
+  );
+  assert.ok(getVerifiedAlternateGroupKey('DramaBoxV2', 'kd-en-9', verifiedPairsFixture));
+});
+
+test('server: additional search crawlers get detail SSR, episodes precede the generated summary, no hreflang without verified pairs', async (t) => {
+  clearSitemapServiceCache();
+  _setDbPoolForTest(mockPool);
+  t.after(() => {
+    _setDbPoolForTest(null);
+    clearSitemapServiceCache();
+  });
+
+  await withTestServer(
+    () =>
+      new Response(JSON.stringify({ success: true, data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    async (base) => {
+      const detailPath = '/dramaboxv2/detail/billionaire-secret-coffee-contract';
+      const crawlerUas = [
+        'Mozilla/5.0 (compatible; SeznamBot/4.0; +http://napoveda.seznam.cz/seznambot/)',
+        'Mozilla/5.0 (compatible; NaverBot/1.0; +http://help.naver.com/robots/)',
+        'Mozilla/5.0 (compatible; MojeekBot/0.6; +https://www.mojeek.com/bot.html)',
+        'Mozilla/5.0 (compatible; Qwantify/2.4; +https://help.qwant.com/bot/)',
+      ];
+      for (const ua of crawlerUas) {
+        const res = await fetch(`${base}${detailPath}`, { headers: { 'User-Agent': ua } });
+        assert.equal(res.status, 200, ua);
+        const html = await res.text();
+        assert.match(html, /<h1[^>]*>Billionaire Secret Coffee Contract<\/h1>/, ua);
+        assert.ok(html.includes('SEOFIXSYNOPSIS'), ua);
+        assert.doesNotMatch(html, /<div class="kd-boot-root"/, ua);
+        assert.doesNotMatch(html, /Loading Drama Details/, ua);
+      }
+
+      const botHtml = await fetch(`${base}${detailPath}`, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)' },
+      }).then((r) => r.text());
+      const synopsisIndex = botHtml.indexOf('SEOFIXSYNOPSIS');
+      const episodeIndex = botHtml.indexOf('Daftar Episode');
+      const summaryIndex = Math.max(
+        botHtml.indexOf('kd-id-summary'),
+        botHtml.indexOf('kd-context-summary')
+      );
+      assert.ok(synopsisIndex > -1, 'synopsis is present in bot SSR HTML');
+      assert.ok(episodeIndex > synopsisIndex, 'episode list follows the synopsis');
+      assert.ok(summaryIndex > -1, 'generated summary section is present in this fixture');
+      assert.ok(episodeIndex < summaryIndex, 'episode list precedes the generated summary section');
+
+      // No verified pair exists for this listing, so no hreflang may
+      // be emitted from title similarity or any other heuristic.
+      assert.doesNotMatch(botHtml, /hreflang=/);
     }
   );
 });
