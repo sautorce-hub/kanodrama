@@ -5808,6 +5808,20 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
     res.type('text/plain; charset=utf-8').send('Not found');
   });
 
+  // Unknown *.xml paths are real 404s, not homepage HTML (soft-404).
+  // Registered before the Vite/static middlewares and the SPA fallback
+  // so requests like /wp-sitemap.xml, /sitemap-0.xml or
+  // /sitemaps/genres.xml never fall through to the boot shell. Known
+  // sitemap routes above take precedence because they are registered
+  // earlier.
+  app.get(/\.xml$/i, (_req: Request, res: Response) => {
+    res.status(404);
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send('<?xml version="1.0" encoding="UTF-8"?>\n<error>Not found</error>');
+  });
+
   let vite: ViteDevServer | null = null;
   if (!IS_PROD && enableVite) {
     vite = await createViteServer({
@@ -12649,6 +12663,15 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         );
       }
 
+      // Deliberate dynamic serving (see api-health-audit test 6): bots
+      // and automated clients receive the semantic SSR markup injected
+      // above, while browsers receive the dark boot shell and render
+      // the same content client-side via React. The SSR body and the
+      // client app are fed from the same data (__INITIAL_DRAMA__ /
+      // DB-cached catalog), so crawler and user content are equivalent;
+      // do not remove the shell without also solving the unstyled
+      // plain-text flash it prevents. Curl's UA matches the bot regex,
+      // so plain `curl` requests also receive the SSR markup.
       if (!isBotOrAutomatedRequest(req)) {
         const bootVariant: BrowserBootVariant = isNotFoundResponse
           ? 'notfound'
