@@ -67,3 +67,6 @@ Thumbs.db
 
 *.bak
 *.backup-*
+
+# Sitemap disk snapshot (LayarDrama-style cache, local only)
+.sitemap-cache/

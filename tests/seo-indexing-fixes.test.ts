@@ -18,7 +18,10 @@ import {
   clearSitemapServiceCache,
   createSitemapIdentityTracker,
   deriveSitemapEntrySeo,
+  deserializeSitemapSnapshot,
+  serializeSitemapSnapshot,
   sortSitemapEntriesByRecency,
+  type SitemapCacheRecord,
 } from '../server/sitemapService';
 import {
   buildVerifiedHreflangLinksHtml,
@@ -642,4 +645,170 @@ test('server: detail SSR for bots returns within budget when upstream hangs and 
       );
     }
   );
+});
+
+async function withWarmTestServer<T>(
+  run: (app: any, baseUrl: string) => Promise<T>
+): Promise<T> {
+  // Mirrors withTestServer but exposes the app, so tests can reach
+  // app.locals.warmSitemapCache and inspect the built snapshot record.
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+    if (url.startsWith('http://127.0.0.1:') || url.startsWith('http://localhost:')) {
+      return originalFetch(input, init);
+    }
+    if (url.startsWith('https://api.molatv.id/')) {
+      return new Response(JSON.stringify({ success: true, data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return originalFetch(input, init);
+  }) as typeof fetch;
+
+  const { app } = await createServerApp({ enableVite: false });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) =>
+    server.listen(0, '127.0.0.1', () => resolve())
+  );
+  const { port } = server.address() as AddressInfo;
+  try {
+    await clearHomeCatalogCache({ includeApiFeedCache: true });
+    return await run(app, `http://127.0.0.1:${port}`);
+  } finally {
+    await clearHomeCatalogCache({ includeApiFeedCache: true });
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    globalThis.fetch = originalFetch;
+  }
+}
+
+test('sitemap disk snapshot: serialize/deserialize round-trips a real built record without persisting part XMLs', async (t) => {
+  clearSitemapServiceCache();
+  _setDbPoolForTest(mockPool);
+  t.after(() => {
+    _setDbPoolForTest(null);
+    clearSitemapServiceCache();
+  });
+
+  await withWarmTestServer(async (app) => {
+    const warm = app.locals.warmSitemapCache as
+      | (() => Promise<unknown>)
+      | undefined;
+    assert.ok(warm, 'warmSitemapCache hook exists');
+    const record = (await warm()) as SitemapCacheRecord;
+    assert.ok(
+      record.detailEntries.length > 0,
+      'fixture build yields detail entries'
+    );
+    const parsed: unknown = JSON.parse(
+      JSON.stringify(serializeSitemapSnapshot(record))
+    );
+    const restored = deserializeSitemapSnapshot(parsed);
+    assert.ok(restored, 'disk snapshot deserializes');
+    assert.equal(restored.version, record.version);
+    assert.equal(restored.schemaVersion, record.schemaVersion);
+    assert.equal(restored.batchSize, record.batchSize);
+    assert.equal(restored.builtAtIso, record.builtAtIso);
+    assert.deepEqual(
+      restored.detailEntries.map((e) => e.loc),
+      record.detailEntries.map((e) => e.loc)
+    );
+    assert.deepEqual(
+      restored.staticEntries.map((e) => e.loc),
+      record.staticEntries.map((e) => e.loc)
+    );
+    assert.equal(restored.indexXml, record.indexXml);
+    assert.equal(restored.staticXml, record.staticXml);
+    // Part XMLs are deliberately NOT persisted: they are re-rendered
+    // lazily from the entries on first request after a restart.
+    assert.equal(restored.dramaPartXmls.size, 0);
+    assert.equal(restored.legacyPartXmls.size, 0);
+    assert.equal(restored.degraded, false);
+  });
+});
+
+test('sitemap disk snapshot: malformed payloads and schema mismatches deserialize to null, priority XML round-trips', () => {
+  const base: SitemapCacheRecord = {
+    expiresAt: 1700000000000,
+    staleUntil: 1700003600000,
+    version: 7,
+    // Must match SITEMAP_CACHE_SCHEMA_VERSION in server/sitemapService.ts;
+    // bump this together with that constant if the record shape changes.
+    schemaVersion: 4,
+    batchSize: 1000,
+    builtAtIso: '2026-12-03',
+    degraded: false,
+    staticEntries: [
+      {
+        loc: 'https://kano-drama.live/',
+        changefreq: 'daily',
+        priority: '1.0',
+      },
+    ],
+    detailEntries: [
+      {
+        loc: 'https://kano-drama.live/dramaboxv2/detail/alpha',
+        changefreq: 'weekly',
+        priority: '0.6',
+        lastmod: '2026-12-01',
+        image: {
+          loc: 'https://img.kano-drama.live/a.jpg',
+          title: 'Alpha',
+          caption: 'Alpha caption',
+        },
+      },
+    ],
+    totalDramaParts: 4,
+    legacyEntries: [],
+    stats: {
+      duplicatesRemoved: 1,
+      invalidUrlsFiltered: 0,
+      invalidImagesOmitted: 0,
+      fallbackCaptionsUsed: 0,
+    },
+    indexXml: '<sitemapindex/>',
+    staticXml: '<urlset/>',
+    dramaPartXmls: new Map([[1, '<urlset/>']]),
+    legacyPartXmls: new Map(),
+    priorityXml:
+      '<urlset><url><loc>https://kano-drama.live/dramaboxv2/detail/alpha</loc></url></urlset>',
+  };
+  const parsed: unknown = JSON.parse(
+    JSON.stringify(serializeSitemapSnapshot(base))
+  );
+  const restored = deserializeSitemapSnapshot(parsed);
+  assert.ok(restored);
+  assert.equal(restored.priorityXml, base.priorityXml);
+  assert.equal(restored.dramaPartXmls.size, 0);
+  assert.deepEqual(restored.detailEntries, base.detailEntries);
+  assert.deepEqual(restored.stats, base.stats);
+  assert.equal(deserializeSitemapSnapshot(null), null);
+  assert.equal(deserializeSitemapSnapshot(undefined), null);
+  assert.equal(deserializeSitemapSnapshot({}), null);
+  assert.equal(
+    deserializeSitemapSnapshot({
+      ...(parsed as Record<string, unknown>),
+      schemaVersion: 999,
+    }),
+    null
+  );
+  assert.equal(
+    deserializeSitemapSnapshot({
+      ...(parsed as Record<string, unknown>),
+      detailEntries: 'nope',
+    }),
+    null
+  );
+  // Without priority XML, the field stays undefined after a round-trip.
+  const noPrio = { ...base, priorityXml: undefined };
+  const restoredNoPrio = deserializeSitemapSnapshot(
+    JSON.parse(JSON.stringify(serializeSitemapSnapshot(noPrio)))
+  );
+  assert.equal(restoredNoPrio?.priorityXml, undefined);
 });

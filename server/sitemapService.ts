@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { Express, Request, Response } from 'express';
 import {
   getSitemapCatalogVersion,
@@ -128,7 +130,7 @@ export interface SitemapValidationReport {
   errors: string[];
 }
 
-interface SitemapCacheRecord {
+export interface SitemapCacheRecord {
   expiresAt: number;
   staleUntil: number;
   version: number;
@@ -166,6 +168,136 @@ export function clearSitemapServiceCache(): void {
   sitemapCache.clear();
   lastHealthySitemapCache.clear();
   sitemapBuildInFlight.clear();
+}
+
+// ---- Disk snapshot of the healthy sitemap record -------------------------
+// Copied from LayarDrama (server/sitemapService.ts): the in-memory cache is
+// wiped on every PM2 restart, so the first sitemap request after a restart
+// pays a full cold rebuild. A disk snapshot lets a fresh process serve
+// instantly when the snapshot still matches the current catalog version.
+// Deliberate deviation from LayarDrama: a disk snapshot is adopted ONLY
+// when its catalog version matches the current version. Serving a
+// stale-version snapshot while refreshing in the background (LayarDrama's
+// stale-while-revalidate) would violate this repo's freshness contract:
+// catalog changes must be reflected immediately after a version bump.
+// Prebuilt drama part XMLs are NOT persisted: they are re-rendered lazily
+// from the entries on first request (see the dramas handler), which keeps
+// the snapshot file small.
+const SITEMAP_DISK_CACHE_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+const SITEMAP_DISK_CACHE_DIR = path.join(process.cwd(), '.sitemap-cache');
+const SITEMAP_DISK_CACHE_FILE = path.join(
+  SITEMAP_DISK_CACHE_DIR,
+  'sitemap-record.json'
+);
+// Never touch the disk snapshot from the test runner: tests build fixture
+// records, and a fixture snapshot must never leak into (or be read by) a
+// live server — or other tests.
+const SITEMAP_DISK_CACHE_ENABLED =
+  !process.env.NODE_TEST_CONTEXT &&
+  !process.argv.some((arg) => arg.includes('.test.'));
+
+export function serializeSitemapSnapshot(record: SitemapCacheRecord): unknown {
+  return {
+    expiresAt: record.expiresAt,
+    staleUntil: record.staleUntil,
+    version: record.version,
+    schemaVersion: record.schemaVersion,
+    batchSize: record.batchSize,
+    builtAtIso: record.builtAtIso,
+    degraded: record.degraded ?? false,
+    staticEntries: record.staticEntries,
+    detailEntries: record.detailEntries,
+    totalDramaParts: record.totalDramaParts,
+    legacyEntries: record.legacyEntries,
+    stats: record.stats ?? null,
+    indexXml: record.indexXml ?? '',
+    staticXml: record.staticXml ?? '',
+    priorityXml: record.priorityXml ?? '',
+  };
+}
+
+export function deserializeSitemapSnapshot(
+  data: unknown
+): SitemapCacheRecord | null {
+  if (!data || typeof data !== 'object') return null;
+  const d = data as Record<string, unknown>;
+  if (d.schemaVersion !== SITEMAP_CACHE_SCHEMA_VERSION) return null;
+  if (
+    typeof d.expiresAt !== 'number' ||
+    typeof d.staleUntil !== 'number' ||
+    typeof d.version !== 'number' ||
+    typeof d.batchSize !== 'number' ||
+    typeof d.totalDramaParts !== 'number' ||
+    typeof d.builtAtIso !== 'string' ||
+    !Array.isArray(d.staticEntries) ||
+    !Array.isArray(d.detailEntries) ||
+    !Array.isArray(d.legacyEntries)
+  ) {
+    return null;
+  }
+  return {
+    expiresAt: d.expiresAt,
+    staleUntil: d.staleUntil,
+    version: d.version,
+    schemaVersion: SITEMAP_CACHE_SCHEMA_VERSION,
+    batchSize: d.batchSize,
+    builtAtIso: d.builtAtIso,
+    degraded: d.degraded === true,
+    staticEntries: d.staticEntries as SitemapUrlEntry[],
+    detailEntries: d.detailEntries as SitemapUrlEntry[],
+    totalDramaParts: d.totalDramaParts,
+    legacyEntries: d.legacyEntries as SitemapUrlEntry[],
+    stats: (d.stats as SitemapBuildStats | undefined) ?? undefined,
+    indexXml:
+      typeof d.indexXml === 'string' && d.indexXml ? d.indexXml : undefined,
+    staticXml:
+      typeof d.staticXml === 'string' && d.staticXml ? d.staticXml : undefined,
+    dramaPartXmls: new Map(),
+    legacyPartXmls: new Map(),
+    priorityXml:
+      typeof d.priorityXml === 'string' && d.priorityXml
+        ? d.priorityXml
+        : undefined,
+  };
+}
+
+async function saveSitemapSnapshotToDisk(
+  record: SitemapCacheRecord
+): Promise<void> {
+  if (!SITEMAP_DISK_CACHE_ENABLED) return;
+  if (record.degraded || record.detailEntries.length === 0) return;
+  try {
+    await fs.promises.mkdir(SITEMAP_DISK_CACHE_DIR, { recursive: true });
+    const tmp = `${SITEMAP_DISK_CACHE_FILE}.tmp-${process.pid}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    await fs.promises.writeFile(
+      tmp,
+      JSON.stringify(serializeSitemapSnapshot(record))
+    );
+    await fs.promises.rename(tmp, SITEMAP_DISK_CACHE_FILE);
+  } catch (err) {
+    console.warn('[sitemap] failed to save disk snapshot:', err);
+  }
+}
+
+function loadSitemapSnapshotFromDisk(): SitemapCacheRecord | null {
+  if (!SITEMAP_DISK_CACHE_ENABLED) return null;
+  try {
+    const stat = fs.statSync(SITEMAP_DISK_CACHE_FILE);
+    if (Date.now() - stat.mtimeMs > SITEMAP_DISK_CACHE_MAX_AGE_MS) return null;
+    const parsed: unknown = JSON.parse(
+      fs.readFileSync(SITEMAP_DISK_CACHE_FILE, 'utf8')
+    );
+    return deserializeSitemapSnapshot(parsed);
+  } catch {
+    return null;
+  }
+}
+
+function maybeSaveSitemapSnapshotToDisk(record: SitemapCacheRecord): void {
+  // Fire-and-forget: persisting the snapshot must never delay a response.
+  // A lost write (e.g. a restart mid-write) only costs the next cold start
+  // a rebuild; the atomic tmp+rename write keeps the file itself valid.
+  void saveSitemapSnapshotToDisk(record).catch(() => {});
 }
 
 const LOCAL_INVALID_SLUG_SET = new Set([
@@ -1454,6 +1586,7 @@ export function buildSitemapSnapshotFromCatalog(
     } else {
       lastHealthySitemapCache.delete(siteOrigin);
     }
+    maybeSaveSitemapSnapshotToDisk(record);
   }
 
   return {
@@ -1527,8 +1660,28 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
   ): Promise<SitemapCacheRecord> => {
     const siteOrigin = DEFAULT_SITE_ORIGIN;
     const currentCatalogVersion = getSitemapCatalogVersion();
-    const cached = sitemapCache.get(siteOrigin);
+    let cached = sitemapCache.get(siteOrigin);
     const now = Date.now();
+
+    if (!cached && !opts.forceRefresh) {
+      // Fresh process (e.g. after a PM2 restart): adopt the disk snapshot
+      // when it still matches the current catalog version, so the first
+      // request serves instantly instead of paying a cold rebuild. A
+      // version mismatch means the catalog changed: ignore the disk
+      // snapshot and rebuild, so catalog changes stay immediately visible.
+      const diskRecord = loadSitemapSnapshotFromDisk();
+      if (
+        diskRecord &&
+        diskRecord.version === currentCatalogVersion &&
+        diskRecord.schemaVersion === SITEMAP_CACHE_SCHEMA_VERSION &&
+        !diskRecord.degraded &&
+        diskRecord.detailEntries.length > 0
+      ) {
+        sitemapCache.set(siteOrigin, diskRecord);
+        lastHealthySitemapCache.set(siteOrigin, diskRecord);
+        cached = diskRecord;
+      }
+    }
 
     if (
       !opts.forceRefresh &&
@@ -2152,6 +2305,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
       record.indexXml = buildCompactIndexXmlString(record, siteOrigin, escapeXml);
       record.staticXml = buildStaticUrlsetXmlString(staticEntries, escapeXml);
       sitemapCache.set(siteOrigin, record);
+      maybeSaveSitemapSnapshotToDisk(record);
       if (!isDegraded && detailEntries.length > 0) {
         lastHealthySitemapCache.set(siteOrigin, record);
       }
