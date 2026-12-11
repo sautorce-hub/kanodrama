@@ -145,6 +145,7 @@ interface SitemapCacheRecord {
   staticXml?: string;
   dramaPartXmls: Map<number, string>;
   legacyPartXmls: Map<number, string>;
+  priorityXml?: string;
 }
 
 export interface SitemapServiceDeps {
@@ -1464,6 +1465,12 @@ export function buildSitemapSnapshotFromCatalog(
   };
 }
 
+// Let the event loop serve other requests while a sitemap rebuild runs:
+// the per-entry build work is synchronous, and without periodic yields a
+// ~54k-entry rebuild starves every concurrent request past its timeout.
+const yieldToEventLoop = (): Promise<void> =>
+  new Promise<void>((resolve) => setImmediate(resolve));
+
 async function withSitemapTimeout<T>(
   promise: Promise<T>,
   timeoutMs: number,
@@ -1803,6 +1810,11 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           priorityIndex: validDramaIndex,
         });
         validDramaIndex++;
+        // Yield regularly: this loop is synchronous CPU work over tens
+        // of thousands of entries and must not starve other requests.
+        if ((validDramaIndex & 1023) === 0) {
+          await yieldToEventLoop();
+        }
       }
 
       const addMovieDetail = (input: {
@@ -1905,6 +1917,9 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           priorityIndex: validMovieIndex,
         });
         validMovieIndex++;
+        if ((validMovieIndex & 1023) === 0) {
+          await yieldToEventLoop();
+        }
       }
 
       // Cold-boot upstream fallbacks ONLY when DB/cache are empty (bounded timeout, never leaks token)
@@ -2446,13 +2461,20 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           : lastHealthySitemapCache.get(siteOrigin) ||
             sitemapCache.get(siteOrigin) ||
             record;
-      const priorityEntries = sortSitemapEntriesByRecency(
-        effectiveRecord.detailEntries
-      ).slice(0, SITEMAP_PRIORITY_MAX_URLS);
-      const xml =
-        priorityEntries.length > 0
-          ? buildDetailRichUrlsetXmlString(priorityEntries, escapeXml)
-          : EMPTY_URLSET_XML;
+      // Cache the serialized priority sitemap on the record (same
+      // pattern as the drama part XMLs): sorting ~54k entries on every
+      // request is pure waste once the snapshot is built.
+      let xml = effectiveRecord.priorityXml;
+      if (!xml) {
+        const priorityEntries = sortSitemapEntriesByRecency(
+          effectiveRecord.detailEntries
+        ).slice(0, SITEMAP_PRIORITY_MAX_URLS);
+        xml =
+          priorityEntries.length > 0
+            ? buildDetailRichUrlsetXmlString(priorityEntries, escapeXml)
+            : EMPTY_URLSET_XML;
+        effectiveRecord.priorityXml = xml;
+      }
       sendXmlSuccess(
         res,
         xml,

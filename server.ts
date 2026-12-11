@@ -2187,6 +2187,30 @@ async function fetchDramaForSsr(
   return refreshFromUpstream();
 }
 
+// Hard total budget for an SSR data lookup: a slow upstream search or a
+// wedged DB pool must never stall a bot response past this. The
+// underlying lookup keeps running (and populates caches) through the
+// in-flight dedup maps; only this request's wait is capped.
+const SSR_DB_LOOKUP_BUDGET_MS = 2_000;
+
+async function raceWithSsrBudget<T>(
+  promise: Promise<T>,
+  budgetMs: number,
+  fallback: T
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise.catch(() => fallback),
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), budgetMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 const IP_COUNTRY_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const IP_COUNTRY_MISS_TTL_MS = 5 * 60 * 1000;
 const ipCountryCache = new Map<
@@ -11365,9 +11389,13 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
           const providerHint = mappedProv
             ? parseSsrProviderName(mappedProv)
             : queryProvHint ?? 'DramaBoxV2';
-          const dbResolved = await resolveDramaBySlugFromDb(
-            queryBookId || segment,
-            providerHint
+          // The catalog lookup is normally a single indexed query; cap
+          // it so a wedged DB pool can never stall a bot response. On
+          // timeout the home/API caches below still get their chance.
+          const dbResolved = await raceWithSsrBudget(
+            resolveDramaBySlugFromDb(queryBookId || segment, providerHint),
+            SSR_DB_LOOKUP_BUDGET_MS,
+            null
           );
           let resolvedDrama: SsrDrama | null = null;
           let episodes: SsrEpisode[] = [];
@@ -11442,10 +11470,10 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
             const homeItem =
               (await findDramaBySlugInHomeCache(segment, providerHint)) ||
               (await findDramaBySlugInApiCache(segment, providerHint)) ||
-              (await searchUpstreamDramaBySlug(
-                getMolaToken(),
-                segment,
-                providerHint
+              (await raceWithSsrBudget(
+                searchUpstreamDramaBySlug(getMolaToken(), segment, providerHint),
+                isBot ? 1000 : 350,
+                null
               ));
             if (homeItem) {
               const itemProv = parseSsrProviderName(homeItem.provider);
@@ -11475,7 +11503,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                   };
             } else {
               const lookupId = queryBookId || segment;
-              const live = await fetchDramaForSsr(lookupId, providerHint);
+              const live = await raceLiveFetchWithBudget(lookupId, providerHint);
               resolvedDrama = live.drama;
               episodes = live.episodes;
             }
@@ -11590,10 +11618,18 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       } else if (legacyProvMatch) {
         const bookId = decodeURIComponent(legacyProvMatch[2]);
         const providerHint = parseSsrProviderName(legacyProvMatch[1].toLowerCase());
-        const { drama, episodes } = await fetchDramaForSsr(bookId, providerHint);
+        const { drama, episodes } = await raceWithSsrBudget(
+          fetchDramaForSsr(bookId, providerHint),
+          isBotOrAutomatedRequest(req) ? 1000 : 350,
+          { drama: null, episodes: [] }
+        );
         let resolvedSsrDrama: SsrDrama | null = drama;
         if (!isValidSsrDrama(resolvedSsrDrama, episodes)) {
-          const dbResolved = await resolveDramaBySlugFromDb(bookId, providerHint);
+          const dbResolved = await raceWithSsrBudget(
+            resolveDramaBySlugFromDb(bookId, providerHint),
+            SSR_DB_LOOKUP_BUDGET_MS,
+            null
+          );
           if (dbResolved) {
             const cached = dbResolved.drama;
             resolvedSsrDrama = {
@@ -11645,9 +11681,10 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         }
       } else if (legacySlugOrIdMatch) {
         const segment = decodeURIComponent(legacySlugOrIdMatch[1]);
-        const dbResolved = await resolveDramaBySlugFromDb(
-          queryBookId || segment,
-          queryProvHint
+        const dbResolved = await raceWithSsrBudget(
+          resolveDramaBySlugFromDb(queryBookId || segment, queryProvHint),
+          SSR_DB_LOOKUP_BUDGET_MS,
+          null
         );
 
         let resolvedSsrDrama: SsrDrama | null = null;
@@ -11655,7 +11692,11 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
 
         if (dbResolved) {
           const providerHint = parseSsrProviderName(dbResolved.provider);
-          const live = await fetchDramaForSsr(dbResolved.dramaId, providerHint);
+          const live = await raceWithSsrBudget(
+            fetchDramaForSsr(dbResolved.dramaId, providerHint),
+            isBotOrAutomatedRequest(req) ? 1000 : 350,
+            { drama: null, episodes: [] }
+          );
           episodes = live.episodes;
           if (episodes.length > 0) {
             void updateCatalogEpisodeCountIfHigherInDb(
@@ -11704,14 +11745,18 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
           const homeItem =
             (await findDramaBySlugInHomeCache(segment)) ||
             (await findDramaBySlugInApiCache(segment)) ||
-            (await searchUpstreamDramaBySlug(
-              getMolaToken(),
-              segment,
-              queryProvHint
+            (await raceWithSsrBudget(
+              searchUpstreamDramaBySlug(getMolaToken(), segment, queryProvHint),
+              isBotOrAutomatedRequest(req) ? 1000 : 350,
+              null
             ));
           if (homeItem) {
             const providerHint = parseSsrProviderName(homeItem.provider);
-            const live = await fetchDramaForSsr(homeItem.bookId, providerHint);
+            const live = await raceWithSsrBudget(
+              fetchDramaForSsr(homeItem.bookId, providerHint),
+              isBotOrAutomatedRequest(req) ? 1000 : 350,
+              { drama: null, episodes: [] }
+            );
             episodes = live.episodes;
             resolvedSsrDrama = live.drama
               ? { ...live.drama, slug: homeItem.slug }
@@ -11731,7 +11776,11 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
           } else {
             const lookupId = queryBookId || segment;
             const providerHint = queryProvHint ?? 'DramaBoxV2';
-            const live = await fetchDramaForSsr(lookupId, providerHint);
+            const live = await raceWithSsrBudget(
+              fetchDramaForSsr(lookupId, providerHint),
+              isBotOrAutomatedRequest(req) ? 1000 : 350,
+              { drama: null, episodes: [] }
+            );
             resolvedSsrDrama = live.drama;
             episodes = live.episodes;
           }

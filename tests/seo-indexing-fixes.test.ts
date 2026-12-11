@@ -11,7 +11,7 @@ delete process.env.DATABASE_URL;
 process.env.MOLA_API_TOKEN = 'test';
 
 import { createServerApp } from '../server';
-import { _setDbPoolForTest } from '../server/db';
+import { _setDbPoolForTest, bumpSitemapCatalogVersion } from '../server/db';
 import { clearHomeCatalogCache } from '../server/homeCache';
 import {
   buildSitemapSnapshotFromCatalog,
@@ -547,6 +547,99 @@ test('server: additional search crawlers get detail SSR, episodes precede the ge
       // No verified pair exists for this listing, so no hreflang may
       // be emitted from title similarity or any other heuristic.
       assert.doesNotMatch(botHtml, /hreflang=/);
+    }
+  );
+});
+
+test('server: sitemap responds within budget while a version-bump rebuild runs', async (t) => {
+  clearSitemapServiceCache();
+  _setDbPoolForTest(mockPool);
+  t.after(() => {
+    _setDbPoolForTest(null);
+    clearSitemapServiceCache();
+  });
+
+  const slowPool: any = {
+    query: async (sql: string, ...args: any[]) => {
+      if (/FROM drama_catalog/i.test(sql)) {
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+      }
+      return (mockPool as any).query(sql, ...args);
+    },
+  };
+
+  await withTestServer(
+    () =>
+      new Response(JSON.stringify({ success: true, data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    async (base) => {
+      const first = await fetch(`${base}/sitemap.xml`);
+      assert.equal(first.status, 200);
+      const firstXml = await first.text();
+      assert.equal((firstXml.match(/<sitemap>/g) || []).length, 5);
+
+      // A catalog write bumps the version and forces a rebuild. With a
+      // slow catalog query the rebuild outlasts the bounded refresh
+      // wait, so the request must fall back to the healthy snapshot
+      // instead of hanging on the rebuild — same content, fast.
+      _setDbPoolForTest(slowPool);
+      bumpSitemapCatalogVersion();
+      const started = Date.now();
+      const second = await fetch(`${base}/sitemap.xml`);
+      const elapsedMs = Date.now() - started;
+      assert.equal(second.status, 200);
+      const secondXml = await second.text();
+      assert.equal((secondXml.match(/<sitemap>/g) || []).length, 5);
+      assert.ok(
+        elapsedMs < 2500,
+        `sitemap answered within budget during rebuild, took ${elapsedMs}ms`
+      );
+      assert.equal(secondXml, firstXml);
+    }
+  );
+});
+
+test('server: detail SSR for bots returns within budget when upstream hangs and the catalog misses', async (t) => {
+  clearSitemapServiceCache();
+  const emptyPool: any = {
+    query: async (sql: string) => {
+      if (/CREATE TABLE|CREATE INDEX|ALTER TABLE|SELECT 1/i.test(sql)) {
+        return { rows: [{ '?column?': 1 }], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+  };
+  _setDbPoolForTest(emptyPool);
+  t.after(() => {
+    _setDbPoolForTest(null);
+    clearSitemapServiceCache();
+  });
+
+  await withTestServer(
+    async () => {
+      await new Promise((resolve) => setTimeout(resolve, 6000));
+      return new Response(JSON.stringify({ success: true, data: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+    async (base) => {
+      const started = Date.now();
+      const res = await fetch(`${base}/dramaboxv2/detail/no-such-drama-slug-xyz`, {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)',
+        },
+      });
+      const elapsedMs = Date.now() - started;
+      await res.text();
+      assert.equal(res.status, 404);
+      assert.ok(
+        elapsedMs < 3500,
+        `bot SSR answered within budget, took ${elapsedMs}ms`
+      );
     }
   );
 });
