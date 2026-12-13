@@ -236,8 +236,11 @@ test('3. LookSeries emergency fallback populates Home cache if all primary drama
 test('4. Client homeService hydrates immediately from window.__INITIAL_HOME__ across language mismatch and blocked Incognito storage', async () => {
   const { readFileSync } = await import('node:fs');
   const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
-  assert.doesNotMatch(indexHtml, /crookedagreement/i);
-  assert.doesNotMatch(indexHtml, /popunder|in-page\s*push|multitag/i);
+  // Popunder intentionally installed 13 Dec 2026 at owner request,
+  // frequency-capped to once per 10 minutes per user via localStorage.
+  assert.match(indexHtml, /crookedagreement\.com/);
+  assert.match(indexHtml, /kd_popunder_last/);
+  assert.doesNotMatch(indexHtml, /in-page\s*push|multitag/i);
 
   const {
     clearClientHomeCache,

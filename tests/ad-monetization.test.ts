@@ -91,13 +91,17 @@ test('Video player redirect rotates through all 5 URLs and opens only 1 per trig
   }
 });
 
-test('index.html disables popunder and keeps only redirect ad mechanism', () => {
+test('index.html loads popunder ad capped at once per 10 minutes', () => {
   const html = fs.readFileSync(
     path.resolve(process.cwd(), 'index.html'),
     'utf-8'
   );
-  assert.doesNotMatch(html, /crookedagreement/i);
-  assert.doesNotMatch(html, /popunder|kd_popunder_last_shown_at/i);
+  // Popunder intentionally installed 13 Dec 2026 at owner request,
+  // frequency-capped to once per 10 minutes per user via localStorage.
+  assert.match(html, /crookedagreement\.com/);
+  assert.match(html, /c\.DG9D6/);
+  assert.match(html, /kd_popunder_last/);
+  assert.match(html, /10 \* 60 \* 1000/);
 });
 
 test('EpisodeSupportModal activates only on redirect-triggering episode transitions without popunder or legacy brands', () => {
