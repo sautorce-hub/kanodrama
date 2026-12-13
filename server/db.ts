@@ -57,9 +57,48 @@ export function getSitemapCatalogVersion(): number {
   return sitemapCatalogVersion;
 }
 
-export function bumpSitemapCatalogVersion(): number {
+// --- Sitemap catalog version bump instrumentation ---
+// Every bump invalidates the sitemap cache and forces a rebuild, so each
+// one is logged with its trigger source and counted per source. This
+// makes the contribution of each trigger (warmup, SSR detail, proxy,
+// fallback, movie paths, admin) readable from the PM2 log.
+const sitemapBumpCountsBySource = new Map<string, number>();
+let sitemapBumpTotal = 0;
+
+function isSitemapLogTestRuntime(): boolean {
+  return (
+    process.env.KD_DISABLE_AUTO_LISTEN === '1' ||
+    Boolean(process.env.NODE_TEST_CONTEXT) ||
+    process.argv.some((arg) => arg.includes('.test.'))
+  );
+}
+
+export function bumpSitemapCatalogVersion(source = 'unknown'): number {
   sitemapCatalogVersion += 1;
+  sitemapBumpTotal += 1;
+  const cleanSource = (source || 'unknown').trim() || 'unknown';
+  sitemapBumpCountsBySource.set(
+    cleanSource,
+    (sitemapBumpCountsBySource.get(cleanSource) || 0) + 1
+  );
+  if (!isSitemapLogTestRuntime()) {
+    console.log(
+      `[sitemap-bump] source=${cleanSource} version=${sitemapCatalogVersion} total=${sitemapBumpTotal}`
+    );
+  }
   return sitemapCatalogVersion;
+}
+
+export function getSitemapBumpStats(): {
+  version: number;
+  total: number;
+  bySource: Record<string, number>;
+} {
+  return {
+    version: sitemapCatalogVersion,
+    total: sitemapBumpTotal,
+    bySource: Object.fromEntries(sitemapBumpCountsBySource),
+  };
 }
 
 const DEFAULT_FALLBACK_TIMEZONE = 'Asia/Jakarta';
@@ -3292,7 +3331,8 @@ export interface CatalogChangeNotification {
 }
 
 export async function upsertDramaCatalogBatchInDb(
-  items: CatalogUpsertItem[]
+  items: CatalogUpsertItem[],
+  source = 'drama-upsert'
 ): Promise<CatalogChangeNotification[]> {
   const activePool = getPool();
   if (!activePool || items.length === 0) return [];
@@ -3430,6 +3470,23 @@ export async function upsertDramaCatalogBatchInDb(
              true
            ),
            updated_at = NOW()
+         WHERE drama_catalog.slug IS DISTINCT FROM EXCLUDED.slug
+            OR (CASE WHEN EXCLUDED.title <> '' THEN EXCLUDED.title ELSE drama_catalog.title END) IS DISTINCT FROM drama_catalog.title
+            OR (CASE WHEN EXCLUDED.description <> '' THEN EXCLUDED.description ELSE drama_catalog.description END) IS DISTINCT FROM drama_catalog.description
+            OR (CASE WHEN EXCLUDED.cover <> '' THEN EXCLUDED.cover ELSE drama_catalog.cover END) IS DISTINCT FROM drama_catalog.cover
+            OR EXCLUDED.chapter_count > drama_catalog.chapter_count
+            OR (CASE WHEN cardinality(EXCLUDED.genres) > 0 THEN EXCLUDED.genres ELSE drama_catalog.genres END) IS DISTINCT FROM drama_catalog.genres
+            OR drama_catalog.status IS DISTINCT FROM EXCLUDED.status
+            OR EXCLUDED.popularity_score > drama_catalog.popularity_score
+            OR (CASE WHEN EXCLUDED.rating > 0 THEN EXCLUDED.rating ELSE drama_catalog.rating END) IS DISTINCT FROM drama_catalog.rating
+            OR COALESCE(EXCLUDED.play_count, drama_catalog.play_count) IS DISTINCT FROM drama_catalog.play_count
+            OR drama_catalog.is_vip IS DISTINCT FROM EXCLUDED.is_vip
+            OR (jsonb_set(
+                  COALESCE(drama_catalog.drama_json, '{}'::jsonb) || EXCLUDED.drama_json,
+                  '{slug}',
+                  to_jsonb(EXCLUDED.slug),
+                  true
+                )) IS DISTINCT FROM drama_catalog.drama_json
          RETURNING slug, chapter_count, (xmax = 0) AS was_inserted`,
         [
           item.dramaId,
@@ -3479,7 +3536,7 @@ export async function upsertDramaCatalogBatchInDb(
   }
 
   if (catalogTouched) {
-    bumpSitemapCatalogVersion();
+    bumpSitemapCatalogVersion(source);
   }
 
   return notifications;
@@ -4051,7 +4108,7 @@ export async function updateCatalogEpisodeCountIfHigherInDb(
      WHERE drama_id = $1 AND provider = $2`,
     [dramaId, provider, safeEp]
   );
-  bumpSitemapCatalogVersion();
+  bumpSitemapCatalogVersion('episode-count');
   return { slug: prev.slug, chapterCount: safeEp, increased: true };
 }
 
@@ -4225,19 +4282,29 @@ export function markMovieAvailability(
   slug: string,
   available: boolean,
   detailVerified = false
-): void {
+): boolean {
   const clean = (slug || '').trim().toLowerCase();
-  if (!clean) return;
+  if (!clean) return false;
+  // Bump only when the sitemap-visible availability state actually
+  // transitions; re-marking the same state must not force a rebuild.
+  let changed = false;
   if (available) {
-    unavailableMovieSlugs.delete(clean);
-    if (detailVerified) {
+    if (unavailableMovieSlugs.delete(clean)) changed = true;
+    if (detailVerified && !verifiedMovieSlugs.has(clean)) {
       verifiedMovieSlugs.add(clean);
+      changed = true;
     }
   } else {
-    unavailableMovieSlugs.add(clean);
-    verifiedMovieSlugs.delete(clean);
+    if (!unavailableMovieSlugs.has(clean)) {
+      unavailableMovieSlugs.add(clean);
+      changed = true;
+    }
+    if (verifiedMovieSlugs.delete(clean)) changed = true;
   }
-  bumpSitemapCatalogVersion();
+  if (changed) {
+    bumpSitemapCatalogVersion('movie-availability');
+  }
+  return changed;
 }
 
 export async function markMovieAvailabilityInDb(
@@ -4247,18 +4314,20 @@ export async function markMovieAvailabilityInDb(
 ): Promise<void> {
   const clean = (slug || '').trim().toLowerCase().slice(0, 180);
   if (!clean) return;
-  markMovieAvailability(clean, available, detailVerified);
+  const memoryChanged = markMovieAvailability(clean, available, detailVerified);
 
   const activePool = getPool();
   if (!activePool || !dbAvailable || testPoolOverride) return;
 
   try {
-    await activePool.query(
+    const updateRes = await activePool.query(
       `UPDATE movies
        SET is_available = $2,
            detail_verified = $3,
            updated_at = NOW()
-       WHERE slug = $1`,
+       WHERE slug = $1
+         AND (is_available IS DISTINCT FROM $2
+              OR detail_verified IS DISTINCT FROM $3)`,
       [clean, available, detailVerified]
     );
     if (!available) {
@@ -4267,7 +4336,12 @@ export async function markMovieAvailabilityInDb(
          WHERE cache_key = $1 OR cache_key = $2`,
         [`lk21:detail:${clean}`, `lookseries:detail:${clean}`]
       );
-      bumpSitemapCatalogVersion();
+    }
+    // One bump per real transition: the in-memory mark already bumped
+    // when it transitioned; bump here only when the DB row changed
+    // without an in-memory transition (memory/DB divergence).
+    if (!memoryChanged && (updateRes.rowCount ?? 0) > 0) {
+      bumpSitemapCatalogVersion('movie-availability');
     }
   } catch {
     // Non-fatal DB update
@@ -4339,7 +4413,8 @@ export async function setLk21CacheInDb(
 }
 
 export async function upsertMoviesBatchInDb(
-  items: MovieUpsertInput[]
+  items: MovieUpsertInput[],
+  source = 'movie-persist'
 ): Promise<Array<{ slug: string; title: string; movieId: string }>> {
   if (!items || items.length === 0) return [];
   const activePool = getPool();
@@ -4371,7 +4446,7 @@ export async function upsertMoviesBatchInDb(
       );
       const isNew = existing.rows.length === 0;
 
-      await activePool.query(
+      const upsertRes = await activePool.query<{ slug: string }>(
         `INSERT INTO movies (
            slug, movie_id, title, cover, cover_hz, poster, synopsis, year, area, director,
            actors, genres, rating, quality, badge, movie_type, update_info,
@@ -4407,7 +4482,30 @@ export async function upsertMoviesBatchInDb(
            popularity_score = GREATEST(movies.popularity_score, EXCLUDED.popularity_score),
            is_available = CASE WHEN EXCLUDED.detail_verified = TRUE THEN EXCLUDED.is_available ELSE movies.is_available END,
            detail_verified = movies.detail_verified OR EXCLUDED.detail_verified,
-           updated_at = NOW()`,
+           updated_at = NOW()
+         WHERE COALESCE(NULLIF(EXCLUDED.movie_id, ''), movies.movie_id) IS DISTINCT FROM movies.movie_id
+            OR COALESCE(NULLIF(EXCLUDED.title, ''), movies.title) IS DISTINCT FROM movies.title
+            OR (CASE WHEN EXCLUDED.cover <> '' THEN EXCLUDED.cover ELSE movies.cover END) IS DISTINCT FROM movies.cover
+            OR (CASE WHEN EXCLUDED.cover_hz <> '' THEN EXCLUDED.cover_hz ELSE movies.cover_hz END) IS DISTINCT FROM movies.cover_hz
+            OR (CASE WHEN EXCLUDED.poster <> '' THEN EXCLUDED.poster ELSE movies.poster END) IS DISTINCT FROM movies.poster
+            OR (CASE WHEN EXCLUDED.synopsis <> '' THEN EXCLUDED.synopsis ELSE movies.synopsis END) IS DISTINCT FROM movies.synopsis
+            OR (CASE WHEN EXCLUDED.year <> '' THEN EXCLUDED.year ELSE movies.year END) IS DISTINCT FROM movies.year
+            OR (CASE WHEN EXCLUDED.area <> '' THEN EXCLUDED.area ELSE movies.area END) IS DISTINCT FROM movies.area
+            OR (CASE WHEN EXCLUDED.director <> '' THEN EXCLUDED.director ELSE movies.director END) IS DISTINCT FROM movies.director
+            OR (CASE WHEN array_length(EXCLUDED.actors, 1) > 0 THEN EXCLUDED.actors ELSE movies.actors END) IS DISTINCT FROM movies.actors
+            OR (CASE WHEN array_length(EXCLUDED.genres, 1) > 0 THEN EXCLUDED.genres ELSE movies.genres END) IS DISTINCT FROM movies.genres
+            OR (CASE WHEN EXCLUDED.rating <> '' THEN EXCLUDED.rating ELSE movies.rating END) IS DISTINCT FROM movies.rating
+            OR (CASE WHEN EXCLUDED.quality <> '' THEN EXCLUDED.quality ELSE movies.quality END) IS DISTINCT FROM movies.quality
+            OR (CASE WHEN EXCLUDED.badge <> '' THEN EXCLUDED.badge ELSE movies.badge END) IS DISTINCT FROM movies.badge
+            OR (CASE WHEN EXCLUDED.movie_type <> '' THEN EXCLUDED.movie_type ELSE movies.movie_type END) IS DISTINCT FROM movies.movie_type
+            OR (CASE WHEN EXCLUDED.update_info <> '' THEN EXCLUDED.update_info ELSE movies.update_info END) IS DISTINCT FROM movies.update_info
+            OR (CASE WHEN EXCLUDED.providers_json <> '[]'::jsonb THEN EXCLUDED.providers_json ELSE movies.providers_json END) IS DISTINCT FROM movies.providers_json
+            OR (CASE WHEN EXCLUDED.recommendations_json <> '[]'::jsonb THEN EXCLUDED.recommendations_json ELSE movies.recommendations_json END) IS DISTINCT FROM movies.recommendations_json
+            OR (movies.movie_json || EXCLUDED.movie_json) IS DISTINCT FROM movies.movie_json
+            OR EXCLUDED.popularity_score > movies.popularity_score
+            OR (CASE WHEN EXCLUDED.detail_verified = TRUE THEN EXCLUDED.is_available ELSE movies.is_available END) IS DISTINCT FROM movies.is_available
+            OR (movies.detail_verified OR EXCLUDED.detail_verified) IS DISTINCT FROM movies.detail_verified
+         RETURNING slug`,
         [
           cleanSlug,
           (item.movieId || cleanSlug).slice(0, 180),
@@ -4435,8 +4533,10 @@ export async function upsertMoviesBatchInDb(
         ]
       );
 
-      moviesTouched = true;
-      if (isNew) {
+      if (upsertRes.rows.length > 0) {
+        moviesTouched = true;
+      }
+      if (isNew && upsertRes.rows.length > 0) {
         newlyInserted.push({
           slug: cleanSlug,
           title: item.title,
@@ -4449,7 +4549,7 @@ export async function upsertMoviesBatchInDb(
   }
 
   if (moviesTouched) {
-    bumpSitemapCatalogVersion();
+    bumpSitemapCatalogVersion(source);
   }
 
   return newlyInserted;

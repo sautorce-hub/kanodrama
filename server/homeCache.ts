@@ -102,7 +102,10 @@ const inFlightHomeBuilds = new Map<string, Promise<HomeCatalogPayload>>();
 const inFlightApiRevalidations = new Set<string>();
 const recentIndexedBySlug = new Map<string, CachedDramaItem>();
 
-function rememberIndexedDramas(items: CachedDramaItem[]): void {
+function rememberIndexedDramas(
+  items: CachedDramaItem[],
+  source = 'catalog-sync'
+): void {
   let changed = false;
   for (const item of items) {
     if (!item?.bookId || !item?.title) continue;
@@ -118,12 +121,18 @@ function rememberIndexedDramas(items: CachedDramaItem[]): void {
         });
     if (!slug) continue;
     const prev = recentIndexedBySlug.get(slug);
+    // A slug missing from this bounded memory is NOT by itself a catalog
+    // change: with ~66k catalog rows and a 10k-entry memory, evicted
+    // slugs constantly look "new" and used to force a sitemap rebuild
+    // for identical content. Genuinely new dramas still bump through
+    // the DB upsert insert path; here only real content improvements
+    // over the remembered item count as a change.
     if (
-      !prev ||
-      prev.bookId !== item.bookId ||
-      Number(item.chapterCount || 0) > Number(prev.chapterCount || 0) ||
-      (!prev.cover && Boolean(item.cover)) ||
-      (!prev.description && Boolean(item.description))
+      prev &&
+      (prev.bookId !== item.bookId ||
+        Number(item.chapterCount || 0) > Number(prev.chapterCount || 0) ||
+        (!prev.cover && Boolean(item.cover)) ||
+        (!prev.description && Boolean(item.description)))
     ) {
       changed = true;
     }
@@ -134,7 +143,7 @@ function rememberIndexedDramas(items: CachedDramaItem[]): void {
     recentIndexedBySlug.set(slug, { ...item, slug });
   }
   if (changed) {
-    bumpSitemapCatalogVersion();
+    bumpSitemapCatalogVersion(`${source}:indexed-memory`);
   }
 }
 
@@ -302,10 +311,11 @@ function toCatalogUpsertItem(item: CachedDramaItem): CatalogUpsertItem {
 }
 
 export async function syncDramasToCatalogDb(
-  items: CachedDramaItem[]
+  items: CachedDramaItem[],
+  source = 'catalog-sync'
 ): Promise<void> {
   if (!items || items.length === 0) return;
-  rememberIndexedDramas(items);
+  rememberIndexedDramas(items, source);
   const dedup = new Map<string, CatalogUpsertItem>();
   for (const item of items) {
     if (!item?.bookId || !item?.title) continue;
@@ -315,7 +325,10 @@ export async function syncDramasToCatalogDb(
     }
   }
   if (dedup.size === 0) return;
-  const changes = await upsertDramaCatalogBatchInDb(Array.from(dedup.values()));
+  const changes = await upsertDramaCatalogBatchInDb(
+    Array.from(dedup.values()),
+    source
+  );
   if (changes.length > 0) {
     void notifyCatalogAdditionsToGoogle(changes).catch(() => {});
   }
@@ -1685,7 +1698,8 @@ async function buildFallbackHomePayload(
 async function refreshAndPersistHome(
   token: string,
   lang: HomeLangCode,
-  provider: string
+  provider: string,
+  source = 'home-revalidate'
 ): Promise<HomeCatalogPayload> {
   const cacheKey = makeHomeCacheKey(lang, provider);
   const existingBuild = inFlightHomeBuilds.get(cacheKey);
@@ -1738,7 +1752,7 @@ async function refreshAndPersistHome(
           ...built.hotReleases,
           ...built.catalogGrid,
         ];
-        void syncDramasToCatalogDb(allBuilt).catch(() => {});
+        void syncDramasToCatalogDb(allBuilt, source).catch(() => {});
         const enriched = await enrichHomePayloadWithLiveStats(built);
         return {
           ...enriched,
@@ -1924,7 +1938,7 @@ export async function clearHomeCatalogCache(options?: {
       // Ignore unlink failure
     }
   }
-  bumpSitemapCatalogVersion();
+  bumpSitemapCatalogVersion('admin-clear');
   return { clearedKeys, clearedAll: true };
 }
 
@@ -2248,7 +2262,8 @@ export function resolveProviderFromMolaSegment(segment: string): string {
 
 export function indexMolaPayloadToCatalog(
   rawPathOrCacheKey: string,
-  payloadJson: string
+  payloadJson: string,
+  source = 'mola-proxy'
 ): void {
   try {
     const cleanPath = rawPathOrCacheKey.startsWith('mola:')
@@ -2281,8 +2296,8 @@ export function indexMolaPayloadToCatalog(
         if (item) normalized.push(item);
       });
       if (normalized.length > 0) {
-        rememberIndexedDramas(normalized);
-        void syncDramasToCatalogDb(normalized).catch(() => {});
+        rememberIndexedDramas(normalized, source);
+        void syncDramasToCatalogDb(normalized, source).catch(() => {});
       }
     }
   } catch {
@@ -2294,7 +2309,8 @@ export function setCachedMolaApiResponse(
   cacheKey: string,
   statusCode: number,
   payloadJson: string,
-  ttlMs = API_FEED_CACHE_TTL_MS
+  ttlMs = API_FEED_CACHE_TTL_MS,
+  source?: string
 ): void {
   const now = Date.now();
   const expiresAt = now + ttlMs;
@@ -2317,7 +2333,11 @@ export function setCachedMolaApiResponse(
 
   // Also index extracted books asynchronously into drama_catalog for instant Explore filters & slug SEO resolution
   if (statusCode >= 200 && statusCode < 300) {
-    indexMolaPayloadToCatalog(cacheKey, payloadJson);
+    indexMolaPayloadToCatalog(
+      cacheKey,
+      payloadJson,
+      source ?? (cacheKey.startsWith('ssr:') ? 'ssr-detail' : 'mola-proxy')
+    );
   }
 }
 
@@ -2362,7 +2382,7 @@ export function startHomeCacheWorker(getToken: () => string): () => void {
         const cacheKey = makeHomeCacheKey(lang, prov);
         const existing = await readHomeFromDb(cacheKey);
         if (!existing || !hasAnyItems(existing.payload) || Date.now() > existing.expiresAt) {
-          await refreshAndPersistHome(token, lang, prov);
+          await refreshAndPersistHome(token, lang, prov, 'home-warmup');
         }
       } catch {
         // Non-blocking background worker
@@ -2435,7 +2455,7 @@ export async function seedCatalogFromExistingCacheIfEmpty(): Promise<number> {
   }
 
   if (collected.length > 0) {
-    await syncDramasToCatalogDb(collected);
+    await syncDramasToCatalogDb(collected, 'catalog-seed');
   }
   return collected.length;
 }
@@ -2830,8 +2850,8 @@ export async function searchUpstreamDramaBySlug(
 
   if (allNormalized.length === 0) return null;
 
-  rememberIndexedDramas(allNormalized);
-  void syncDramasToCatalogDb(allNormalized).catch(() => {});
+  rememberIndexedDramas(allNormalized, 'ssr-fallback');
+  void syncDramasToCatalogDb(allNormalized, 'ssr-fallback').catch(() => {});
 
   const exact = allNormalized.find((item) => {
     const itemSlug = resolveCanonicalDramaSlug({

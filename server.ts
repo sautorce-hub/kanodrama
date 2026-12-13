@@ -1877,7 +1877,8 @@ function writeSsrDramaCache(
       `ssr:drama:${cacheKey}`,
       200,
       JSON.stringify({ drama, episodes }),
-      SSR_CACHE_FRESH_TTL_MS
+      SSR_CACHE_FRESH_TTL_MS,
+      'ssr-detail'
     );
   }
 }
@@ -6320,7 +6321,8 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                   molaCacheKey,
                   refreshRes.status,
                   sanitized,
-                  cacheTtlMs
+                  cacheTtlMs,
+                  'mola-proxy'
                 );
               }
             } catch {
@@ -6457,7 +6459,8 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
               molaCacheKey,
               upstream.status,
               sanitized,
-              cacheTtlMs
+              cacheTtlMs,
+              'mola-proxy'
             );
             res.setHeader('X-Mola-Cache', 'MISS');
           } else if (
@@ -6466,7 +6469,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
               upstreamUrl.pathname
             )
           ) {
-            indexMolaPayloadToCatalog(rawPath, sanitized);
+            indexMolaPayloadToCatalog(rawPath, sanitized, 'mola-proxy');
           }
           // Auto-detect new episodes returned on episode-list API calls & trigger Google Indexing API
           if (

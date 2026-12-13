@@ -990,7 +990,7 @@ export async function getLk21Detail(
         isAvailable: true,
         detailVerified: true,
       },
-    ]);
+    ], 'movie-detail');
 
     if (detail.providers.length > 0) {
       await upsertMovieSourcesInDb(

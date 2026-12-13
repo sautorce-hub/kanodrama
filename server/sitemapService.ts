@@ -1756,6 +1756,26 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
 
     const buildPromise = (async (): Promise<SitemapCacheRecord> => {
       const buildVersion = getSitemapCatalogVersion();
+      const buildStartedAt = Date.now();
+      const logSitemapBuild = (
+        phase: 'start' | 'done',
+        extra = ''
+      ): void => {
+        if (process.env.NODE_TEST_CONTEXT) return;
+        if (
+          process.argv.some((arg) => arg.includes('.test.'))
+        ) {
+          return;
+        }
+        const durationPart =
+          phase === 'done'
+            ? ` durationMs=${Date.now() - buildStartedAt}`
+            : '';
+        console.log(
+          `[sitemap-build] ${phase} version=${buildVersion} currentVersion=${getSitemapCatalogVersion()}${durationPart}${extra}`
+        );
+      };
+      logSitemapBuild('start');
       const builtAtWibIso = formatSitemapWibIso(
         Date.now(),
         '2026-01-01T00:00:00+07:00'
@@ -2272,6 +2292,10 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         }
         sitemapCache.set(siteOrigin, preserved);
         lastHealthySitemapCache.set(siteOrigin, preserved);
+        logSitemapBuild(
+          'done',
+          ` entries=${preserved.detailEntries.length} degraded=0 preserved=1`
+        );
         return preserved;
       }
 
@@ -2309,6 +2333,10 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
       if (!isDegraded && detailEntries.length > 0) {
         lastHealthySitemapCache.set(siteOrigin, record);
       }
+      logSitemapBuild(
+        'done',
+        ` entries=${detailEntries.length} degraded=${isDegraded ? 1 : 0} preserved=0`
+      );
 
       return record;
     })().finally(() => {
