@@ -110,6 +110,15 @@ import {
   triggerAsyncHomeRevalidate,
 } from './server/homeCache.ts';
 import {
+  STREAM_CACHE_TTL_MS,
+  UpstreamCooldownTracker,
+  createIdleTimeoutController,
+  isMolaStreamPath,
+  readBodyWithIdleTimeout,
+  shouldServeStaleDetail,
+  type IdleTimeoutController,
+} from './server/playbackResilience.ts';
+import {
   getGoogleIndexingStatus,
   notifyCatalogAdditionsToGoogle,
   notifyGoogleIndexingUrls,
@@ -1225,11 +1234,15 @@ function pipeWebStreamToExpress(
   body: unknown,
   req: Request,
   res: Response,
-  fallbackError = 'Upstream stream error'
+  fallbackError = 'Upstream stream error',
+  onChunk?: () => void
 ): void {
   const nodeStream = Readable.fromWeb(
     body as unknown as import('node:stream/web').ReadableStream
   );
+  if (onChunk) {
+    nodeStream.on('data', () => onChunk());
+  }
   const cleanup = () => {
     if (!nodeStream.destroyed) {
       nodeStream.destroy();
@@ -5912,12 +5925,36 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
     });
     app.use(vite.middlewares);
   } else {
+    const staticCacheHeaders = (res: Response, filePath: string) => {
+      if (
+        /[\\/]assets[\\/]/.test(filePath) &&
+        /-[A-Za-z0-9_-]{6,}\.(?:js|css|woff2?)$/i.test(filePath)
+      ) {
+        // Content-hashed build assets never change under the same name.
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      } else if (
+        /\.html$/i.test(filePath) ||
+        /(?:^|[\\/])(?:pwa-sw-v2|sw|dev-sw)\.js$/i.test(filePath) ||
+        /manifest\.webmanifest$/i.test(filePath)
+      ) {
+        // HTML and the service worker must revalidate so a deploy is
+        // picked up immediately instead of pointing at deleted chunks.
+        res.setHeader('Cache-Control', 'no-cache');
+      }
+    };
     if (fs.existsSync(distDir)) {
-      app.use(express.static(distDir, { index: false }));
+      app.use(
+        express.static(distDir, { index: false, setHeaders: staticCacheHeaders })
+      );
     }
     const publicDir = path.resolve(rootDir, 'public');
     if (fs.existsSync(publicDir)) {
-      app.use(express.static(publicDir, { index: false }));
+      app.use(
+        express.static(publicDir, {
+          index: false,
+          setHeaders: staticCacheHeaders,
+        })
+      );
     }
   }
 
@@ -6237,6 +6274,9 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
 
   // Mandatory server-side gateway for all https://api.molatv.id/api/* requests.
   // Injects MOLA_API_TOKEN exclusively on the server and strips embedded tokens from responses.
+  const molaUpstreamCooldown = new UpstreamCooldownTracker();
+  const molaStreamInFlight = new Map<string, Promise<void>>();
+
   app.use('/api/mola', async (req: Request, res: Response) => {
     res.setHeader('X-Robots-Tag', 'noindex, nofollow');
     const rawPath = req.url || '/';
@@ -6296,27 +6336,68 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       req.method === 'GET' && isCacheableMolaListPath(rawPath);
     const cacheableDetailGet =
       req.method === 'GET' && isCacheableMolaDetailOrEpisodePath(rawPath);
-    const isCacheableGet = cacheableListGet || cacheableDetailGet;
+    const cacheableStreamGet =
+      req.method === 'GET' && isMolaStreamPath(rawPath);
+    const isCacheableGet =
+      cacheableListGet || cacheableDetailGet || cacheableStreamGet;
     const molaCacheKey = `mola:${rawPath}`;
-    const cacheTtlMs = cacheableDetailGet ? API_DETAIL_CACHE_TTL_MS : undefined;
+    const cacheTtlMs = cacheableDetailGet
+      ? API_DETAIL_CACHE_TTL_MS
+      : cacheableStreamGet
+      ? STREAM_CACHE_TTL_MS
+      : undefined;
+    const providerSegment =
+      canonicalGatewayPath.split('/')[1]?.toLowerCase() || 'unknown';
+    const isDecryptRoute = upstreamUrl.pathname.toLowerCase().endsWith('/decrypt');
+    const isJsonApiRoute =
+      !isDecryptRoute &&
+      !/\.(?:m3u8|ts|m4s|mp4|webm)$/i.test(upstreamUrl.pathname);
+
+    let staleFallbackEntry: {
+      statusCode: number;
+      payloadJson: string;
+    } | null = null;
+
+    const serveCachedMola = (
+      entry: { statusCode: number; payloadJson: string },
+      label: string
+    ) => {
+      res.status(entry.statusCode);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('X-Mola-Cache', label);
+      res.send(entry.payloadJson);
+    };
 
     if (isCacheableGet) {
       const cached = await getCachedMolaApiResponse(molaCacheKey);
       if (cached) {
-        res.status(cached.statusCode);
-        res.setHeader('Content-Type', 'application/json; charset=utf-8');
-        res.setHeader('X-Mola-Cache', cached.stale ? 'STALE' : 'HIT');
-        res.send(cached.payloadJson);
-
-        if (cached.stale) {
+        if (!cached.stale) {
+          serveCachedMola(cached, 'HIT');
+          return;
+        }
+        const serveStaleWithRevalidate =
+          cacheableListGet ||
+          (cacheableDetailGet && shouldServeStaleDetail(cached.expiresAt));
+        if (serveStaleWithRevalidate) {
+          serveCachedMola(cached, 'STALE');
           markApiRevalidating(molaCacheKey, async () => {
+            if (
+              molaUpstreamCooldown.cooldownRemainingMs(providerSegment) > 0
+            ) {
+              return;
+            }
             try {
               const refreshRes = await fetch(upstreamUrl.toString(), {
                 method: 'GET',
                 headers: { Accept: 'application/json' },
                 signal: AbortSignal.timeout(8000),
               });
+              if (refreshRes.status === 429) {
+                molaUpstreamCooldown.noteRateLimited(providerSegment);
+                return;
+              }
               if (refreshRes.ok) {
+                molaUpstreamCooldown.noteSuccess(providerSegment);
                 const refreshText = await refreshRes.text();
                 const parsed = JSON.parse(refreshText);
                 const sanitized = JSON.stringify(sanitizeMolaPayload(parsed));
@@ -6332,25 +6413,91 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
               // Preserve existing cache on background refresh failure
             }
           });
+          return;
         }
+        // Stream responses and over-age detail payloads fetch fresh;
+        // the stale copy is only a fallback if that fetch fails.
+        staleFallbackEntry = cached;
+      }
+    }
+
+    // Respect upstream 429s: during cooldown, do not hit the upstream
+    // at all. Serve stale cache when we have it, else a clear 429.
+    if (isJsonApiRoute) {
+      const cooldownMs =
+        molaUpstreamCooldown.cooldownRemainingMs(providerSegment);
+      if (cooldownMs > 0) {
+        if (staleFallbackEntry) {
+          serveCachedMola(staleFallbackEntry, 'STALE-FALLBACK');
+          return;
+        }
+        res.setHeader('Retry-After', String(Math.ceil(cooldownMs / 1000)));
+        res.status(429).json({
+          success: false,
+          error: 'Upstream rate limited; retry shortly',
+          retryAfterMs: cooldownMs,
+        });
         return;
       }
     }
 
-    const isDecryptRoute = upstreamUrl.pathname.toLowerCase().endsWith('/decrypt');
-    const upstreamAbort = new AbortController();
+    // Dedupe concurrent identical stream requests onto one upstream
+    // fetch; followers then serve from the fresh cache entry.
+    let resolveInFlight: (() => void) | null = null;
+    if (cacheableStreamGet) {
+      const existing = molaStreamInFlight.get(molaCacheKey);
+      if (existing) {
+        await Promise.race([
+          existing,
+          new Promise((resolve) => setTimeout(resolve, 10000)),
+        ]);
+        const cached = await getCachedMolaApiResponse(molaCacheKey);
+        if (cached && !cached.stale) {
+          serveCachedMola(cached, 'HIT');
+          return;
+        }
+        if (cached) staleFallbackEntry = cached;
+        const cooldownMs =
+          molaUpstreamCooldown.cooldownRemainingMs(providerSegment);
+        if (cooldownMs > 0) {
+          if (staleFallbackEntry) {
+            serveCachedMola(staleFallbackEntry, 'STALE-FALLBACK');
+            return;
+          }
+          res.setHeader('Retry-After', String(Math.ceil(cooldownMs / 1000)));
+          res.status(429).json({
+            success: false,
+            error: 'Upstream rate limited; retry shortly',
+            retryAfterMs: cooldownMs,
+          });
+          return;
+        }
+      }
+      let resolveFn!: () => void;
+      const promise = new Promise<void>((resolve) => {
+        resolveFn = resolve;
+      });
+      molaStreamInFlight.set(molaCacheKey, promise);
+      resolveInFlight = () => {
+        if (molaStreamInFlight.get(molaCacheKey) === promise) {
+          molaStreamInFlight.delete(molaCacheKey);
+        }
+        resolveFn();
+      };
+    }
+
+    const idleTimeout = createIdleTimeoutController(
+      isDecryptRoute ? 15000 : 8000,
+      20000
+    );
     let clientClosed = false;
     const markClientClosed = () => {
       if (res.writableFinished) return;
       clientClosed = true;
-      upstreamAbort.abort();
+      idleTimeout.abort();
     };
     res.once('close', markClientClosed);
     req.once('aborted', markClientClosed);
-    const upstreamTimer = setTimeout(
-      () => upstreamAbort.abort(),
-      isDecryptRoute ? 15000 : 8000
-    );
 
     try {
       if (clientClosed || res.destroyed || res.writableEnded) {
@@ -6368,11 +6515,22 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       const upstream = await fetch(upstreamUrl.toString(), {
         method: req.method === 'HEAD' ? 'HEAD' : 'GET',
         headers: upstreamHeaders,
-        signal: upstreamAbort.signal,
+        signal: idleTimeout.signal,
       });
 
       if (clientClosed || res.destroyed || res.writableEnded) {
         return;
+      }
+
+      if (upstream.status === 429 && isJsonApiRoute) {
+        molaUpstreamCooldown.noteRateLimited(providerSegment);
+        if (staleFallbackEntry && !res.headersSent) {
+          void upstream.body?.cancel().catch(() => {});
+          serveCachedMola(staleFallbackEntry, 'STALE-FALLBACK');
+          return;
+        }
+      } else if (upstream.ok && isJsonApiRoute) {
+        molaUpstreamCooldown.noteSuccess(providerSegment);
       }
 
       const contentType =
@@ -6416,10 +6574,11 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
               if (rangeHeader) {
                 targetHeaders.Range = rangeHeader;
               }
+              idleTimeout.headersReceived();
               const mediaRes = await fetch(resolvedMediaUrl, {
                 method: req.method === 'HEAD' ? 'HEAD' : 'GET',
                 headers: targetHeaders,
-                signal: upstreamAbort.signal,
+                signal: idleTimeout.signal,
               });
               if (clientClosed || res.destroyed || res.writableEnded) {
                 return;
@@ -6442,7 +6601,8 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
                   mediaRes.body,
                   req,
                   res,
-                  'Decrypted media stream interrupted'
+                  'Decrypted media stream interrupted',
+                  () => idleTimeout.touch()
                 );
               } else {
                 res.send(Buffer.from(await mediaRes.arrayBuffer()));
@@ -6590,11 +6750,13 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       if (contentLength) res.setHeader('Content-Length', contentLength);
 
       if (upstream.body) {
+        idleTimeout.headersReceived();
         pipeWebStreamToExpress(
           upstream.body,
           req,
           res,
-          'Upstream API gateway stream interrupted'
+          'Upstream API gateway stream interrupted',
+          () => idleTimeout.touch()
         );
       } else {
         const buf = Buffer.from(await upstream.arrayBuffer());
@@ -6606,15 +6768,14 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       if (clientClosed || res.destroyed || res.writableEnded) {
         return;
       }
-      if (cacheableListGet) {
-        const staleFallback = await getCachedMolaApiResponse(molaCacheKey).catch(
-          () => null
-        );
-        if (staleFallback && !res.headersSent && !clientClosed) {
-          res.status(staleFallback.statusCode);
-          res.setHeader('Content-Type', 'application/json; charset=utf-8');
-          res.setHeader('X-Mola-Cache', 'STALE-FALLBACK');
-          res.send(staleFallback.payloadJson);
+      if (!res.headersSent && !clientClosed) {
+        const staleFallback =
+          staleFallbackEntry ??
+          (cacheableListGet
+            ? await getCachedMolaApiResponse(molaCacheKey).catch(() => null)
+            : null);
+        if (staleFallback) {
+          serveCachedMola(staleFallback, 'STALE-FALLBACK');
           return;
         }
       }
@@ -6624,7 +6785,15 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         res.status(502).json({ success: false, error: message });
       }
     } finally {
-      clearTimeout(upstreamTimer);
+      // If a media pipe is still flowing, keep the idle deadline
+      // armed until the response closes; dispose immediately only
+      // when nothing is streaming anymore.
+      if (!res.headersSent || res.writableFinished) {
+        idleTimeout.dispose();
+      } else {
+        res.once('close', () => idleTimeout.dispose());
+      }
+      resolveInFlight?.();
       res.off('close', markClientClosed);
       req.off('aborted', markClientClosed);
     }
@@ -6772,18 +6941,32 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       upstream: globalThis.Response;
       contentType: string;
       isM3u8: boolean;
+      idle: IdleTimeoutController;
     }> => {
-      const upstream = await fetch(targetUrl.toString(), {
-        method: 'GET',
-        headers: buildProxyUpstreamHeaders(targetUrl, req),
-        signal: AbortSignal.timeout(15000),
+      // TTFB + idle deadlines: a slow but flowing download must not
+      // be cut by a whole-body timeout.
+      const idle = createIdleTimeoutController(15000, 20000);
+      res.once('close', () => {
+        if (!res.writableFinished) idle.abort();
+        idle.dispose();
       });
-      const contentType =
-        upstream.headers.get('content-type') || 'application/octet-stream';
-      const isM3u8 =
-        targetUrl.pathname.toLowerCase().endsWith('.m3u8') ||
-        contentType.toLowerCase().includes('mpegurl');
-      return { upstream, contentType, isM3u8 };
+      try {
+        const upstream = await fetch(targetUrl.toString(), {
+          method: 'GET',
+          headers: buildProxyUpstreamHeaders(targetUrl, req),
+          signal: idle.signal,
+        });
+        idle.headersReceived();
+        const contentType =
+          upstream.headers.get('content-type') || 'application/octet-stream';
+        const isM3u8 =
+          targetUrl.pathname.toLowerCase().endsWith('.m3u8') ||
+          contentType.toLowerCase().includes('mpegurl');
+        return { upstream, contentType, isM3u8, idle };
+      } catch (err) {
+        idle.dispose();
+        throw err;
+      }
     };
 
     const resolveRecoveredCoverUrl = async (): Promise<URL | null> => {
@@ -6813,6 +6996,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         upstream: globalThis.Response;
         contentType: string;
         isM3u8: boolean;
+        idle: IdleTimeoutController;
       };
       try {
         fetched = await fetchAndMaybeConvertImage(activeUrl);
@@ -6849,7 +7033,11 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       const { upstream, contentType, isM3u8 } = fetched;
 
       if (upstream.ok && isM3u8) {
-        const rawPlaylist = await upstream.text();
+        const rawPlaylist = (
+          await readBodyWithIdleTimeout(upstream.body, () =>
+            fetched.idle.touch()
+          )
+        ).toString('utf-8');
         if (rawPlaylist.length > 0) {
           const wrapProxy = (target: string) => {
             try {
@@ -6901,7 +7089,10 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         maybeHeicOrImageBuffer &&
         (!contentLenHeader || contentLenHeader <= MAX_PROXY_IMAGE_BYTES)
       ) {
-        const bodyBuffer = Buffer.from(await upstream.arrayBuffer());
+        const bodyBuffer = await readBodyWithIdleTimeout(
+          upstream.body,
+          () => fetched.idle.touch()
+        );
         if (bodyBuffer.length > 0) {
           const isHeicPayload =
             lowerCt.includes('image/heic') ||
@@ -6961,10 +7152,13 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
           upstream.body,
           req,
           res,
-          'Upstream proxy stream interrupted'
+          'Upstream proxy stream interrupted',
+          () => fetched.idle.touch()
         );
       } else {
-        const buf = Buffer.from(await upstream.arrayBuffer());
+        const buf = await readBodyWithIdleTimeout(upstream.body, () =>
+          fetched.idle.touch()
+        );
         res.send(buf);
       }
     } catch (err) {
@@ -7631,11 +7825,17 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         upstreamHeaders.Origin = 'https://www.moboreels.com';
       }
 
+      const idle = createIdleTimeoutController(15000, 20000);
+      res.once('close', () => {
+        if (!res.writableFinished) idle.abort();
+        idle.dispose();
+      });
       const upstream = await fetch(parsed.toString(), {
         method: 'GET',
         headers: upstreamHeaders,
-        signal: AbortSignal.timeout(15000),
+        signal: idle.signal,
       });
+      idle.headersReceived();
 
       const contentType =
         upstream.headers.get('content-type') || 'application/octet-stream';
@@ -7654,7 +7854,9 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         contentType.toLowerCase().includes('mpegurl');
 
       if (upstream.ok && isM3u8) {
-        const rawPlaylist = await upstream.text();
+        const rawPlaylist = (
+          await readBodyWithIdleTimeout(upstream.body, () => idle.touch())
+        ).toString('utf-8');
         if (rawPlaylist.length > 0) {
           const wrapSigned = (target: string) => {
             try {
@@ -7699,10 +7901,13 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
           upstream.body,
           req,
           res,
-          'Signed stream connection interrupted'
+          'Signed stream connection interrupted',
+          () => idle.touch()
         );
       } else {
-        const buf = Buffer.from(await upstream.arrayBuffer());
+        const buf = await readBodyWithIdleTimeout(upstream.body, () =>
+          idle.touch()
+        );
         res.send(buf);
       }
     } catch (err) {
@@ -13024,6 +13229,11 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         res.setHeader('Cache-Control', 'no-store, max-age=0');
       } else if (isWatchSsrResponse) {
         res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      }
+      if (!res.getHeader('Cache-Control')) {
+        // HTML references hashed chunks; it must revalidate on every
+        // load so deploys never strand visitors on deleted chunks.
+        res.setHeader('Cache-Control', 'no-cache');
       }
       res.setHeader('Referrer-Policy', 'no-referrer-when-downgrade');
       res

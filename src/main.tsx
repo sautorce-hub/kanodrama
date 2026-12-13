@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import { DramaProvider } from './context/DramaContext.tsx';
+import { maybeReloadOnceForChunkError } from './utils/chunkReload.ts';
 import './index.css';
 
 class RootErrorBoundary extends React.Component<
@@ -20,6 +21,9 @@ class RootErrorBoundary extends React.Component<
 
   componentDidCatch(error: unknown) {
     console.error('[KanoDrama] Render error caught by RootErrorBoundary:', error);
+    // Stale lazy chunk after a deploy: one automatic reload recovers
+    // with fresh HTML/chunks instead of stranding the user here.
+    maybeReloadOnceForChunkError(error);
   }
 
   render() {
@@ -88,6 +92,15 @@ try {
   }
 } catch {
   // Ignore service worker security/storage restrictions in Incognito or embedded contexts
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('unhandledrejection', (event) => {
+    maybeReloadOnceForChunkError(event.reason);
+  });
+  window.addEventListener('error', (event) => {
+    maybeReloadOnceForChunkError(event.error ?? event.message);
+  });
 }
 
 createRoot(document.getElementById('root')!).render(

@@ -78,7 +78,9 @@ export default defineConfig(() => {
                 networkTimeoutSeconds: 4,
                 expiration: {
                   maxEntries: 24,
-                  maxAgeSeconds: 60 * 60 * 24,
+                  // HTML references hashed chunks; do not serve a
+                  // day-old shell after a deploy.
+                  maxAgeSeconds: 60 * 60,
                 },
                 cacheableResponse: { statuses: [0, 200] },
               },
@@ -116,7 +118,9 @@ export default defineConfig(() => {
                 networkTimeoutSeconds: 5,
                 expiration: {
                   maxEntries: 80,
-                  maxAgeSeconds: 60 * 60 * 24 * 3,
+                  // Episode payloads can carry signed stream URLs;
+                  // a multi-day-old copy risks expired links.
+                  maxAgeSeconds: 60 * 60 * 6,
                 },
                 cacheableResponse: { statuses: [0, 200] },
               },

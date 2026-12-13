@@ -2114,6 +2114,8 @@ export async function getCachedMolaApiResponse(cacheKey: string): Promise<{
   statusCode: number;
   payloadJson: string;
   stale: boolean;
+  updatedAt: number;
+  expiresAt: number;
 } | null> {
   const now = Date.now();
   const mem = memoryApiCache.get(cacheKey);
@@ -2122,6 +2124,8 @@ export async function getCachedMolaApiResponse(cacheKey: string): Promise<{
       statusCode: mem.statusCode,
       payloadJson: mem.payloadJson,
       stale: now > mem.expiresAt,
+      updatedAt: mem.updatedAt,
+      expiresAt: mem.expiresAt,
     };
   }
 
@@ -2154,6 +2158,8 @@ export async function getCachedMolaApiResponse(cacheKey: string): Promise<{
         statusCode,
         payloadJson: row.payload_json,
         stale: now > expiresAt,
+        updatedAt,
+        expiresAt,
       };
     }
   } catch {

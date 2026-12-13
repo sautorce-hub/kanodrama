@@ -327,6 +327,31 @@ export function isFatalProviderError(err: unknown): boolean {
   );
 }
 
+export type StreamRetryDecision = 'break' | 'retry-once' | 'next-variant';
+
+/**
+ * How stream fetching should react to a failure. Parameter variants
+ * exist for providers whose id/episode parameter names differ; they
+ * must NOT be fired when the upstream is rate-limiting or timing out,
+ * because every variant hammers the same struggling upstream.
+ * - 429/499: stop entirely (429 was already retried once with backoff
+ *   inside requestProviderJson; 499 means the client went away).
+ * - 408/502/504/timeout: one retry of the same variant after a pause.
+ * - anything else (404, success=false, no playable stream): the next
+ *   parameter variant may legitimately succeed.
+ */
+export function streamRetryDecision(err: unknown): StreamRetryDecision {
+  if (err instanceof ApiHttpError) {
+    if (err.status === 429 || err.status === 499) return 'break';
+    if (err.status === 408 || err.status === 502 || err.status === 504) {
+      return 'retry-once';
+    }
+    return 'next-variant';
+  }
+  if (isAbortedOrTransientProviderError(err)) return 'retry-once';
+  return 'next-variant';
+}
+
 export function isAbortedOrTransientProviderError(err: unknown): boolean {
   if (!err) return false;
   if (err instanceof ApiHttpError) {
@@ -437,8 +462,8 @@ async function requestProviderJson<T = unknown>(
         await new Promise((r) => setTimeout(r, 650));
         return fetchOnce(url, attempt + 1);
       }
-      if (res.status === 429 && attempt < 2 && !externalSignal?.aborted) {
-        await new Promise((r) => setTimeout(r, 1050 + attempt * 500));
+      if (res.status === 429 && attempt < 1 && !externalSignal?.aborted) {
+        await new Promise((r) => setTimeout(r, 1500));
         return fetchOnce(url, attempt + 1);
       }
       if (!res.ok) {
@@ -456,8 +481,8 @@ async function requestProviderJson<T = unknown>(
       }
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const obj = parsed as Record<string, unknown>;
-        if (obj.code === 429 && attempt < 2 && !externalSignal?.aborted) {
-          await new Promise((r) => setTimeout(r, 1050 + attempt * 500));
+        if (obj.code === 429 && attempt < 1 && !externalSignal?.aborted) {
+          await new Promise((r) => setTimeout(r, 1500));
           return fetchOnce(url, attempt + 1);
         }
         if (
@@ -1314,6 +1339,7 @@ async function requestStreamWithFallback(
     });
   }
 
+  let transientRetried = false;
   for (const attempt of attemptVariants) {
     try {
       const json = await requestProviderJson(
@@ -1326,6 +1352,26 @@ async function requestStreamWithFallback(
     } catch (err) {
       if (isFatalProviderError(err)) throw err;
       lastError = err;
+      const decision = streamRetryDecision(err);
+      if (decision === 'break') break;
+      if (decision === 'retry-once') {
+        if (transientRetried) break;
+        transientRetried = true;
+        await new Promise((r) => setTimeout(r, 1500));
+        try {
+          const json = await requestProviderJson(
+            baseUrl,
+            attempt.path,
+            attempt.params,
+            langVal
+          );
+          return normalizeStream(json, bookId, episode, provider);
+        } catch (retryErr) {
+          if (isFatalProviderError(retryErr)) throw retryErr;
+          lastError = retryErr;
+          if (streamRetryDecision(retryErr) !== 'next-variant') break;
+        }
+      }
     }
   }
 
@@ -3521,62 +3567,47 @@ async function fetchStreamWithPlainFallback(
   epParam = 'episode',
   extraParams: Record<string, string | number> = {}
 ): Promise<StreamSource> {
-  const [encRes, plainRes] = await Promise.allSettled([
-    requestProviderJson(
-      baseUrl,
-      '/stream',
-      { [idParam]: bookId, [epParam]: episode, ...extraParams },
-      langVal
-    ),
-    requestProviderJson(
-      baseUrl,
-      '/stream_plain',
-      { [idParam]: bookId, [epParam]: episode, ...extraParams },
-      langVal
-    ),
-  ]);
-
-  let primary: StreamSource | null = null;
-  if (encRes.status === 'fulfilled') {
+  // Sequential, plain first: firing /stream and /stream_plain in
+  // parallel doubled upstream load on every play. The encrypted
+  // endpoint is only tried when plain genuinely fails, and transient
+  // upstream errors (429/timeout) stop instead of hammering further.
+  let lastError: unknown = null;
+  const tryFetch = async (
+    path: '/stream' | '/stream_plain'
+  ): Promise<StreamSource | null> => {
     try {
-      primary = normalizeStream(encRes.value, bookId, episode, provider);
-    } catch {
-      primary = null;
+      const json = await requestProviderJson(
+        baseUrl,
+        path,
+        { [idParam]: bookId, [epParam]: episode, ...extraParams },
+        langVal
+      );
+      return normalizeStream(json, bookId, episode, provider);
+    } catch (err) {
+      if (isFatalProviderError(err)) throw err;
+      lastError = err;
+      return null;
     }
-  }
+  };
 
-  let plain: StreamSource | null = null;
-  if (plainRes.status === 'fulfilled') {
-    try {
-      plain = normalizeStream(plainRes.value, bookId, episode, provider);
-    } catch {
-      plain = null;
-    }
+  let plain = await tryFetch('/stream_plain');
+  if (!plain && streamRetryDecision(lastError) === 'retry-once') {
+    await new Promise((r) => setTimeout(r, 1500));
+    plain = await tryFetch('/stream_plain');
   }
-
-  if (plain && primary) {
-    const mergedQualities: StreamQualityOption[] = [...plain.qualities];
-    const seen = new Set(mergedQualities.map((q) => q.url));
-    for (const q of primary.qualities) {
-      if (!seen.has(q.url)) {
-        seen.add(q.url);
-        mergedQualities.push({
-          quality: `${q.quality} (AES)`,
-          url: q.url,
-        });
-      }
-    }
-    return {
-      ...plain,
-      qualities: mergedQualities,
-      subtitles: plain.subtitles ?? primary.subtitles,
-    };
-  }
-
   if (plain) return plain;
+  if (streamRetryDecision(lastError) === 'break') {
+    throw lastError instanceof Error
+      ? lastError
+      : new Error(`No playable stream returned by ${provider} for EP ${episode}.`);
+  }
+
+  const primary = await tryFetch('/stream');
   if (primary) return primary;
 
-  throw new Error(`No playable stream returned by ${provider} for EP ${episode}.`);
+  throw lastError instanceof Error
+    ? lastError
+    : new Error(`No playable stream returned by ${provider} for EP ${episode}.`);
 }
 
 function createStandardProvider(config: {
@@ -5488,7 +5519,10 @@ export function createResilientMolaProvider(config: {
           : meta?.chapterIndex0;
 
       let lastError: unknown = null;
-      for (const idParam of idParams) {
+      let transientRetried = false;
+      // Parameter discovery variants must not keep firing while the
+      // upstream is rate-limiting or timing out.
+      variantLoops: for (const idParam of idParams) {
         for (const epParam of epParams) {
           const epValues =
             typeof epIdx0 === 'number' && epIdx0 !== episode
@@ -5496,13 +5530,13 @@ export function createResilientMolaProvider(config: {
               : [episode];
           for (const epVal of epValues) {
             for (const path of ['/stream', '/stream_plain'] as const) {
+              const params: Record<string, string | number> = {
+                [idParam]: bookId,
+                [epParam]: epVal,
+                ...(validChId ? { chapter_id: validChId } : {}),
+                ...(validEid ? { eid: validEid } : {}),
+              };
               try {
-                const params: Record<string, string | number> = {
-                  [idParam]: bookId,
-                  [epParam]: epVal,
-                  ...(validChId ? { chapter_id: validChId } : {}),
-                  ...(validEid ? { eid: validEid } : {}),
-                };
                 const json = await requestProviderJson(baseUrl, path, params, langVal);
                 const stream = normalizeStream(json, bookId, episode, id);
                 discovered.idParam = idParam;
@@ -5511,6 +5545,26 @@ export function createResilientMolaProvider(config: {
               } catch (err) {
                 if (isFatalProviderError(err)) throw err;
                 lastError = err;
+                const decision = streamRetryDecision(err);
+                if (decision === 'break') break variantLoops;
+                if (decision === 'retry-once') {
+                  if (transientRetried) break variantLoops;
+                  transientRetried = true;
+                  await new Promise((r) => setTimeout(r, 1500));
+                  try {
+                    const json = await requestProviderJson(baseUrl, path, params, langVal);
+                    const stream = normalizeStream(json, bookId, episode, id);
+                    discovered.idParam = idParam;
+                    discovered.epParam = epParam;
+                    return stream;
+                  } catch (retryErr) {
+                    if (isFatalProviderError(retryErr)) throw retryErr;
+                    lastError = retryErr;
+                    if (streamRetryDecision(retryErr) !== 'next-variant') {
+                      break variantLoops;
+                    }
+                  }
+                }
               }
             }
           }

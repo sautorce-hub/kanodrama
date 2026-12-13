@@ -1,0 +1,169 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  defaultTargetHeightForProvider,
+  parseQualityHeight,
+  pickDefaultQuality,
+} from '../src/utils/qualitySelection';
+import {
+  CHUNK_RELOAD_GUARD_WINDOW_MS,
+  isChunkLoadError,
+  shouldReloadForChunkError,
+} from '../src/utils/chunkReload';
+import {
+  ApiHttpError,
+  streamRetryDecision,
+} from '../src/services/dramaProviders';
+import {
+  DETAIL_STALE_MAX_AGE_MS,
+  UpstreamCooldownTracker,
+  createIdleTimeoutController,
+  isMolaStreamPath,
+  shouldServeStaleDetail,
+} from '../server/playbackResilience';
+
+const q = (quality: string) => ({
+  quality,
+  url: `https://cdn.example.com/${quality}.mp4`,
+});
+
+test('default quality targets 720p instead of 1080p', () => {
+  const qualities = [q('1080p'), q('720p'), q('540p')];
+  assert.equal(pickDefaultQuality(qualities, 'DramaBoxV2')?.quality, '720p');
+  assert.equal(defaultTargetHeightForProvider('DramaBoxV2'), 720);
+});
+
+test('default quality prefers H.264 at the target height', () => {
+  const qualities = [q('1080p'), q('720p'), q('720p (H.264)')];
+  assert.equal(
+    pickDefaultQuality(qualities, 'DramaBoxV2')?.quality,
+    '720p (H.264)'
+  );
+});
+
+test('MeloLoV2 defaults to 540p on its slow decrypt path', () => {
+  const qualities = [q('720p'), q('540p'), q('480p'), q('360p'), q('240p')];
+  assert.equal(pickDefaultQuality(qualities, 'MeloLoV2')?.quality, '540p');
+  assert.equal(defaultTargetHeightForProvider('MeloLoV2'), 540);
+});
+
+test('default quality falls to highest below, then lowest above target', () => {
+  assert.equal(
+    pickDefaultQuality([q('1080p'), q('540p'), q('360p')], 'NetShort')
+      ?.quality,
+    '540p'
+  );
+  assert.equal(
+    pickDefaultQuality([q('1080p')], 'NetShort')?.quality,
+    '1080p'
+  );
+  assert.equal(pickDefaultQuality([q('Auto'), q('HD')])?.quality, 'Auto');
+  assert.equal(pickDefaultQuality([]), undefined);
+  assert.equal(parseQualityHeight('720p (H.264)'), 720);
+  assert.equal(parseQualityHeight('HD'), null);
+});
+
+test('chunk load errors are detected, other errors are not', () => {
+  assert.equal(
+    isChunkLoadError(
+      new Error('Failed to fetch dynamically imported module: /assets/x.js')
+    ),
+    true
+  );
+  assert.equal(isChunkLoadError(new Error('Loading chunk 42 failed.')), true);
+  const named = new Error('boom');
+  named.name = 'ChunkLoadError';
+  assert.equal(isChunkLoadError(named), true);
+  assert.equal(isChunkLoadError(new Error('Network request failed')), false);
+  assert.equal(isChunkLoadError(null), false);
+});
+
+test('chunk reload guard allows once per window', () => {
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => void store.set(k, v),
+  };
+  const err = new Error('Failed to fetch dynamically imported module');
+  const now = 1_000_000;
+  assert.equal(shouldReloadForChunkError(err, storage, now), true);
+  assert.equal(shouldReloadForChunkError(err, storage, now + 1000), false);
+  assert.equal(
+    shouldReloadForChunkError(
+      err,
+      storage,
+      now + CHUNK_RELOAD_GUARD_WINDOW_MS + 1
+    ),
+    true
+  );
+  assert.equal(
+    shouldReloadForChunkError(new Error('other'), storage, now),
+    false
+  );
+});
+
+test('stream retry decision stops hammering a struggling upstream', () => {
+  assert.equal(streamRetryDecision(new ApiHttpError(429, 'x')), 'break');
+  assert.equal(streamRetryDecision(new ApiHttpError(499, 'x')), 'break');
+  assert.equal(streamRetryDecision(new ApiHttpError(502, 'x')), 'retry-once');
+  assert.equal(streamRetryDecision(new ApiHttpError(504, 'x')), 'retry-once');
+  assert.equal(streamRetryDecision(new ApiHttpError(408, 'x')), 'retry-once');
+  assert.equal(
+    streamRetryDecision(new ApiHttpError(404, 'x')),
+    'next-variant'
+  );
+  assert.equal(
+    streamRetryDecision(new Error('No playable stream returned')),
+    'next-variant'
+  );
+});
+
+test('upstream cooldown backs off per provider and clears on success', () => {
+  const tracker = new UpstreamCooldownTracker();
+  const now = 5_000_000;
+  assert.equal(tracker.cooldownRemainingMs('dramaboxv2', now), 0);
+  const first = tracker.noteRateLimited('dramaboxv2', now);
+  assert.equal(first, 20_000);
+  assert.ok(tracker.cooldownRemainingMs('dramaboxv2', now + 1000) > 0);
+  assert.equal(tracker.cooldownRemainingMs('netshort', now), 0);
+  const second = tracker.noteRateLimited('dramaboxv2', now + 1000);
+  assert.equal(second, 40_000);
+  tracker.noteSuccess('dramaboxv2');
+  assert.equal(tracker.cooldownRemainingMs('dramaboxv2', now + 1000), 0);
+});
+
+test('stream path detection and stale detail bound', () => {
+  assert.equal(isMolaStreamPath('/dramaboxv2/stream?book_id=1'), true);
+  assert.equal(isMolaStreamPath('/storyreel/stream_plain?book_id=1'), true);
+  assert.equal(isMolaStreamPath('/dramaboxv2/detail?book_id=1'), false);
+  assert.equal(isMolaStreamPath('/dramaboxv2/allepisode?book_id=1'), false);
+  const expiresAt = 10_000_000;
+  assert.equal(shouldServeStaleDetail(expiresAt, expiresAt + 1000), true);
+  assert.equal(
+    shouldServeStaleDetail(
+      expiresAt,
+      expiresAt + DETAIL_STALE_MAX_AGE_MS + 1
+    ),
+    false
+  );
+});
+
+test('idle timeout aborts on TTFB stall but not while chunks flow', async () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  const stalled = createIdleTimeoutController(30, 50);
+  await sleep(60);
+  assert.equal(stalled.signal.aborted, true);
+  stalled.dispose();
+
+  const flowing = createIdleTimeoutController(30, 50);
+  flowing.headersReceived();
+  for (let i = 0; i < 4; i += 1) {
+    await sleep(20);
+    flowing.touch();
+  }
+  assert.equal(flowing.signal.aborted, false);
+  await sleep(90);
+  assert.equal(flowing.signal.aborted, true);
+  flowing.dispose();
+});

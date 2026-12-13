@@ -58,6 +58,7 @@ import {
   readOfflineCachedEpisode,
 } from '../utils/offlineCache';
 import { useDramaContext } from '../context/DramaContext';
+import { pickDefaultQuality } from '../utils/qualitySelection';
 import { formatCanonicalTime, formatEpisodeNumberLabel } from '../i18n/helpers';
 import {
   buildDescriptivePosterAlt,
@@ -1121,15 +1122,11 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
         }).then((saved) => {
           if (saved) setIsOfflineReady(true);
         });
-        const preferred =
-          data.qualities.find((q) => q.quality.includes('H.264') && q.quality.includes('720')) ??
-          data.qualities.find((q) => q.quality.includes('1080')) ??
-          data.qualities.find((q) => q.quality.includes('720')) ??
-          data.qualities[0];
+        const preferred = pickDefaultQuality(data.qualities, provider);
         const isMeloloProv = provider === 'MeloLoV2';
         const decryptBase = '/api/mola/melolo';
         const rawChosenUrl = isMeloloProv
-          ? ensureMeloloDecryptedUrl(data.streamUrl || preferred?.url || '', decryptBase)
+          ? ensureMeloloDecryptedUrl(preferred?.url || data.streamUrl || '', decryptBase)
           : (preferred?.url ?? firstDirect?.url ?? data.streamUrl);
         rawSelectedUrlRef.current = rawChosenUrl;
         const resolvedDirectType: 'hls' | 'mp4' =
@@ -1146,9 +1143,7 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
         setActiveServerType(resolvedDirectType);
         setSelectedUrl(securedUrl);
         setSelectedQuality(
-          isMeloloProv && data.streamUrl === rawChosenUrl
-            ? 'HD'
-            : (preferred?.quality ?? firstDirect?.quality ?? 'HD')
+          preferred?.quality ?? firstDirect?.quality ?? 'HD'
         );
       }
     } catch (err) {
@@ -1341,6 +1336,10 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
     if (isM3u8 && Hls.isSupported()) {
       const hls = new Hls({
         enableWorker: true,
+        // Start at the lowest level and never exceed the player size;
+        // ABR ramps up once real throughput is measured.
+        startLevel: 0,
+        capLevelToPlayerSize: true,
         manifestLoadingTimeOut: 20000,
         manifestLoadingMaxRetry: 2,
         levelLoadingTimeOut: 20000,
