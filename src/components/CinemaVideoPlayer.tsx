@@ -67,6 +67,13 @@ import {
 } from '../utils/seo';
 import { ProviderBadge } from './ProviderBadge';
 import { ShareDramaModal } from './ShareDramaModal';
+import { EpisodeAdInterstitial } from './EpisodeAdInterstitial';
+import {
+  adGateBlockIndex,
+  needsAdGate,
+  readUnlockedBlocks,
+  unlockBlock,
+} from '../utils/episodeAdGate';
 import { VideoPointsCounter } from './VideoPointsCounter';
 import type {
   DramaItem,
@@ -244,6 +251,7 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
     t,
     syncLanguageFromContent,
     user,
+    streak,
     visitorId,
     isDramaLiked,
     getDramaLikesCount,
@@ -335,6 +343,11 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
     unlockMode: boolean;
   }>({ open: false, targetEpisode: episodeNumber, unlockMode: false });
 
+  const [adGate, setAdGate] = useState<{
+    targetEp: number;
+    blockIndex: number;
+  } | null>(null);
+  const adGateDismissedRef = useRef<string>('');
   const [commentInput, setCommentInput] = useState('');
   const [floatingBursts, setFloatingBursts] = useState<
     { id: number; text: string }[]
@@ -1677,13 +1690,73 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
     onChangeEpisode(targetEp);
   };
 
+  // --- Episode ad interstitial gate ---
+  // Episode 1 is free; blocks of 5 follow ([2-6], [7-11], ...).
+  // Entering a locked block shows a 10s countdown interstitial with
+  // optional ad buttons (no forced clicks). VIP users are exempt.
+  const adGateDramaId = drama ? `${drama.provider}:${drama.bookId}` : '';
+  const adGateExempt = Boolean(streak?.isVipCoffeeLover);
+
+  const openAdGate = (targetEp: number) => {
+    const blockIndex = adGateBlockIndex(targetEp);
+    if (blockIndex < 0) return;
+    const v = videoRef.current;
+    if (v && !v.paused) {
+      v.pause();
+      setIsPlaying(false);
+    }
+    setAdGate({ targetEp, blockIndex });
+  };
+
   const attemptEpisodeChange = (
     targetEp: number,
     _options?: { fromAutoNext?: boolean }
   ) => {
     if (!drama || targetEp < 1 || targetEp > totalEpisodes) return;
+    if (
+      !adGateExempt &&
+      needsAdGate(targetEp, readUnlockedBlocks(adGateDramaId))
+    ) {
+      openAdGate(targetEp);
+      return;
+    }
     commitEpisodeChange(targetEp);
   };
+
+  const handleAdGateContinue = () => {
+    if (!adGate) return;
+    unlockBlock(adGateDramaId, adGate.blockIndex);
+    const target = adGate.targetEp;
+    setAdGate(null);
+    if (target !== episodeNumber) {
+      commitEpisodeChange(target);
+    } else {
+      // Direct load into a locked block: resume playback now.
+      const v = videoRef.current;
+      if (v) {
+        void v.play().catch(() => {});
+      }
+    }
+  };
+
+  const handleAdGateCancel = () => {
+    if (adGate) {
+      adGateDismissedRef.current = `${adGateDramaId}:${adGate.blockIndex}`;
+    }
+    setAdGate(null);
+  };
+
+  // Direct load / deep link into a locked block also gates playback.
+  useEffect(() => {
+    if (!drama || adGateExempt || adGate) return;
+    const blockIndex = adGateBlockIndex(episodeNumber);
+    if (blockIndex < 0) return;
+    if (!needsAdGate(episodeNumber, readUnlockedBlocks(adGateDramaId))) return;
+    if (adGateDismissedRef.current === `${adGateDramaId}:${blockIndex}`) return;
+    openAdGate(episodeNumber);
+    // openAdGate/adGate intentionally omitted: guard above prevents loops.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drama?.bookId, drama?.provider, episodeNumber, adGateExempt]);
 
   const unlockOrientation = () => {
     try {
@@ -5175,6 +5248,18 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
           </>
         );
       })()}
+
+      {/* Episode ad interstitial (countdown, optional ad clicks) */}
+      {adGate && (
+        <EpisodeAdInterstitial
+          open
+          episodeNumber={adGate.targetEp}
+          blockIndex={adGate.blockIndex}
+          language={language}
+          onContinue={handleAdGateContinue}
+          onCancel={handleAdGateCancel}
+        />
+      )}
 
       {/* Share & Share-to-Unlock Modal inside Player */}
       <ShareDramaModal
