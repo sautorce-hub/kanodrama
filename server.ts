@@ -18,6 +18,7 @@ import express, { type Request, type Response } from 'express';
 import compression from 'compression';
 import { createServer as createViteServer, type ViteDevServer } from 'vite';
 import {
+  AD_GATE_STEP_URLS,
   ALLOWED_PAYOUT_METHODS,
   ACTIVE_VISITOR_TTL_SECONDS,
   DatabaseUnavailableError,
@@ -35,6 +36,7 @@ import {
   deleteWatchHistoryInDb,
   ensureDatabaseReady,
   filterCatalogFromDb,
+  getAdUnlockStatusForActor,
   getDramaStatsFromDb,
   getJakartaDateKey,
   getMostWatchedVideosFromDb,
@@ -64,6 +66,7 @@ import {
   listUserPayoutsFromDb,
   listWatchHistoryFromDb,
   pingDb,
+  recordAdBlockUnlock,
   recordGmailLoginInDb,
   recordUserSecuritySignalInDb,
   recordVideoViewInDb,
@@ -7298,6 +7301,243 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       return null;
     }
   };
+
+  // --- Server-verified episode ad gate (LayarDrama-style) ---
+  // Actor: signed-in user (`user:<uid>` via kd_session) or a signed
+  // anonymous cookie (kd_ad_actor, HMAC, HttpOnly, 7 days). The
+  // signed token is also returned so embedded contexts where the
+  // cookie cannot stick can present it via X-KD-Ad-Token header.
+
+  const signAdActorId = (actorId: string): string => {
+    const sig = crypto
+      .createHmac('sha256', streamSigningSecret)
+      .update(`ad_actor:${actorId}`)
+      .digest('base64url');
+    return `${actorId}.${sig}`;
+  };
+
+  const verifySignedAdActorToken = (rawToken: string): string | null => {
+    const parts = (rawToken || '').trim().split('.');
+    if (parts.length !== 2) return null;
+    const [actorId, providedSig] = parts;
+    if (!/^anon_[a-zA-Z0-9_-]{8,48}$/.test(actorId) || !providedSig) return null;
+    const expectedSig = crypto
+      .createHmac('sha256', streamSigningSecret)
+      .update(`ad_actor:${actorId}`)
+      .digest('base64url');
+    const a = Buffer.from(providedSig, 'utf-8');
+    const b = Buffer.from(expectedSig, 'utf-8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    return actorId;
+  };
+
+  const resolveAdGateActor = (
+    req: Request,
+    res: Response
+  ): { actorKey: string; actorToken?: string; viaCookie: boolean } => {
+    const { session, viaCookie } = extractAuthSessionFromRequest(req);
+    if (session?.uid) {
+      return { actorKey: `user:${session.uid}`, viaCookie };
+    }
+    const cookies = parseCookiesMap(req.get('cookie'));
+    const cookieToken = cookies.kd_ad_actor || '';
+    const headerToken = (req.get('x-kd-ad-token') || '').trim();
+    const verifiedCookieActor = verifySignedAdActorToken(cookieToken);
+    const verifiedHeaderActor = !verifiedCookieActor
+      ? verifySignedAdActorToken(headerToken)
+      : null;
+
+    if (verifiedCookieActor) {
+      return {
+        actorKey: verifiedCookieActor,
+        actorToken: cookieToken,
+        viaCookie: true,
+      };
+    }
+    if (verifiedHeaderActor) {
+      return {
+        actorKey: verifiedHeaderActor,
+        actorToken: headerToken,
+        viaCookie: false,
+      };
+    }
+
+    const freshActorId = `anon_${crypto.randomBytes(12).toString('hex')}`;
+    const signedToken = signAdActorId(freshActorId);
+    const secure = isHttpsRequest(req);
+    const cookieFlags = secure
+      ? 'Secure; SameSite=None; Partitioned'
+      : 'SameSite=Lax';
+    res.append(
+      'Set-Cookie',
+      `kd_ad_actor=${encodeURIComponent(signedToken)}; Path=/; Max-Age=${7 * 86400}; HttpOnly; ${cookieFlags}`
+    );
+    return {
+      actorKey: freshActorId,
+      actorToken: signedToken,
+      viaCookie: false,
+    };
+  };
+
+  app.get('/api/ads/unlock-status', async (req: Request, res: Response) => {
+    try {
+      const secHashes = extractClientSecurityHashes(req);
+      if (
+        isEndpointRateLimited(
+          `ads-status:${secHashes.ipHash || 'anon'}`,
+          120,
+          60_000
+        )
+      ) {
+        res.status(429).json({ ok: false, error: 'Too many requests' });
+        return;
+      }
+      const mediaKey = cleanText(
+        typeof req.query.mediaKey === 'string' ? req.query.mediaKey : ''
+      ).slice(0, 160);
+      if (!mediaKey) {
+        res.status(400).json({ ok: false, error: 'Missing mediaKey' });
+        return;
+      }
+      const epNum = Math.max(1, Math.floor(Number(req.query.ep) || 1));
+      const { actorKey, actorToken } = resolveAdGateActor(req, res);
+      const status = await getAdUnlockStatusForActor(actorKey, mediaKey, epNum);
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        ok: true,
+        mediaKey,
+        unlockedBlocks: status.unlockedBlocks,
+        blockStart: status.blockStart,
+        blockEnd: status.blockEnd,
+        adsCompleted: status.adsCompleted,
+        allowed: status.allowed,
+        adUrls: status.adUrls,
+        lastAdUrl: status.lastAdUrl,
+        ...(actorToken ? { actorToken } : {}),
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Failed to inspect ad unlock status',
+      });
+    }
+  });
+
+  app.post('/api/ads/unlock', async (req: Request, res: Response) => {
+    try {
+      const secHashes = extractClientSecurityHashes(req);
+      if (
+        isEndpointRateLimited(
+          `ads-unlock:${secHashes.ipHash || 'anon'}`,
+          45,
+          60_000
+        )
+      ) {
+        res.status(429).json({ ok: false, error: 'Too many unlock requests' });
+        return;
+      }
+      const { actorKey, actorToken, viaCookie } = resolveAdGateActor(req, res);
+      if (viaCookie && !isTrustedSameOriginMutation(req)) {
+        res.status(403).json({ ok: false, error: 'Untrusted origin' });
+        return;
+      }
+      if (isEndpointRateLimited(`ads-unlock-actor:${actorKey}`, 25, 60_000)) {
+        res.status(429).json({ ok: false, error: 'Rate limit exceeded' });
+        return;
+      }
+
+      const mediaKey = cleanText(req.body?.mediaKey).slice(0, 160);
+      const episodeNumber = Math.floor(Number(req.body?.episodeNumber) || 0);
+      const adUrl = cleanText(req.body?.adUrl);
+      const rawStep = req.body?.adStep;
+      const adStep =
+        rawStep === undefined || rawStep === null
+          ? 0
+          : Math.floor(Number(rawStep));
+
+      if (!mediaKey || episodeNumber < 1) {
+        res
+          .status(400)
+          .json({ ok: false, error: 'Invalid mediaKey or episodeNumber' });
+        return;
+      }
+      if (episodeNumber >= 2) {
+        if (adStep !== 1 && adStep !== 2) {
+          res.status(400).json({
+            ok: false,
+            reason: 'invalid_ad_step',
+            error: 'adStep must be 1 or 2',
+          });
+          return;
+        }
+        if (adUrl !== AD_GATE_STEP_URLS[adStep - 1]) {
+          res.status(400).json({
+            ok: false,
+            reason: 'invalid_ad_url',
+            error: 'Unrecognized sponsor ad URL for this step',
+          });
+          return;
+        }
+      }
+
+      const committed = await recordAdBlockUnlock({
+        actorKey,
+        mediaKey,
+        episodeNumber,
+        adUrl,
+        adStep,
+        ipHash: secHashes.ipHash,
+      });
+
+      res.setHeader('Cache-Control', 'no-store');
+      if (!committed.ok) {
+        const errorMessageMap: Record<string, string> = {
+          invalid_ad_url: 'Invalid sponsor ad URL for this step',
+          invalid_ad_step: 'Invalid ad step (expected 1 or 2)',
+          step1_required: 'Ad 1 must be verified before Ad 2',
+          duplicate_ad_url: 'Ad 2 must use a different sponsor URL than Ad 1',
+          invalid_input: 'Invalid request payload',
+        };
+        res.status(400).json({
+          ok: false,
+          reason: committed.reason,
+          error:
+            (committed.reason && errorMessageMap[committed.reason]) ||
+            'Unlock failed',
+          blockStart: committed.blockStart,
+          blockEnd: committed.blockEnd,
+          adsCompleted: committed.adsCompleted,
+          allowed: false,
+          adUrls: committed.adUrls,
+          lastAdUrl: committed.lastAdUrl,
+          unlockedBlocks: committed.unlockedBlocks,
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        mediaKey,
+        blockStart: committed.blockStart,
+        blockEnd: committed.blockEnd,
+        adsCompleted: committed.adsCompleted,
+        allowed: committed.allowed,
+        adUrls: committed.adUrls,
+        lastAdUrl: committed.lastAdUrl,
+        unlockedBlocks: committed.unlockedBlocks,
+        ...(actorToken ? { actorToken } : {}),
+      });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error:
+          err instanceof Error ? err.message : 'Failed to unlock episode block',
+      });
+    }
+  });
 
   app.post('/api/stream/sign', (req: Request, res: Response) => {
     try {

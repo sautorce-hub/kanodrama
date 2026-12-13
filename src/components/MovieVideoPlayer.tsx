@@ -56,6 +56,11 @@ import {
 } from '../utils/seo';
 import { ProviderBadge } from './ProviderBadge';
 import { ShareDramaModal } from './ShareDramaModal';
+import {
+  AdGateLockedOverlay,
+  EpisodeAdGateModal,
+} from './EpisodeAdGateModal';
+import { useEpisodeAdGate } from '../hooks/useEpisodeAdGate';
 import { VideoPointsCounter } from './VideoPointsCounter';
 import type {
   DramaItem,
@@ -241,6 +246,7 @@ export const MovieVideoPlayer: React.FC<MovieVideoPlayerProps> = ({
     t,
     syncLanguageFromContent,
     user,
+    streak,
     visitorId,
     isDramaLiked,
     getDramaLikesCount,
@@ -1661,6 +1667,10 @@ export const MovieVideoPlayer: React.FC<MovieVideoPlayerProps> = ({
   const togglePlay = () => {
     const video = videoRef.current;
     if (!video || !selectedUrl) return;
+    if (adGate.currentGated && video.paused) {
+      adGate.reopenGate();
+      return;
+    }
     if (video.paused) {
       video
         .play()
@@ -1690,12 +1700,39 @@ export const MovieVideoPlayer: React.FC<MovieVideoPlayerProps> = ({
     onChangeEpisode(targetEp);
   };
 
+  // --- Server-verified ad gate (LayarDrama-style) ---
+  // Series movies follow the 4-episode blocks ([2-5], [6-9], ...);
+  // a single-feature film is gated as block start 2. VIP (streak)
+  // users are exempt.
+  const isSingleMovie =
+    !isSeriesMovie && !(drama && drama.chapterCount > 1);
+  const adGate = useEpisodeAdGate({
+    mediaKey: drama ? `${drama.provider}:${drama.bookId}` : '',
+    exempt: Boolean(streak?.isVipCoffeeLover),
+    currentGateEpisode: isSingleMovie ? 2 : episodeNumber,
+    language,
+    onPause: () => {
+      const v = videoRef.current;
+      if (v && !v.paused) {
+        v.pause();
+        setIsPlaying(false);
+      }
+    },
+    onCommitEpisode: commitEpisodeChange,
+    onResume: () => {
+      const v = videoRef.current;
+      if (v) {
+        void v.play().catch(() => {});
+      }
+    },
+  });
+
   const attemptEpisodeChange = (
     targetEp: number,
     _options?: { fromAutoNext?: boolean }
   ) => {
     if (!drama || targetEp < 1 || targetEp > totalEpisodes) return;
-    commitEpisodeChange(targetEp);
+    adGate.attemptEpisodeChange(targetEp);
   };
 
   // HUD 10-Second Auto-Hide Engine
@@ -4638,6 +4675,30 @@ export const MovieVideoPlayer: React.FC<MovieVideoPlayerProps> = ({
             </div>
           </div>
         </section>
+      )}
+
+      {/* Server-verified ad gate (2 sequential ad clicks) */}
+      {adGate.gate && (
+        <EpisodeAdGateModal
+          open
+          drama={drama}
+          targetEpisode={adGate.gate.targetEp}
+          totalEpisodes={totalEpisodes}
+          isMovie={isSingleMovie}
+          adStep={adGate.gate.adStep}
+          unlocking={adGate.unlocking}
+          unlockError={adGate.unlockError}
+          language={language}
+          onAdClick={adGate.confirmAdClick}
+          onCancel={adGate.cancelGate}
+        />
+      )}
+      {adGate.currentGated && !adGate.gate && (
+        <AdGateLockedOverlay
+          language={language}
+          onClick={adGate.reopenGate}
+          onClosePlayer={handleClosePlayer}
+        />
       )}
 
       {/* Share Movie Modal */}

@@ -67,13 +67,11 @@ import {
 } from '../utils/seo';
 import { ProviderBadge } from './ProviderBadge';
 import { ShareDramaModal } from './ShareDramaModal';
-import { EpisodeAdInterstitial } from './EpisodeAdInterstitial';
 import {
-  adGateBlockIndex,
-  needsAdGate,
-  readUnlockedBlocks,
-  unlockBlock,
-} from '../utils/episodeAdGate';
+  AdGateLockedOverlay,
+  EpisodeAdGateModal,
+} from './EpisodeAdGateModal';
+import { useEpisodeAdGate } from '../hooks/useEpisodeAdGate';
 import { VideoPointsCounter } from './VideoPointsCounter';
 import type {
   DramaItem,
@@ -343,11 +341,6 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
     unlockMode: boolean;
   }>({ open: false, targetEpisode: episodeNumber, unlockMode: false });
 
-  const [adGate, setAdGate] = useState<{
-    targetEp: number;
-    blockIndex: number;
-  } | null>(null);
-  const adGateDismissedRef = useRef<string>('');
   const [commentInput, setCommentInput] = useState('');
   const [floatingBursts, setFloatingBursts] = useState<
     { id: number; text: string }[]
@@ -1690,73 +1683,38 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
     onChangeEpisode(targetEp);
   };
 
-  // --- Episode ad interstitial gate ---
-  // Episode 1 is free; blocks of 5 follow ([2-6], [7-11], ...).
-  // Entering a locked block shows a 10s countdown interstitial with
-  // optional ad buttons (no forced clicks). VIP users are exempt.
-  const adGateDramaId = drama ? `${drama.provider}:${drama.bookId}` : '';
-  const adGateExempt = Boolean(streak?.isVipCoffeeLover);
-
-  const openAdGate = (targetEp: number) => {
-    const blockIndex = adGateBlockIndex(targetEp);
-    if (blockIndex < 0) return;
-    const v = videoRef.current;
-    if (v && !v.paused) {
-      v.pause();
-      setIsPlaying(false);
-    }
-    setAdGate({ targetEp, blockIndex });
-  };
+  // --- Server-verified episode ad gate (LayarDrama-style) ---
+  // Episode 1 is free; blocks of 4 ([2-5], [6-9], ...) unlock after
+  // 2 sequential sponsor-ad clicks verified by the server. VIP
+  // (streak) users are exempt.
+  const adGate = useEpisodeAdGate({
+    mediaKey: drama ? `${drama.provider}:${drama.bookId}` : '',
+    exempt: Boolean(streak?.isVipCoffeeLover),
+    currentGateEpisode: episodeNumber,
+    language,
+    onPause: () => {
+      const v = videoRef.current;
+      if (v && !v.paused) {
+        v.pause();
+        setIsPlaying(false);
+      }
+    },
+    onCommitEpisode: commitEpisodeChange,
+    onResume: () => {
+      const v = videoRef.current;
+      if (v) {
+        void v.play().catch(() => {});
+      }
+    },
+  });
 
   const attemptEpisodeChange = (
     targetEp: number,
     _options?: { fromAutoNext?: boolean }
   ) => {
     if (!drama || targetEp < 1 || targetEp > totalEpisodes) return;
-    if (
-      !adGateExempt &&
-      needsAdGate(targetEp, readUnlockedBlocks(adGateDramaId))
-    ) {
-      openAdGate(targetEp);
-      return;
-    }
-    commitEpisodeChange(targetEp);
+    adGate.attemptEpisodeChange(targetEp);
   };
-
-  const handleAdGateContinue = () => {
-    if (!adGate) return;
-    unlockBlock(adGateDramaId, adGate.blockIndex);
-    const target = adGate.targetEp;
-    setAdGate(null);
-    if (target !== episodeNumber) {
-      commitEpisodeChange(target);
-    } else {
-      // Direct load into a locked block: resume playback now.
-      const v = videoRef.current;
-      if (v) {
-        void v.play().catch(() => {});
-      }
-    }
-  };
-
-  const handleAdGateCancel = () => {
-    if (adGate) {
-      adGateDismissedRef.current = `${adGateDramaId}:${adGate.blockIndex}`;
-    }
-    setAdGate(null);
-  };
-
-  // Direct load / deep link into a locked block also gates playback.
-  useEffect(() => {
-    if (!drama || adGateExempt || adGate) return;
-    const blockIndex = adGateBlockIndex(episodeNumber);
-    if (blockIndex < 0) return;
-    if (!needsAdGate(episodeNumber, readUnlockedBlocks(adGateDramaId))) return;
-    if (adGateDismissedRef.current === `${adGateDramaId}:${blockIndex}`) return;
-    openAdGate(episodeNumber);
-    // openAdGate/adGate intentionally omitted: guard above prevents loops.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [drama?.bookId, drama?.provider, episodeNumber, adGateExempt]);
 
   const unlockOrientation = () => {
     try {
@@ -1906,6 +1864,10 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
   const togglePlay = () => {
     const video = videoRef.current;
     if (!video || !selectedUrl) return;
+    if (adGate.currentGated && video.paused) {
+      adGate.reopenGate();
+      return;
+    }
     if (video.paused) {
       video
         .play()
@@ -5249,15 +5211,26 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
         );
       })()}
 
-      {/* Episode ad interstitial (countdown, optional ad clicks) */}
-      {adGate && (
-        <EpisodeAdInterstitial
+      {/* Server-verified episode ad gate (2 sequential ad clicks) */}
+      {adGate.gate && (
+        <EpisodeAdGateModal
           open
-          episodeNumber={adGate.targetEp}
-          blockIndex={adGate.blockIndex}
+          drama={drama}
+          targetEpisode={adGate.gate.targetEp}
+          totalEpisodes={totalEpisodes}
+          adStep={adGate.gate.adStep}
+          unlocking={adGate.unlocking}
+          unlockError={adGate.unlockError}
           language={language}
-          onContinue={handleAdGateContinue}
-          onCancel={handleAdGateCancel}
+          onAdClick={adGate.confirmAdClick}
+          onCancel={adGate.cancelGate}
+        />
+      )}
+      {adGate.currentGated && !adGate.gate && (
+        <AdGateLockedOverlay
+          language={language}
+          onClick={adGate.reopenGate}
+          onClosePlayer={handleClosePlayer}
         />
       )}
 
