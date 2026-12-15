@@ -278,31 +278,5 @@
   <body class="bg-[#090706] text-[#FAFAFA] antialiased selection:bg-[#EF4444]/30 selection:text-white">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
-    <!-- Popunder ad (crookedagreement.com), capped at 1x per 10 minutes per user
-         via localStorage key kd_popunder_last. Remove this block to disable. -->
-    <script>
-      (function () {
-        var CAP_MS = 10 * 60 * 1000;
-        var KEY = 'kd_popunder_last';
-        try {
-          var now = Date.now();
-          var last = parseInt(window.localStorage.getItem(KEY) || '0', 10);
-          if (last && now - last < CAP_MS) return;
-          window.localStorage.setItem(KEY, String(now));
-        } catch (e) {
-          return;
-        }
-        (function(bhgae){
-        var d = document,
-            s = d.createElement('script'),
-            l = d.currentScript || d.scripts[d.scripts.length - 1];
-        s.settings = bhgae || {};
-        s.src = "\/\/crookedagreement.com\/c.DG9D6\/bq2_5MlDS\/WOQo9rNvz\/YD2UMUTEYA2JMHSp0g3\/NQjkYjxgN\/jLYd1b";
-        s.async = true;
-        s.referrerPolicy = 'no-referrer-when-downgrade';
-        l.parentNode.insertBefore(s, l);
-        })({});
-      })();
-    </script>
   </body>
 </html>

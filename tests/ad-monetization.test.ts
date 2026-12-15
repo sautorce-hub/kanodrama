@@ -71,14 +71,12 @@ test('no Adsterra redirect mechanism remains in shipped code', () => {
   }
 });
 
-test('index.html loads popunder ad capped at once per 10 minutes', () => {
+test('index.html has no popunder ad', () => {
   const html = read('index.html');
-  // Popunder intentionally installed 13 Dec 2026 at owner request,
-  // frequency-capped to once per 10 minutes per user via localStorage.
-  assert.match(html, /crookedagreement\.com/);
-  assert.match(html, /c\.DG9D6/);
-  assert.match(html, /kd_popunder_last/);
-  assert.match(html, /10 \* 60 \* 1000/);
+  // Popunder removed 16 Dec 2026 at owner request (was installed 13 Dec 2026
+  // with a 10-minute per-user cap). It must stay gone.
+  assert.doesNotMatch(html, /crookedagreement\.com/);
+  assert.doesNotMatch(html, /kd_popunder_last/);
   // Monetag verification meta tag stays.
   assert.match(html, /monetag/i);
 });
