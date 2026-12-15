@@ -1313,6 +1313,42 @@ test('9. Compact sitemap /sitemap.xml (2-5 children), /sitemaps/static.xml, and 
       assert.match(robotsTxt, /Disallow:\s*\/watchlist/);
       assert.match(robotsTxt, /Disallow:\s*\/_serverFn\//);
       assert.match(robotsTxt, /Disallow:\s*\/api\//);
+      for (const blockedAgent of [
+        'meta-externalagent',
+        'meta-webindexer',
+        'ClaudeBot',
+        'GPTBot',
+        'CCBot',
+        'Bytespider',
+        'PerplexityBot',
+        'SemrushBot',
+        'AhrefsBot',
+        'MJ12bot',
+        'Reflectionbot',
+      ]) {
+        assert.ok(
+          robotsTxt.includes(`User-agent: ${blockedAgent}`),
+          `robots.txt missing blocked crawler ${blockedAgent}`
+        );
+      }
+      assert.match(robotsTxt, /User-agent: Reflectionbot\nDisallow: \//);
+      for (const allowedAgent of [
+        'Googlebot',
+        'Bingbot',
+        'facebookexternalhit',
+        'Twitterbot',
+        'TelegramBot',
+        'WhatsApp',
+        'Discordbot',
+        'LinkedInBot',
+        'Slackbot',
+      ]) {
+        assert.equal(
+          robotsTxt.includes(`User-agent: ${allowedAgent}`),
+          false,
+          `robots.txt must not block ${allowedAgent}`
+        );
+      }
       assert.match(robotsTxt.trim(), /Sitemap:\s*https:\/\/kano-drama\.live\/sitemap\.xml$/);
 
       const indexXml = await indexRes.text();
