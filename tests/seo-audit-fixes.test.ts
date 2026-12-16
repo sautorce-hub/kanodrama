@@ -1324,6 +1324,9 @@ test('9. Compact sitemap /sitemap.xml (2-5 children), /sitemaps/static.xml, and 
         'SemrushBot',
         'AhrefsBot',
         'MJ12bot',
+        'Baiduspider',
+        'YandexBot',
+        'PetalBot',
         'Reflectionbot',
       ]) {
         assert.ok(
