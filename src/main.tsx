@@ -103,10 +103,40 @@ if (typeof window !== 'undefined') {
   });
 }
 
-createRoot(document.getElementById('root')!).render(
-  <RootErrorBoundary>
-    <DramaProvider>
-      <App />
-    </DramaProvider>
-  </RootErrorBoundary>
-);
+// First-visit text flash guard: the boot shell is styled by inline
+// critical CSS, but the React app needs the main Tailwind stylesheet.
+// On a cold cache the module bundle can execute before that stylesheet
+// is applied, replacing the skeleton with unstyled text. Keep the
+// skeleton on screen until the stylesheet has loaded (bounded wait so
+// a failed CSS request can never strand the user on the skeleton).
+function waitForMainStylesheet(timeoutMs = 1500): Promise<void> {
+  if (typeof document === 'undefined') return Promise.resolve();
+  const link = document.querySelector<HTMLLinkElement>(
+    'link[rel="stylesheet"][href*="/assets/"]'
+  );
+  if (!link) return Promise.resolve();
+  try {
+    if (link.sheet && link.sheet.cssRules.length > 0) return Promise.resolve();
+  } catch {
+    // Cross-origin or not-yet-loaded sheet: fall through to listeners.
+  }
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(resolve, timeoutMs);
+    const done = () => {
+      window.clearTimeout(timer);
+      resolve();
+    };
+    link.addEventListener('load', done, { once: true });
+    link.addEventListener('error', done, { once: true });
+  });
+}
+
+void waitForMainStylesheet().then(() => {
+  createRoot(document.getElementById('root')!).render(
+    <RootErrorBoundary>
+      <DramaProvider>
+        <App />
+      </DramaProvider>
+    </RootErrorBoundary>
+  );
+});

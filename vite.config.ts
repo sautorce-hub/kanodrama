@@ -9,6 +9,28 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
+      {
+        // Cold-cache FOUC guard: Vite injects the stylesheet link after
+        // the module script, so the bundle can execute before Tailwind
+        // CSS is applied and flash unstyled text on first visit. Move
+        // the stylesheet ahead of the module script and fetch it first.
+        name: 'kd-stylesheet-first',
+        transformIndexHtml(html: string) {
+          const cssMatch = html.match(
+            /<link rel="stylesheet"[^>]*href="\/assets\/[^"]+\.css"[^>]*>/
+          );
+          const scriptMatch = html.match(
+            /<script type="module"[^>]*src="\/assets\/[^"]+\.js"[^>]*><\/script>/
+          );
+          if (!cssMatch || !scriptMatch) return html;
+          const cssTag = cssMatch[0].includes('fetchpriority')
+            ? cssMatch[0]
+            : cssMatch[0].replace('<link ', '<link fetchpriority="high" ');
+          return html
+            .replace(cssMatch[0], '')
+            .replace(scriptMatch[0], `${cssTag}\n    ${scriptMatch[0]}`);
+        },
+      },
       VitePWA({
         registerType: 'autoUpdate',
         filename: 'pwa-sw-v2.js',

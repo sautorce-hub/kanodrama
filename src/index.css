@@ -55,6 +55,13 @@
     color: #FAFAFA;
     overflow-x: hidden;
   }
+
+  /* Poster alt text must not flash as visible writing while the image
+     is still loading on a cold cache. Alt remains available to
+     assistive tech and search engines. */
+  img {
+    color: transparent;
+  }
 }
 
 .font-display {

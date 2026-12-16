@@ -167,3 +167,22 @@ test('idle timeout aborts on TTFB stall but not while chunks flow', async () => 
   assert.equal(flowing.signal.aborted, true);
   flowing.dispose();
 });
+
+test('first-visit text flash guards stay in place', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const [indexHtml, mainTsx, indexCss, viteConfig] = await Promise.all([
+    readFile(new URL('../index.html', import.meta.url), 'utf8'),
+    readFile(new URL('../src/main.tsx', import.meta.url), 'utf8'),
+    readFile(new URL('../src/index.css', import.meta.url), 'utf8'),
+    readFile(new URL('../vite.config.ts', import.meta.url), 'utf8'),
+  ]);
+  // Charset/viewport must precede third-party scripts in <head>.
+  assert.ok(indexHtml.indexOf('charset') < indexHtml.indexOf('googletagmanager'));
+  // React must not replace the boot shell before Tailwind CSS loads.
+  assert.match(mainTsx, /waitForMainStylesheet/);
+  assert.match(mainTsx, /link\[rel="stylesheet"\]/);
+  // Poster alt text must not flash while images load.
+  assert.match(indexCss, /img\s*\{\s*color:\s*transparent;/);
+  // Built HTML must place the stylesheet ahead of the module script.
+  assert.match(viteConfig, /kd-stylesheet-first/);
+});
