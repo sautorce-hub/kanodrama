@@ -430,6 +430,10 @@ function hydrateWatchedRecordToCachedItem(
   };
 }
 
+function hasPosterCover(item: CachedDramaItem | null | undefined): boolean {
+  return Boolean(item && typeof item.cover === 'string' && item.cover.trim());
+}
+
 async function enrichHomePayloadWithLiveStats(
   payload: StoredHomePayload
 ): Promise<StoredHomePayload> {
@@ -465,7 +469,7 @@ async function enrichHomePayloadWithLiveStats(
     const seenTrending = new Set<string>();
     mostWatchedRes.items.forEach((row, idx) => {
       const hydrated = hydrateWatchedRecordToCachedItem(row, fallbackByKey, idx);
-      if (!hydrated) return;
+      if (!hydrated || !hasPosterCover(hydrated)) return;
       const key = `${hydrated.provider}:${hydrated.bookId}`;
       if (seenTrending.has(key)) return;
       seenTrending.add(key);
@@ -478,7 +482,7 @@ async function enrichHomePayloadWithLiveStats(
       return (b.dailyViews ?? 0) - (a.dailyViews ?? 0);
     });
 
-    const baseTrending = attachLiveBadgesToItems(payload.trendingTop, statsMap, {
+    const baseTrending = attachLiveBadgesToItems(payload.trendingTop.filter(hasPosterCover), statsMap, {
       isTrendingSection: true,
     });
     const combinedTrending: CachedDramaItem[] = [...watchedTrending];
@@ -489,6 +493,16 @@ async function enrichHomePayloadWithLiveStats(
       seenTrending.add(key);
       combinedTrending.push(item);
     }
+    if (combinedTrending.length < 12) {
+      for (const item of [...payload.hotReleases, ...payload.catalogGrid, ...payload.heroSpotlights]) {
+        if (combinedTrending.length >= 12) break;
+        if (!hasPosterCover(item)) continue;
+        const key = `${item.provider}:${item.bookId}`;
+        if (seenTrending.has(key)) continue;
+        seenTrending.add(key);
+        combinedTrending.push(item);
+      }
+    }
     const finalTrendingTop = combinedTrending.slice(0, 12).map((item, idx) => ({
       ...item,
       rank: idx + 1,
@@ -496,12 +510,12 @@ async function enrichHomePayloadWithLiveStats(
 
     return {
       ...payload,
-      heroSpotlights: attachLiveBadgesToItems(payload.heroSpotlights, statsMap),
+      heroSpotlights: attachLiveBadgesToItems(payload.heroSpotlights.filter(hasPosterCover), statsMap),
       trendingTop: finalTrendingTop,
-      hotReleases: attachLiveBadgesToItems(payload.hotReleases, statsMap, {
+      hotReleases: attachLiveBadgesToItems(payload.hotReleases.filter(hasPosterCover), statsMap, {
         isHotSection: true,
       }),
-      catalogGrid: attachLiveBadgesToItems(payload.catalogGrid, statsMap),
+      catalogGrid: attachLiveBadgesToItems(payload.catalogGrid.filter(hasPosterCover), statsMap),
     };
   } catch {
     return payload;
@@ -1500,12 +1514,12 @@ async function buildHomePayloadFromUpstream(
     }
     providerCounts.all = totalAll;
 
-    const trendingPool = interleaveUnique(...rankLists).map((item, idx) => ({
+    const trendingPool = interleaveUnique(...rankLists).filter(hasPosterCover).map((item, idx) => ({
       ...item,
       rank: idx + 1,
     }));
-    const hotPool = interleaveUnique(...newLists, ...forYouLists);
-    const catalogPool = interleaveUnique(...forYouLists, ...rankLists, ...newLists);
+    const hotPool = interleaveUnique(...newLists, ...forYouLists).filter(hasPosterCover);
+    const catalogPool = interleaveUnique(...forYouLists, ...rankLists, ...newLists).filter(hasPosterCover);
 
     const heroCandidates = interleaveUnique(
       ...rankLists.map((l) => l.slice(0, 3)),
@@ -1555,11 +1569,11 @@ async function buildHomePayloadFromUpstream(
   providerCounts[provider] = seenIds.size;
   providerCounts.all = seenIds.size;
 
-  const trendingPool = interleaveUnique(...rankLists, ...otherLists).map(
+  const trendingPool = interleaveUnique(...rankLists, ...otherLists).filter(hasPosterCover).map(
     (item, idx) => ({ ...item, rank: idx + 1 })
   );
-  const hotPool = interleaveUnique(...otherLists, ...rankLists);
-  const catalogPool = interleaveUnique(...otherLists, ...rankLists);
+  const hotPool = interleaveUnique(...otherLists, ...rankLists).filter(hasPosterCover);
+  const catalogPool = interleaveUnique(...otherLists, ...rankLists).filter(hasPosterCover);
 
   return {
     lang,

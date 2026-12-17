@@ -29,3 +29,13 @@ test('poster cards show provider badge and untruncated views', () => {
   const search = read('src/components/SearchModal.tsx');
   assert.ok(search.includes('<ProviderBadge provider={item.provider}'), 'search poster badge');
 });
+
+// Owner report 17 Dec 2026 (night): MeloLo posters missing on home. Root
+// cause was cover-less generic "Episode 1" MeloLo rows reaching Trending;
+// home sections must only carry items that actually have a poster.
+test('home sections filter out cover-less items', () => {
+  const home = read('server/homeCache.ts');
+  assert.ok(home.includes('function hasPosterCover'), 'poster guard exists');
+  assert.ok(home.includes('payload.trendingTop.filter(hasPosterCover)'), 'trending filtered');
+  assert.ok(home.includes('!hasPosterCover(hydrated)'), 'watched rows filtered');
+});
