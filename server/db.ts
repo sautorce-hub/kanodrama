@@ -775,6 +775,8 @@ const SCHEMA_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_movies_available_sitemap ON movies (is_available, detail_verified DESC, popularity_score DESC, updated_at DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_movies_genres_gin ON movies USING GIN (genres)`,
   `CREATE INDEX IF NOT EXISTS idx_movies_type ON movies (movie_type, updated_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_movies_movie_id ON movies (movie_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_video_stats_episode_provider ON video_stats (episode_number, provider, drama_id)`,
 
   `CREATE TABLE IF NOT EXISTS movie_episodes (
     slug TEXT NOT NULL,
@@ -2849,36 +2851,57 @@ export async function getMostWatchedVideosFromDb(
     movie_json: Record<string, unknown> | null;
     total_count: string;
   }>(
-    `SELECT
-       vs.drama_id,
-       vs.provider,
-       MAX(vs.media_type) AS media_type,
-       COALESCE(SUM(CASE WHEN vs.stat_date = $1::date THEN vs.daily_views ELSE 0 END), 0)::text AS daily_views,
-       COALESCE(SUM(vs.total_views), 0)::text AS total_views,
-       COALESCE(MAX(vs.likes_count), 0)::text AS likes_count,
-       COALESCE(SUM(vs.comments_count), 0)::text AS comments_count,
-       MAX(vs.updated_at) AS updated_at,
+    // Aggregate + rank video_stats first and join the JSON payloads
+    // only for the limited page. The old shape joined drama_catalog and
+    // movies (OR on slug/movie_id, no movie_id index) for every stats
+    // row before LIMIT: EXPLAIN showed a nested loop discarding 6.3M
+    // rows and ~2.2s per /api/trending call.
+    `WITH agg AS (
+       SELECT
+         vs.drama_id,
+         vs.provider,
+         MAX(vs.media_type) AS media_type,
+         COALESCE(SUM(CASE WHEN vs.stat_date = $1::date THEN vs.daily_views ELSE 0 END), 0) AS daily_views_num,
+         COALESCE(SUM(vs.total_views), 0) AS total_views_num,
+         COALESCE(MAX(vs.likes_count), 0) AS likes_count_num,
+         COALESCE(SUM(vs.comments_count), 0) AS comments_count_num,
+         MAX(vs.updated_at) AS updated_at
+       FROM video_stats vs
+       WHERE vs.episode_number = 0
+         AND ($2 = '' OR LOWER(vs.provider) = LOWER($2))
+       GROUP BY vs.drama_id, vs.provider
+       HAVING COALESCE(SUM(vs.total_views), 0) > 0
+     ), ranked AS (
+       SELECT agg.*, COUNT(*) OVER() AS total_count_num
+       FROM agg
+       ORDER BY total_views_num DESC, daily_views_num DESC, updated_at DESC
+       LIMIT $3 OFFSET $4
+     )
+     SELECT
+       r.drama_id,
+       r.provider,
+       r.media_type,
+       r.daily_views_num::text AS daily_views,
+       r.total_views_num::text AS total_views,
+       r.likes_count_num::text AS likes_count,
+       r.comments_count_num::text AS comments_count,
+       r.updated_at,
        vsi.item_json AS meta_json,
        dc.drama_json AS catalog_json,
-       mv.movie_json AS movie_json,
-       COUNT(*) OVER()::text AS total_count
-     FROM video_stats vs
+       COALESCE(mv_slug.movie_json, mv_id.movie_json) AS movie_json,
+       r.total_count_num::text AS total_count
+     FROM ranked r
      LEFT JOIN video_stats_items vsi
-       ON vsi.drama_id = vs.drama_id AND vsi.provider = vs.provider
+       ON vsi.drama_id = r.drama_id AND vsi.provider = r.provider
      LEFT JOIN drama_catalog dc
-       ON dc.drama_id = vs.drama_id AND dc.provider = vs.provider
-     LEFT JOIN movies mv
-       ON (mv.slug = vs.drama_id OR mv.movie_id = vs.drama_id)
-       AND vs.provider IN ('LK21', 'LookSeries')
-     WHERE vs.episode_number = 0
-       AND ($2 = '' OR LOWER(vs.provider) = LOWER($2))
-     GROUP BY vs.drama_id, vs.provider, vsi.item_json, dc.drama_json, mv.movie_json
-     HAVING COALESCE(SUM(vs.total_views), 0) > 0
-     ORDER BY
-       COALESCE(SUM(vs.total_views), 0) DESC,
-       COALESCE(SUM(CASE WHEN vs.stat_date = $1::date THEN vs.daily_views ELSE 0 END), 0) DESC,
-       MAX(vs.updated_at) DESC
-     LIMIT $3 OFFSET $4`,
+       ON dc.drama_id = r.drama_id AND dc.provider = r.provider
+     LEFT JOIN movies mv_slug
+       ON mv_slug.slug = r.drama_id
+       AND r.provider IN ('LK21', 'LookSeries')
+     LEFT JOIN movies mv_id
+       ON mv_id.movie_id = r.drama_id
+       AND r.provider IN ('LK21', 'LookSeries')
+     ORDER BY r.total_views_num DESC, r.daily_views_num DESC, r.updated_at DESC`,
     [wibDate, cleanProv, safeLimit, safeOffset]
   );
 

@@ -63,6 +63,45 @@ const SITEMAP_DB_TIMEOUT_MS = 5_000;
 const SITEMAP_UPSTREAM_TIMEOUT_MS = 2_500;
 const SITEMAP_COLD_BUILD_TIMEOUT_MS = 6_500;
 const SITEMAP_REFRESH_WAIT_MS = 1_500;
+// A full rebuild walks ~76k entries and takes ~30s of CPU in the web
+// process. Catalog bumps arrive near-constantly (mola-proxy,
+// home-revalidate, movie-availability), and the old contract -- any
+// version bump invalidates the cache, next sitemap request rebuilds --
+// kept that 30s build running back-to-back and slowed every page.
+// Healthy snapshots are now served stale-while-revalidate and rebuilds
+// are coalesced to at most one per interval; catalog changes still
+// reach the sitemap within the interval.
+export const SITEMAP_MIN_REBUILD_INTERVAL_MS = 15 * 60 * 1000;
+
+export type SitemapRefreshDecision =
+  | 'serve-fresh'
+  | 'serve-stale-schedule-rebuild'
+  | 'serve-stale-wait-interval'
+  | 'build-now';
+
+export function decideSitemapRefresh(input: {
+  now: number;
+  hasHealthyCache: boolean;
+  versionMatches: boolean;
+  expiresAt: number;
+  lastBuildStartedAt: number;
+  lastBuildCompletedAt: number;
+  minRebuildIntervalMs?: number;
+}): SitemapRefreshDecision {
+  if (!input.hasHealthyCache) return 'build-now';
+  if (input.versionMatches && input.now < input.expiresAt) {
+    return 'serve-fresh';
+  }
+  const interval = input.minRebuildIntervalMs ?? SITEMAP_MIN_REBUILD_INTERVAL_MS;
+  const lastBuildAt = Math.max(
+    input.lastBuildStartedAt || 0,
+    input.lastBuildCompletedAt || 0
+  );
+  if (lastBuildAt > 0 && input.now - lastBuildAt < interval) {
+    return 'serve-stale-wait-interval';
+  }
+  return 'serve-stale-schedule-rebuild';
+}
 
 const LEGACY_SITEMAP_BLOCK_RE = /(?:housedrama|house-drama|kano-drama\.xyz)/i;
 const LEGACY_ID_SUFFIX_SLUG_RE =
@@ -163,11 +202,21 @@ export interface SitemapServiceDeps {
 const sitemapCache = new Map<string, SitemapCacheRecord>();
 const lastHealthySitemapCache = new Map<string, SitemapCacheRecord>();
 const sitemapBuildInFlight = new Map<string, Promise<SitemapCacheRecord>>();
+const sitemapLastBuildStartedAt = new Map<string, number>();
+const sitemapLastBuildCompletedAt = new Map<string, number>();
+const sitemapRebuildTimers = new Map<
+  string,
+  ReturnType<typeof setTimeout>
+>();
 
 export function clearSitemapServiceCache(): void {
   sitemapCache.clear();
   lastHealthySitemapCache.clear();
   sitemapBuildInFlight.clear();
+  sitemapLastBuildStartedAt.clear();
+  sitemapLastBuildCompletedAt.clear();
+  for (const timer of sitemapRebuildTimers.values()) clearTimeout(timer);
+  sitemapRebuildTimers.clear();
 }
 
 // ---- Disk snapshot of the healthy sitemap record -------------------------
@@ -175,11 +224,12 @@ export function clearSitemapServiceCache(): void {
 // wiped on every PM2 restart, so the first sitemap request after a restart
 // pays a full cold rebuild. A disk snapshot lets a fresh process serve
 // instantly when the snapshot still matches the current catalog version.
-// Deliberate deviation from LayarDrama: a disk snapshot is adopted ONLY
-// when its catalog version matches the current version. Serving a
-// stale-version snapshot while refreshing in the background (LayarDrama's
-// stale-while-revalidate) would violate this repo's freshness contract:
-// catalog changes must be reflected immediately after a version bump.
+// The catalog version counter restarts at 1 on every process start, so
+// a snapshot written before a restart can never version-match after it;
+// requiring a match forced a ~30s cold rebuild after every restart.
+// A healthy snapshot is adopted stale-while-revalidate instead and a
+// coalesced background rebuild refreshes it within
+// SITEMAP_MIN_REBUILD_INTERVAL_MS.
 // Prebuilt drama part XMLs are NOT persisted: they are re-rendered lazily
 // from the entries on first request (see the dramas handler), which keeps
 // the snapshot file small.
@@ -1656,23 +1706,22 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
 
   const getCacheRecord = async (
     origin: string,
-    opts: { forceRefresh?: boolean } = {}
+    opts: { forceRefresh?: boolean; startBuildNow?: boolean } = {}
   ): Promise<SitemapCacheRecord> => {
     const siteOrigin = DEFAULT_SITE_ORIGIN;
     const currentCatalogVersion = getSitemapCatalogVersion();
     let cached = sitemapCache.get(siteOrigin);
     const now = Date.now();
 
-    if (!cached && !opts.forceRefresh) {
-      // Fresh process (e.g. after a PM2 restart): adopt the disk snapshot
-      // when it still matches the current catalog version, so the first
-      // request serves instantly instead of paying a cold rebuild. A
-      // version mismatch means the catalog changed: ignore the disk
-      // snapshot and rebuild, so catalog changes stay immediately visible.
+    if (!cached && !opts.startBuildNow) {
+      // Fresh process (e.g. after a PM2 restart): adopt the healthy disk
+      // snapshot stale-while-revalidate so the first request serves
+      // instantly instead of paying a ~30s cold rebuild. The version
+      // counter resets on restart, so it cannot gate adoption; a
+      // coalesced background rebuild refreshes within the interval.
       const diskRecord = loadSitemapSnapshotFromDisk();
       if (
         diskRecord &&
-        diskRecord.version === currentCatalogVersion &&
         diskRecord.schemaVersion === SITEMAP_CACHE_SCHEMA_VERSION &&
         !diskRecord.degraded &&
         diskRecord.detailEntries.length > 0
@@ -1680,24 +1729,67 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         sitemapCache.set(siteOrigin, diskRecord);
         lastHealthySitemapCache.set(siteOrigin, diskRecord);
         cached = diskRecord;
+        if (!sitemapLastBuildCompletedAt.has(siteOrigin)) {
+          // expiresAt was builtAt + TTL when the snapshot was built.
+          sitemapLastBuildCompletedAt.set(
+            siteOrigin,
+            Math.max(0, diskRecord.expiresAt - SITEMAP_CACHE_TTL_MS)
+          );
+        }
       }
     }
 
-    if (
-      !opts.forceRefresh &&
+    const healthyCached =
       cached &&
-      cached.version === currentCatalogVersion &&
-      cached.schemaVersion === SITEMAP_CACHE_SCHEMA_VERSION
-    ) {
-      if (now < cached.expiresAt) {
-        return cached;
+      cached.schemaVersion === SITEMAP_CACHE_SCHEMA_VERSION &&
+      !cached.degraded &&
+      cached.detailEntries.length > 0
+        ? cached
+        : null;
+
+    if (healthyCached && !opts.startBuildNow) {
+      const decision = decideSitemapRefresh({
+        now,
+        hasHealthyCache: true,
+        versionMatches: healthyCached.version === currentCatalogVersion,
+        expiresAt: healthyCached.expiresAt,
+        lastBuildStartedAt: sitemapLastBuildStartedAt.get(siteOrigin) ?? 0,
+        lastBuildCompletedAt:
+          sitemapLastBuildCompletedAt.get(siteOrigin) ?? 0,
+      });
+      if (decision === 'serve-fresh') {
+        return healthyCached;
       }
-      if (now < cached.staleUntil) {
-        if (!sitemapBuildInFlight.has(siteOrigin)) {
-          void getCacheRecord(origin, { forceRefresh: true }).catch(() => {});
+      // Stale (version bumped or TTL passed): serve the healthy snapshot
+      // immediately; never make a request wait for the ~30s rebuild.
+      if (!sitemapBuildInFlight.has(siteOrigin)) {
+        if (decision === 'serve-stale-schedule-rebuild') {
+          void getCacheRecord(origin, { startBuildNow: true }).catch(
+            () => {}
+          );
+        } else if (!sitemapRebuildTimers.has(siteOrigin)) {
+          // Coalesce: one timer fires when the interval elapses, so
+          // bumps during the window become a single rebuild even if no
+          // further sitemap request arrives.
+          const lastBuildAt = Math.max(
+            sitemapLastBuildStartedAt.get(siteOrigin) ?? 0,
+            sitemapLastBuildCompletedAt.get(siteOrigin) ?? 0
+          );
+          const delayMs = Math.max(
+            1_000,
+            lastBuildAt + SITEMAP_MIN_REBUILD_INTERVAL_MS - now
+          );
+          const timer = setTimeout(() => {
+            sitemapRebuildTimers.delete(siteOrigin);
+            void getCacheRecord(origin, { startBuildNow: true }).catch(
+              () => {}
+            );
+          }, delayMs);
+          timer.unref?.();
+          sitemapRebuildTimers.set(siteOrigin, timer);
         }
-        return cached;
       }
+      return healthyCached;
     }
 
     const healthySnapshot = cached?.detailEntries.length
@@ -1754,6 +1846,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
       );
     }
 
+    sitemapLastBuildStartedAt.set(siteOrigin, Date.now());
     const buildPromise = (async (): Promise<SitemapCacheRecord> => {
       const buildVersion = getSitemapCatalogVersion();
       const buildStartedAt = Date.now();
@@ -2341,6 +2434,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
       return record;
     })().finally(() => {
       sitemapBuildInFlight.delete(siteOrigin);
+      sitemapLastBuildCompletedAt.set(siteOrigin, Date.now());
     });
 
     sitemapBuildInFlight.set(siteOrigin, buildPromise);

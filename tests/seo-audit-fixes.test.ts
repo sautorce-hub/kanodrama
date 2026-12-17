@@ -1579,7 +1579,12 @@ test('10. Multi-part drama sitemaps evenly partition across dramas-1..4.xml, exc
       assert.equal(overflowRes.status, 404);
       assert.match(overflowRes.headers.get('content-type') || '', /^application\/xml;\s*charset=utf-8$/i);
 
-      // Adding & removing a verified movie reflects cleanly across dramas-1..4.xml after cache clear
+      // Adding & removing a verified movie reflects across dramas-1..4.xml
+      // after the next coalesced rebuild (debounce contract since
+      // 18 Dec 2026: bumps serve the healthy snapshot stale for up to
+      // SITEMAP_MIN_REBUILD_INTERVAL_MS instead of rebuilding ~30s
+      // back-to-back). Clearing the sitemap cache stands in for that
+      // rebuild here.
       mockMoviesRows.push({
         slug: 'harbor-extraction-2026',
         title: 'Harbor Extraction',
@@ -1591,6 +1596,7 @@ test('10. Multi-part drama sitemaps evenly partition across dramas-1..4.xml, exc
         updated_at: new Date('2026-11-30T01:00:00Z'),
       });
       await clearHomeCatalogCache({ includeApiFeedCache: false });
+      clearSitemapServiceCache();
       const part4AfterAdd = await fetch(`${base}/sitemaps/dramas-4.xml`).then((r) => r.text());
       assert.ok(
         part4AfterAdd.includes('https://kano-drama.live/movie/detail/harbor-extraction-2026')
@@ -1598,6 +1604,7 @@ test('10. Multi-part drama sitemaps evenly partition across dramas-1..4.xml, exc
 
       mockMoviesRows.length = 0;
       await clearHomeCatalogCache({ includeApiFeedCache: false });
+      clearSitemapServiceCache();
       const allPartsAfterDelete = (
         await Promise.all(
           [1, 2, 3, 4].map((p) => fetch(`${base}/sitemaps/dramas-${p}.xml`).then((r) => r.text()))
