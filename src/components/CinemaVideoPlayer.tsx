@@ -1122,7 +1122,20 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
         }).then((saved) => {
           if (saved) setIsOfflineReady(true);
         });
-        const preferred = pickDefaultQuality(data.qualities, provider);
+        const hevcProbe =
+          typeof document !== 'undefined'
+            ? document.createElement('video')
+            : null;
+        const hevcSupported = Boolean(
+          hevcProbe &&
+            (hevcProbe.canPlayType(
+              'video/mp4; codecs="hvc1.1.6.L93.B0"'
+            ) ||
+              hevcProbe.canPlayType('video/mp4; codecs="hev1.1.6.L93.B0"'))
+        );
+        const preferred = pickDefaultQuality(data.qualities, provider, {
+          hevcSupported,
+        });
         const isMeloloProv = provider === 'MeloLoV2';
         const decryptBase = '/api/mola/melolo';
         const rawChosenUrl = isMeloloProv

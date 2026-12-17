@@ -854,11 +854,18 @@ export function normalizeStream(
     for (const q of list) {
       if (q && typeof q === 'object') {
         const qObj = q as Record<string, unknown>;
-        const codecSuffix =
-          typeof qObj.codecType === 'string' &&
-          qObj.codecType.toLowerCase() === 'h264'
-            ? ' (H.264)'
+        const codecName =
+          typeof qObj.codecType === 'string'
+            ? qObj.codecType.toLowerCase()
             : '';
+        const codecSuffix =
+          codecName === 'h264'
+            ? ' (H.264)'
+            : codecName === 'bytevc1' ||
+                codecName === 'h265' ||
+                codecName === 'hevc'
+              ? ' (HEVC)'
+              : '';
         const baseLabel = cleanText(
           qObj.quality ?? qObj.label ?? qObj.definition ?? qObj.clarity ?? qObj.name,
           'HD'

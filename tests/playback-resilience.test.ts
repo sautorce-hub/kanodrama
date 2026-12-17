@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import {
   defaultTargetHeightForProvider,
@@ -185,4 +186,33 @@ test('first-visit text flash guards stay in place', async () => {
   assert.match(indexCss, /img\s*\{\s*color:\s*transparent;/);
   // Built HTML must place the stylesheet ahead of the module script.
   assert.match(viteConfig, /kd-stylesheet-first/);
+});
+
+
+test('Mola gateway validates pathname only, not signed query tokens', () => {
+  const server = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+  // MeloLo decrypt URLs carry ".." inside the ft= signature in the query
+  // string; rejecting the whole rawPath broke playback with HTTP 400.
+  assert.match(server, /const rawPathname = rawPath\.split\('\?'\)\[0\]/);
+  assert.match(server, /decodedPathname\.includes\('\.\.'\)/);
+  assert.doesNotMatch(server, /rawPath\.includes\('\.\.'\)/);
+});
+
+
+test('default quality avoids HEVC when browser cannot decode it', () => {
+  const qualities = [
+    q('720p (HEVC)'),
+    q('540p (HEVC)'),
+    q('240p (H.264)'),
+  ];
+  assert.equal(
+    pickDefaultQuality(qualities, 'MeloLoV2', { hevcSupported: false })
+      ?.quality,
+    '240p (H.264)'
+  );
+  assert.equal(
+    pickDefaultQuality(qualities, 'MeloLoV2', { hevcSupported: true })
+      ?.quality,
+    '540p (HEVC)'
+  );
 });

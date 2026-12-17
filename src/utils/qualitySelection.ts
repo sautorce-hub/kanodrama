@@ -39,9 +39,19 @@ export function defaultTargetHeightForProvider(provider?: string): number {
 
 export function pickDefaultQuality<T extends QualityOptionLike>(
   qualities: readonly T[] | undefined | null,
-  provider?: string
+  provider?: string,
+  opts?: { hevcSupported?: boolean }
 ): T | undefined {
-  const options = (qualities ?? []).filter((q) => q && q.url);
+  let options = (qualities ?? []).filter((q) => q && q.url);
+  // HEVC (bytevc1/hvc1) cannot be decoded by many Android browsers:
+  // the player sits on the poster at 0:00 with no error event. When the
+  // browser reports no HEVC support and an H.264 option exists, restrict
+  // the default to H.264 even if that means a lower height (MeloLoV2
+  // only offers H.264 at 240p; a playing 240p beats a stuck 540p).
+  if (opts?.hevcSupported === false) {
+    const h264Options = options.filter((q) => /h\.264/i.test(q.quality));
+    if (h264Options.length > 0) options = h264Options;
+  }
   if (options.length === 0) return undefined;
 
   const withHeight = options

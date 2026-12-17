@@ -6349,7 +6349,24 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       });
       return;
     }
-    if (rawPath.includes('..') || rawPath.includes('@') || !rawPath.startsWith('/')) {
+    // Validate only the pathname, never the query string: signed media
+    // URLs passed as ?url=... legitimately contain ".." and "@" inside
+    // their tokens (e.g. MeloLo decrypt ft=...P..2...), and rejecting
+    // them broke playback with a 400 before the request left the gateway.
+    const rawPathname = rawPath.split('?')[0];
+    let decodedPathname = rawPathname;
+    try {
+      decodedPathname = decodeURIComponent(rawPathname);
+    } catch {
+      res.status(400).json({ ok: false, success: false, error: 'Invalid API gateway path' });
+      return;
+    }
+    if (
+      decodedPathname.includes('..') ||
+      decodedPathname.includes('@') ||
+      decodedPathname.includes('\\') ||
+      !rawPath.startsWith('/')
+    ) {
       res.status(400).json({ ok: false, success: false, error: 'Invalid API gateway path' });
       return;
     }
