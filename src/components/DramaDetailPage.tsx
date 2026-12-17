@@ -990,7 +990,7 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
           <h2 className="text-base sm:text-xl font-extrabold text-white px-1">
             {t.detail.relatedDramasTitle}
           </h2>
-          <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-x-2 gap-y-4 sm:gap-x-4 sm:gap-y-6">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-5">
             {relatedItems.map((item) => (
               <DramaCard
                 key={`${item.provider}:${item.bookId}`}

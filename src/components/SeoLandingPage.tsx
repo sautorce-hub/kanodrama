@@ -447,7 +447,7 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
         {loading && combinedItems.length === 0 ? (
           <div className="flex flex-nowrap gap-2.5 overflow-x-auto snap-x snap-mandatory scrollbar-none -mx-4 px-4 sm:mx-0 sm:px-0 sm:grid sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-5 sm:overflow-visible">
             {Array.from({ length: 10 }).map((_, idx) => (
-              <SkeletonCard key={idx} fluid />
+              <SkeletonCard key={idx} responsiveGrid />
             ))}
           </div>
         ) : combinedItems.length === 0 ? (
@@ -491,13 +491,13 @@ export const SeoLandingPage: React.FC<SeoLandingPageProps> = ({
           </div>
         ) : (
           <div className="space-y-5">
-            <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-x-2 gap-y-4 sm:gap-x-4 sm:gap-y-6">
+            <div className="flex flex-nowrap gap-2.5 overflow-x-auto snap-x snap-mandatory scrollbar-none scroll-smooth overscroll-x-contain -mx-4 px-4 sm:mx-0 sm:px-0 sm:grid sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-5 sm:overflow-visible">
               {combinedItems.map((drama) => (
                 <DramaCard
                   key={`${drama.provider}:${drama.bookId}`}
                   drama={drama}
                   isSaved={myListIds.includes(`${drama.provider}:${drama.bookId}`)}
-                  fluid
+                  responsiveGrid
                   onSelect={onSelectDrama}
                   onQuickPlay={onQuickPlay}
                   onToggleMyList={onToggleMyList}

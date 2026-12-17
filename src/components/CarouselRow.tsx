@@ -1,5 +1,11 @@
-import React from 'react';
-import { AlertCircle, RotateCcw, Loader2 } from 'lucide-react';
+import React, { useRef, useState, useEffect, useCallback } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  AlertCircle,
+  RotateCcw,
+  Loader2,
+} from 'lucide-react';
 import { DramaCard } from './DramaCard';
 import { SkeletonCard } from './SkeletonCard';
 import { useDramaContext } from '../context/DramaContext';
@@ -55,6 +61,32 @@ export const CarouselRow: React.FC<CarouselRowProps> = ({
   onRemoveHistory,
 }) => {
   const { t } = useDramaContext();
+  const trackRef = useRef<HTMLDivElement>(null);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(true);
+
+  const updateButtons = useCallback(() => {
+    const el = trackRef.current;
+    if (!el) return;
+    setCanScrollLeft(el.scrollLeft > 10);
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 10);
+  }, []);
+
+  useEffect(() => {
+    updateButtons();
+    window.addEventListener('resize', updateButtons);
+    return () => window.removeEventListener('resize', updateButtons);
+  }, [items.length, loading, updateButtons]);
+
+  const scrollBy = (dir: 'left' | 'right') => {
+    const el = trackRef.current;
+    if (!el) return;
+    const delta = Math.max(300, el.clientWidth * 0.85);
+    el.scrollBy({
+      left: dir === 'left' ? -delta : delta,
+      behavior: 'smooth',
+    });
+  };
 
   return (
     <section
@@ -131,34 +163,61 @@ export const CarouselRow: React.FC<CarouselRowProps> = ({
           </button>
         </div>
       ) : (
-        /* Catalog grid: 4 per row on phones, more on wider screens */
-        <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-x-2 gap-y-4 sm:gap-x-4 sm:gap-y-6 px-3.5 md:px-0 py-1">
-          {loading && items.length === 0
-            ? Array.from({ length: 8 }).map((_, idx) => (
-                <SkeletonCard key={idx} ranked={ranked} fluid />
-              ))
-            : items.map((drama, idx) => {
-                const itemKey = `${drama.provider}:${drama.bookId}`;
-                const cont = continueEpisodesMap?.[itemKey];
-                return (
-                  <DramaCard
-                    key={`${title}-${drama.provider}-${drama.bookId}`}
-                    drama={drama}
-                    rank={ranked ? idx + 1 : undefined}
-                    badgeStyle={badgeStyle}
-                    subBadgeText={subBadgeText}
-                    continueEpisode={cont?.episode}
-                    continueCurrentTime={cont?.currentTime}
-                    continueProgress={cont?.progress}
-                    isSaved={myListIds.includes(itemKey)}
-                    fluid
-                    onSelect={onSelectDrama}
-                    onQuickPlay={onQuickPlay}
-                    onToggleMyList={onToggleMyList}
-                    onRemoveHistory={onRemoveHistory}
-                  />
-                );
-              })}
+        /* Single Horizontal Row: Smooth swipe/scroll across Mobile and Desktop */
+        <div className="relative group/row">
+          {canScrollLeft && !loading && (
+            <button
+              type="button"
+              onClick={() => scrollBy('left')}
+              aria-label={`Scroll ${title} left`}
+              className="hidden md:flex absolute left-2 top-[38%] -translate-y-1/2 z-30 w-9 h-12 items-center justify-center rounded-xl bg-black/80 backdrop-blur-md border border-white/15 text-white opacity-0 group-hover/row:opacity-100 hover:border-[var(--cd-accent)] hover:text-[var(--cd-accent)] transition-all shadow-xl"
+            >
+              <ChevronLeft className="w-5 h-5" />
+            </button>
+          )}
+
+          <div
+            ref={trackRef}
+            onScroll={updateButtons}
+            className="flex flex-nowrap items-start gap-2.5 sm:gap-4 md:gap-5 overflow-x-auto snap-x snap-mandatory scrollbar-none scroll-smooth overscroll-x-contain px-3.5 md:px-0 py-1"
+          >
+            {loading && items.length === 0
+              ? Array.from({ length: 5 }).map((_, idx) => (
+                  <SkeletonCard key={idx} ranked={ranked} />
+                ))
+              : items.map((drama, idx) => {
+                  const itemKey = `${drama.provider}:${drama.bookId}`;
+                  const cont = continueEpisodesMap?.[itemKey];
+                  return (
+                    <DramaCard
+                      key={`${title}-${drama.provider}-${drama.bookId}`}
+                      drama={drama}
+                      rank={ranked ? idx + 1 : undefined}
+                      badgeStyle={badgeStyle}
+                      subBadgeText={subBadgeText}
+                      continueEpisode={cont?.episode}
+                      continueCurrentTime={cont?.currentTime}
+                      continueProgress={cont?.progress}
+                      isSaved={myListIds.includes(itemKey)}
+                      onSelect={onSelectDrama}
+                      onQuickPlay={onQuickPlay}
+                      onToggleMyList={onToggleMyList}
+                      onRemoveHistory={onRemoveHistory}
+                    />
+                  );
+                })}
+          </div>
+
+          {canScrollRight && !loading && items.length > 0 && (
+            <button
+              type="button"
+              onClick={() => scrollBy('right')}
+              aria-label={`Scroll ${title} right`}
+              className="hidden md:flex absolute right-2 top-[38%] -translate-y-1/2 z-30 w-9 h-12 items-center justify-center rounded-xl bg-black/80 backdrop-blur-md border border-white/15 text-white opacity-0 group-hover/row:opacity-100 hover:border-[var(--cd-accent)] hover:text-[var(--cd-accent)] transition-all shadow-xl"
+            >
+              <ChevronRight className="w-5 h-5" />
+            </button>
+          )}
         </div>
       )}
     </section>

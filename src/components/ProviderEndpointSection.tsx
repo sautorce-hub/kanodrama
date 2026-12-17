@@ -654,7 +654,7 @@ export const ProviderEndpointSection: React.FC<ProviderEndpointSectionProps> = (
 
       {/* Active Endpoint Results (Vertical 2-Column Grid with Subtle Right-Edge Peek Margin on Mobile) */}
       {activeState.loading && activeState.items.length === 0 ? (
-        <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-x-2 gap-y-4 sm:gap-x-4 sm:gap-y-6">
+        <div className="grid grid-cols-2 gap-3.5 pr-10 sm:pr-0 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-5">
           {Array.from({ length: 10 }).map((_, i) => (
             <SkeletonCard key={i} fluid />
           ))}
@@ -716,7 +716,7 @@ export const ProviderEndpointSection: React.FC<ProviderEndpointSectionProps> = (
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-x-2 gap-y-4 sm:gap-x-4 sm:gap-y-6">
+          <div className="grid grid-cols-2 gap-3.5 pr-10 sm:pr-0 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-5">
             {activeState.items.map((drama, idx) => (
               <DramaCard
                 key={`${activeEndpoint.key}-${drama.provider}-${drama.bookId}`}

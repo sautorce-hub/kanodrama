@@ -933,7 +933,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
           </div>
 
           {searchLoading && searchConverted.length === 0 ? (
-            <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-x-2 gap-y-4 sm:gap-x-4 sm:gap-y-6">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
               {Array.from({ length: 10 }).map((_, i) => (
                 <SkeletonCard key={i} fluid />
               ))}
@@ -968,7 +968,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-x-2 gap-y-4 sm:gap-x-4 sm:gap-y-6">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-5">
                 {searchConverted.map((movie) => {
                   const key = getMovieKey(movie);
                   return (
@@ -1019,7 +1019,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
           </div>
 
           {categoryLoading && categoryConverted.length === 0 ? (
-            <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-x-2 gap-y-4 sm:gap-x-4 sm:gap-y-6">
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
               {Array.from({ length: 10 }).map((_, i) => (
                 <SkeletonCard key={i} fluid />
               ))}
@@ -1061,7 +1061,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-x-2 gap-y-4 sm:gap-x-4 sm:gap-y-6">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-5">
                 {categoryConverted.map((movie) => {
                   const key = getMovieKey(movie);
                   return (
@@ -1189,7 +1189,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
               </div>
 
               {lsLoading && lsForYouConverted.length === 0 ? (
-                <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-x-2 gap-y-4 sm:gap-x-4 sm:gap-y-6">
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-5">
                   {Array.from({ length: 10 }).map((_, i) => (
                     <div key={i} className="space-y-2">
                       <div className="w-full aspect-[2/3] rounded-xl skeleton-espresso border border-white/10" />
@@ -1199,7 +1199,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
                 </div>
               ) : (
                 <>
-                  <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-x-2 gap-y-4 sm:gap-x-4 sm:gap-y-6">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-5">
                     {lsForYouConverted.map((movie) => {
                       const key = getMovieKey(movie);
                       return (
@@ -1256,7 +1256,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
               </div>
 
               {latestLoading && latestConverted.length === 0 ? (
-                <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-x-2 gap-y-4 sm:gap-x-4 sm:gap-y-6">
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-5">
                   {Array.from({ length: 10 }).map((_, i) => (
                     <div key={i} className="space-y-2">
                       <div className="w-full aspect-[2/3] rounded-xl skeleton-espresso border border-white/10" />
@@ -1278,7 +1278,7 @@ export const MoviesView: React.FC<MoviesViewProps> = ({
                 </div>
               ) : (
                 <>
-                  <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-x-2 gap-y-4 sm:gap-x-4 sm:gap-y-6">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-5">
                     {latestConverted.map((movie) => {
                       const key = getMovieKey(movie);
                       return (
