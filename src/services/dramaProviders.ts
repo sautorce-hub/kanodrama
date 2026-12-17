@@ -3172,7 +3172,7 @@ export const shotShortProvider: DramaProviderAdapter & {
     const json = await requestProviderJson(
       SHOTSHORT_BASE,
       '/search',
-      { query: trimmed, page, limit: 20 },
+      { keyword: trimmed, page, limit: 20 },
       mapIdEnLang(currentAppLang)
     );
     const items = extractBookArray(json)
@@ -5301,6 +5301,7 @@ export function createResilientMolaProvider(config: {
   langFn?: (lang: LanguageCode) => string;
   supportsAnime?: boolean;
   defaultPaths?: Partial<Record<'foryou' | 'ranking' | 'newest' | 'vip' | 'anime', string[]>>;
+  streamPaths?: Array<'/stream' | '/stream_plain'>;
 }): DramaProviderAdapter {
   const {
     id,
@@ -5309,6 +5310,7 @@ export function createResilientMolaProvider(config: {
     langFn = mapIdEnLang,
     supportsAnime = false,
     defaultPaths = {},
+    streamPaths = ['/stream', '/stream_plain'],
   } = config;
 
   const discovered: {
@@ -5529,7 +5531,7 @@ export function createResilientMolaProvider(config: {
               ? [episode, epIdx0]
               : [episode];
           for (const epVal of epValues) {
-            for (const path of ['/stream', '/stream_plain'] as const) {
+            for (const path of streamPaths) {
               const params: Record<string, string | number> = {
                 [idParam]: bookId,
                 [epParam]: epVal,
@@ -5577,7 +5579,19 @@ export function createResilientMolaProvider(config: {
   };
 }
 
-export const audioToonProvider = createResilientMolaProvider({ id: 'AudioToon', baseUrl: AUDIOTOON_BASE });
+export const audioToonProvider = createResilientMolaProvider({
+  id: 'AudioToon',
+  baseUrl: AUDIOTOON_BASE,
+  // Audit 2026-12-17: /foryou,/hot,/latest,/ranking,/new all 404;
+  // the catalog lives at /home and playback at /stream_plain.
+  defaultPaths: {
+    foryou: ['/home'],
+    ranking: ['/home'],
+    newest: ['/home'],
+    vip: ['/home'],
+  },
+  streamPaths: ['/stream_plain', '/stream'],
+});
 export const playletProvider = createResilientMolaProvider({ id: 'Playlet', baseUrl: PLAYLET_BASE });
 export const momeShortProvider = createResilientMolaProvider({ id: 'MomeShort', baseUrl: MOMESHORT_BASE });
 export const stoReelProvider = createResilientMolaProvider({ id: 'StoReel', baseUrl: STOREEL_BASE });
@@ -5894,9 +5908,7 @@ export const ACTIVE_PROVIDER_NAMES: ProviderName[] = [
   'NetShort',
   'AnyReel',
   'MeloLoV2',
-  'DramaOra',
   'MeloShort',
-  'PetaDrama',
   'RadReels',
   'DramaVerse',
   'KalosTV',
@@ -5912,7 +5924,6 @@ export const ACTIVE_PROVIDER_NAMES: ProviderName[] = [
   'CubeTV',
   'MicroDrama',
   'FlareFlow',
-  'FunDrama',
   'FreeShort',
   'ToonShort',
   'HappyShort',
@@ -5930,7 +5941,6 @@ export const ACTIVE_PROVIDER_NAMES: ProviderName[] = [
   'iDramaV2',
   'GoodShort',
   'ReelShortV2',
-  'JoyReels',
   'SodaReels',
   'BonusTV',
   'iQIYI',
@@ -5944,19 +5954,13 @@ export const ACTIVE_PROVIDER_NAMES: ProviderName[] = [
   'DramaRush',
   'Shortswave',
   'Relala',
-  'SixthShort',
-  'SnackShort',
-  'Soreel',
   'StarReel',
-  'StoryGo',
   'MiniShort',
   'Shorten',
   'Velolo',
   'ReelPine',
-  'DynastyShorts',
   'DramaShorts',
   'TallFlix',
-  'Qlax',
   'Shortical',
   'LuziCine',
   'ZebraShort',
@@ -5972,6 +5976,30 @@ export const ACTIVE_PROVIDER_NAMES: ProviderName[] = [
   'Samehadaku',
   'AnimeX',
   'WinkNovel',
+];
+// Providers removed from the active roster on 2026-12-17 after the
+// playback audit (user instruction: error/grey providers must not be
+// used). Adapters and slug mappings stay registered so old detail
+// URLs still resolve from the catalog DB; they are simply no longer
+// fetched, searched, or synced. Re-adding a name above re-enables it.
+// - StoryGo, DynastyShorts, Qlax: upstream 410 (platform disabled)
+// - JoyReels: greyed out in the Mola panel
+// - DramaOra: catalog/search upstream timeout (502) on every probe
+// - PetaDrama: catalog empty, search upstream timeout
+// - FunDrama: detail/episode/stream "detail empty" upstream
+// - SixthShort, Soreel: catalog/search empty upstream
+// - SnackShort: every endpoint 404 upstream
+export const DISABLED_PROVIDER_NAMES: ProviderName[] = [
+  'DramaOra',
+  'PetaDrama',
+  'FunDrama',
+  'JoyReels',
+  'SixthShort',
+  'SnackShort',
+  'Soreel',
+  'StoryGo',
+  'DynastyShorts',
+  'Qlax',
 ];
 
 export function getProviderAdapter(provider: ProviderName): DramaProviderAdapter {

@@ -22,8 +22,19 @@ export function parseQualityHeight(label: string): number | null {
   return Number.isFinite(height) && height > 0 ? height : null;
 }
 
+// Providers whose stream/byte path measured slow in the 2026-12-17
+// playback audit start at 540p so first frames arrive sooner; users
+// can still switch up manually.
+const SLOW_DEFAULT_540_PROVIDERS = new Set([
+  'MeloLoV2',
+  'iQIYI',
+  'Anichin',
+  'Samehadaku',
+  'iDramaV2',
+]);
+
 export function defaultTargetHeightForProvider(provider?: string): number {
-  return provider === 'MeloLoV2' ? 540 : 720;
+  return provider && SLOW_DEFAULT_540_PROVIDERS.has(provider) ? 540 : 720;
 }
 
 export function pickDefaultQuality<T extends QualityOptionLike>(

@@ -12,6 +12,7 @@ import { createServerApp } from '../server';
 import { resolveProviderFromMolaSegment } from '../server/homeCache';
 import {
   ACTIVE_PROVIDER_NAMES,
+  DISABLED_PROVIDER_NAMES,
   ALL_PROVIDER_ADAPTERS,
   PROVIDER_ENDPOINT_CATALOG,
   ensureMeloloDecryptedUrl,
@@ -30,8 +31,13 @@ import {
   parseProviderFromRouteSlug,
 } from '../src/constants/providerLogos';
 
-test('1. All 84 providers (82 active Mola + LK21 + LookSeries) are registered with V2 canonical names', () => {
-  assert.equal(ACTIVE_PROVIDER_NAMES.length, 82);
+test('1. All 84 providers (72 active Mola + 10 disabled + LK21 + LookSeries) are registered with V2 canonical names', () => {
+  assert.equal(ACTIVE_PROVIDER_NAMES.length, 72);
+  assert.equal(DISABLED_PROVIDER_NAMES.length, 10);
+  for (const name of DISABLED_PROVIDER_NAMES) {
+    assert.equal(ACTIVE_PROVIDER_NAMES.includes(name), false, `${name} must stay disabled`);
+    assert.ok(ALL_PROVIDER_ADAPTERS[name], `${name} adapter stays registered for old URLs`);
+  }
   assert.equal(Object.keys(ALL_PROVIDER_ADAPTERS).length, 82);
   assert.equal(Object.keys(PROVIDER_SLUG_MAP).length, 84);
   assert.equal(Object.keys(PROVIDER_LOGO_PATHS).length, 84);
