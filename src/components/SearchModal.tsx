@@ -35,6 +35,7 @@ import { formatProviderDisplayName } from '../i18n/helpers';
 import { buildDescriptivePosterAlt, getDramaPath, getWatchPath } from '../utils/seo';
 import { buildPosterRecoveryUrl, toBrowserPosterUrl } from '../utils/posterUrl';
 import { groupDramasAcrossProviders } from '../utils/crossProviderDedup';
+import { ProviderBadge } from './ProviderBadge';
 import type { DramaItem, ProviderId, ProviderName } from '../types/drama';
 
 type SearchProviderOption = ProviderId | 'LK21' | 'LookSeries';
@@ -963,6 +964,9 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                           </div>
                         )}
                         <div className="absolute inset-x-0 top-0 h-14 bg-gradient-to-b from-black/55 to-transparent pointer-events-none" />
+                        <div className="absolute top-2 left-2 max-w-[calc(100%-3.25rem)]">
+                          <ProviderBadge provider={item.provider} size="xs" />
+                        </div>
                         <a
                           href={watchHref}
                           onClick={(e) => {
@@ -986,11 +990,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                         <h3 className="text-[13px] sm:text-sm font-semibold text-white line-clamp-2 leading-[1.35] min-h-[2.7em] group-hover:text-[var(--cd-accent-text)] transition-colors pointer-events-none">
                           {item.title}
                         </h3>
-                        <div className="flex items-center gap-1.5 text-[11px] text-[#A1A1AA] tabular-nums truncate pointer-events-none">
-                          <span className="text-[#D4D4D8] font-medium truncate">
-                            {formatProviderDisplayName(item.provider)}
-                          </span>
-                          <span aria-hidden="true">·</span>
+                        <div className="flex items-center gap-1.5 text-[11px] text-[#A1A1AA] tabular-nums whitespace-nowrap pointer-events-none">
                           <span className="shrink-0">
                             {isSingleMovie ? item.quality || 'HD' : `Ep ${episodeCount}`}
                           </span>

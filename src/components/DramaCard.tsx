@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Play, Plus, Check, Film, Crown, X, Flame, TrendingUp } from 'lucide-react';
+import { Play, Plus, Check, Film, Crown, X, Flame, TrendingUp, Eye } from 'lucide-react';
 import { useDramaContext } from '../context/DramaContext';
-import { DEFAULT_SITE_ORIGIN, formatProviderDisplayName } from '../i18n/helpers';
+import { DEFAULT_SITE_ORIGIN } from '../i18n/helpers';
+import { ProviderBadge } from './ProviderBadge';
 import { buildDescriptivePosterAlt, getDramaPath, getWatchPath } from '../utils/seo';
 import { buildPosterRecoveryUrl, toBrowserPosterUrl } from '../utils/posterUrl';
 import type { BadgeStyle, DramaItem } from '../types/drama';
@@ -95,8 +96,11 @@ export const DramaCard: React.FC<DramaCardProps> = ({
         : undefined);
 
   const formatViewsShort = (n: number): string => {
-    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-    if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+    const compact = (value: number, suffix: string): string =>
+      `${value.toFixed(1).replace(/\.0$/, '')}${suffix}`;
+    if (n >= 1_000_000_000) return compact(n / 1_000_000_000, 'B');
+    if (n >= 1_000_000) return compact(n / 1_000_000, 'M');
+    if (n >= 1_000) return compact(n / 1_000, 'K');
     return String(n);
   };
 
@@ -178,8 +182,9 @@ export const DramaCard: React.FC<DramaCardProps> = ({
             aria-hidden="true"
           />
 
-          {/* Top-Left: Single Clean Status Marker (No Stacked Badges) */}
-          <div className="absolute top-2 left-2 flex items-center max-w-[72%]">
+          {/* Top-Left: Provider badge (logo + name), status marker below it */}
+          <div className="absolute top-2 left-2 flex flex-col items-start gap-1 max-w-[calc(100%-3.25rem)]">
+            <ProviderBadge provider={drama.provider} size="xs" />
             {showRank && fluid ? (
               <span className="px-2 py-0.5 rounded-md cd-accent-bg text-white text-[10px] font-bold tabular-nums shadow">
                 {t.card.topPrefix} {rank}
@@ -230,7 +235,7 @@ export const DramaCard: React.FC<DramaCardProps> = ({
                 onRemoveHistory(drama);
               }}
               aria-label={t.sections.removeHistory}
-              className="absolute top-2 right-2 z-20 pointer-events-auto p-1.5 rounded-lg bg-black/75 border border-white/15 text-white hover:bg-[var(--cd-accent)] hover:border-[var(--cd-accent)] transition-colors"
+              className="absolute top-2 right-2 z-20 pointer-events-auto w-8 h-8 flex items-center justify-center rounded-lg bg-black/75 border border-white/15 text-white hover:bg-[var(--cd-accent)] hover:border-[var(--cd-accent)] transition-colors"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -250,7 +255,7 @@ export const DramaCard: React.FC<DramaCardProps> = ({
                   ? `Remove ${drama.title} from Drama Watchlist`
                   : `Save ${drama.title} to Drama Watchlist`
               }
-              className={`absolute top-2 right-2 z-20 pointer-events-auto p-1.5 rounded-lg border backdrop-blur-md transition-all ${
+              className={`absolute top-2 right-2 z-20 pointer-events-auto w-8 h-8 flex items-center justify-center rounded-lg border backdrop-blur-md transition-all ${
                 isSaved
                   ? 'cd-accent-bg border-[var(--cd-accent)] text-white opacity-100'
                   : 'bg-black/65 border-white/15 text-white opacity-90 sm:opacity-0 sm:group-hover:opacity-100 hover:border-[var(--cd-accent)]'
@@ -329,18 +334,15 @@ export const DramaCard: React.FC<DramaCardProps> = ({
               </span>
             </div>
           ) : (
-            <div className="flex items-center gap-1.5 text-[11px] sm:text-xs text-[#A1A1AA] tabular-nums truncate">
-              <span className="truncate text-[#D4D4D8] font-medium">
-                {formatProviderDisplayName(drama.provider)}
-              </span>
-              <span aria-hidden="true">·</span>
+            <div className="flex items-center gap-1.5 text-[11px] sm:text-xs text-[#A1A1AA] tabular-nums whitespace-nowrap">
               <span className="shrink-0">
                 {isSingleMovie ? drama.quality || 'HD' : `${t.card.epPrefix} ${episodeCount}`}
               </span>
               {Math.max(effectiveTotalViews, effectiveDailyViews) > 0 && (
                 <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-[#D4AF37] font-medium truncate">
+                  <span aria-hidden="true" className="shrink-0">·</span>
+                  <span className="inline-flex items-center gap-1 text-[#D4AF37] font-medium shrink-0">
+                    <Eye className="w-3 h-3" aria-hidden="true" />
                     {formatViewsShort(
                       Math.max(effectiveTotalViews, effectiveDailyViews)
                     )}

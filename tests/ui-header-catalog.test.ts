@@ -17,3 +17,15 @@ test('header shows language switcher instead of search trigger', () => {
   assert.ok(!nav.includes('hidden sm:block">\n            <LanguageSwitcher'), 'not hidden on phones');
 });
 
+
+// Owner request 17 Dec 2026 (night): provider badge with logo on the poster
+// (like the reference screenshot, KanoDrama red theme) and total views must
+// never be truncated on cards.
+test('poster cards show provider badge and untruncated views', () => {
+  const card = read('src/components/DramaCard.tsx');
+  assert.ok(card.includes('<ProviderBadge provider={drama.provider}'), 'provider badge on poster');
+  assert.ok(!card.includes('font-medium truncate'), 'views not truncated');
+  assert.ok(card.includes('whitespace-nowrap'), 'meta row does not clip views');
+  const search = read('src/components/SearchModal.tsx');
+  assert.ok(search.includes('<ProviderBadge provider={item.provider}'), 'search poster badge');
+});
