@@ -665,6 +665,57 @@ export const UserDashboard: React.FC<UserDashboardProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* Watchlist New-Episode Alert Opt-In + Admin Console Access */}
+            <div className="pt-3 border-t border-white/10 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="p-3.5 rounded-xl bg-[#0D0C10] border border-white/10 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-white">
+                    {language === 'id'
+                      ? 'Notifikasi Episode Baru'
+                      : 'New Episode Alerts'}
+                  </p>
+                  <p className="text-[11px] text-[#71717A] mt-0.5 truncate">
+                    {language === 'id'
+                      ? 'Pantau pembaruan episode dari Watchlist Anda'
+                      : 'Track episode updates from your Watchlist'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    window.dispatchEvent(new CustomEvent('kd:toggle-watch-alerts'));
+                  }}
+                  className="px-3 py-1.5 min-h-[34px] rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-[11px] font-semibold text-white shrink-0"
+                >
+                  {language === 'id' ? 'Aktifkan / Cek' : 'Enable / Check'}
+                </button>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-[#0D0C10] border border-white/10 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-white">
+                    {language === 'id' ? 'Admin Console' : 'Admin Console'}
+                  </p>
+                  <p className="text-[11px] text-[#71717A] mt-0.5 truncate">
+                    {language === 'id'
+                      ? 'Monitor server, payout & moderasi komentar'
+                      : 'Monitor providers, payouts & comments'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    window.dispatchEvent(
+                      new CustomEvent('kd:navigate', { detail: { tab: 'admin' } })
+                    );
+                  }}
+                  className="px-3 py-1.5 min-h-[34px] rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-[11px] font-semibold text-white shrink-0"
+                >
+                  {language === 'id' ? 'Buka' : 'Open'}
+                </button>
+              </div>
+            </div>
           </div>
 
           <div className="flex justify-end pt-2">

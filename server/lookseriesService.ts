@@ -1473,6 +1473,11 @@ function isSyntheticChapterId(chapterId: string | undefined, bookId: string): bo
   return new RegExp(`^${bookId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-ep-\\d+$`, 'i').test(c);
 }
 
+const lookSeriesStreamShapeCache = new Map<
+  string,
+  { shape: string; expiresAt: number }
+>();
+
 export async function getLookSeriesStream(
   getToken: () => string,
   opts: {
@@ -1578,60 +1583,72 @@ export async function getLookSeriesStream(
   // 3) chapterIndex0 (e.g. episode=0) + chapter_id
   // 4) episode=0 alone (proven fallback when episode=1 fails with HTTP 500 or success=false)
   // 5) plain 1-based episode without chapter_id
-  const attempts: Array<Record<string, string | number>> = [];
+  const attempts: Array<{ shape: string; params: Record<string, string | number> }> = [];
   const seenAttemptKeys = new Set<string>();
-  const pushAttempt = (params: Record<string, string | number>) => {
+  const pushAttempt = (shape: string, params: Record<string, string | number>) => {
     const key = Object.entries(params)
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([k, v]) => `${k}=${v}`)
       .join('&');
     if (seenAttemptKeys.has(key)) return;
     seenAttemptKeys.add(key);
-    attempts.push(params);
+    attempts.push({ shape, params });
   };
 
   if (resolvedChapterId) {
-    pushAttempt({
+    pushAttempt('cid_ep', {
       book_id: bookId,
       chapter_id: resolvedChapterId,
       episode: requestedEpisode,
     });
-    pushAttempt({
+    pushAttempt('cid_only', {
       book_id: bookId,
       chapter_id: resolvedChapterId,
     });
   } else {
-    pushAttempt({
+    pushAttempt('ep_only', {
       book_id: bookId,
       episode: requestedEpisode,
     });
   }
 
   if (resolvedChapterId && resolvedIndex0 !== requestedEpisode) {
-    pushAttempt({
+    pushAttempt('cid_idx0', {
       book_id: bookId,
       chapter_id: resolvedChapterId,
       episode: resolvedIndex0,
     });
   }
   if (resolvedIndex0 !== requestedEpisode) {
-    pushAttempt({
+    pushAttempt('idx0_only', {
       book_id: bookId,
       episode: resolvedIndex0,
     });
   }
   if (requestedEpisode !== 0 && resolvedIndex0 !== 0 && resolvedIndex1 <= 1) {
-    pushAttempt({
+    pushAttempt('ep0', {
       book_id: bookId,
       episode: 0,
     });
   }
   if (resolvedChapterId) {
-    pushAttempt({
+    pushAttempt('idx1_only', {
       book_id: bookId,
       episode: resolvedIndex1,
     });
   }
+
+  const cachedShape = lookSeriesStreamShapeCache.get(bookId);
+  const preferredShape =
+    cachedShape && Date.now() < cachedShape.expiresAt
+      ? cachedShape.shape
+      : undefined;
+  const orderedAttempts = preferredShape
+    ? [
+        ...attempts.filter((a) => a.shape === preferredShape),
+        ...attempts.filter((a) => a.shape !== preferredShape),
+      ]
+    : attempts;
 
   let winningRaw: Record<string, unknown> = {};
   let winningData: Record<string, unknown> = {};
@@ -1641,7 +1658,7 @@ export async function getLookSeriesStream(
   const startedAt = Date.now();
   const MAX_TOTAL_ATTEMPT_WINDOW_MS = 16000;
 
-  for (const params of attempts) {
+  for (const { shape, params } of orderedAttempts) {
     if (Date.now() - startedAt > MAX_TOTAL_ATTEMPT_WINDOW_MS) {
       break;
     }
@@ -1673,6 +1690,10 @@ export async function getLookSeriesStream(
       ];
 
       if (foundCandidates.length > 0) {
+        lookSeriesStreamShapeCache.set(bookId, {
+          shape,
+          expiresAt: Date.now() + 30 * 60_000,
+        });
         winningRaw = attemptRaw;
         winningData = attemptData;
         candidates = foundCandidates;
@@ -1990,6 +2011,11 @@ function rewriteLookSeriesM3u8Lines(
     .join('\n');
 }
 
+const lookSeriesM3u8Cache = new Map<
+  string,
+  { status: number; body: string; expiresAt: number }
+>();
+
 export async function fetchAndRewriteLookSeriesM3u8(
   getToken: () => string,
   targetUrl: string,
@@ -2005,6 +2031,25 @@ export async function fetchAndRewriteLookSeriesM3u8(
   ) {
     throw new Error('Disallowed LookSeries m3u8 origin');
   }
+
+  const m3u8CacheKey = `${parsed.toString()}|${streamKey || ''}|${via || ''}`;
+  const cachedM3u8 = lookSeriesM3u8Cache.get(m3u8CacheKey);
+  if (cachedM3u8 && Date.now() < cachedM3u8.expiresAt) {
+    return { status: cachedM3u8.status, body: cachedM3u8.body };
+  }
+
+  const storeM3u8 = (status: number, body: string) => {
+    if (lookSeriesM3u8Cache.size >= 200) {
+      const first = lookSeriesM3u8Cache.keys().next().value;
+      if (first) lookSeriesM3u8Cache.delete(first);
+    }
+    lookSeriesM3u8Cache.set(m3u8CacheKey, {
+      status,
+      body,
+      expiresAt: Date.now() + 15_000,
+    });
+    return { status, body };
+  };
 
   const token = getToken();
   const storedHeaders = await resolveStreamHeaders(
@@ -2033,16 +2078,16 @@ export async function fetchAndRewriteLookSeriesM3u8(
           },
           redirect: 'follow',
         },
-        15000
+        12000
       );
       upstreamStatus = proxyRes.status;
       if (proxyRes.ok) {
         const body = await proxyRes.text();
         if (isValidM3u8Manifest(body)) {
-          return {
-            status: proxyRes.status,
-            body: rewriteLookSeriesM3u8Lines(body, parsed.toString(), streamKey, via),
-          };
+          return storeM3u8(
+            proxyRes.status,
+            rewriteLookSeriesM3u8Lines(body, parsed.toString(), streamKey, via)
+          );
         }
       }
     } catch {
@@ -2100,15 +2145,15 @@ export async function fetchAndRewriteLookSeriesM3u8(
           },
           redirect: 'follow',
         },
-        15000
+        12000
       );
       if (directRes.ok) {
         const text = await directRes.text();
         if (isValidM3u8Manifest(text)) {
-          return {
-            status: directRes.status,
-            body: rewriteLookSeriesM3u8Lines(text, parsed.toString(), streamKey, via),
-          };
+          return storeM3u8(
+            directRes.status,
+            rewriteLookSeriesM3u8Lines(text, parsed.toString(), streamKey, via)
+          );
         }
       }
     } catch {
@@ -2152,6 +2197,8 @@ function normalizeLookSeriesSegmentContentType(
   return rawCt || 'video/mp2t';
 }
 
+const lookSeriesProxyPreferredHosts = new Map<string, number>();
+
 export async function fetchLookSeriesSegment(
   targetUrl: string,
   rangeHeader: string | undefined,
@@ -2187,6 +2234,8 @@ export async function fetchLookSeriesSegment(
   };
   if (rangeHeader) reqHeaders.Range = rangeHeader;
 
+  const segHostLower = parsed.hostname.toLowerCase();
+
   const tryDirectCdn = async (): Promise<globalThis.Response | null> => {
     try {
       const directRes = await fetchWithHeaderTimeout(
@@ -2196,14 +2245,16 @@ export async function fetchLookSeriesSegment(
           headers: reqHeaders,
           redirect: 'follow',
         },
-        20000
+        10000
       );
       if (directRes.ok || directRes.status === 206) {
         return directRes;
       }
       await directRes.body?.cancel().catch(() => {});
+      lookSeriesProxyPreferredHosts.set(segHostLower, Date.now() + 15 * 60_000);
       return null;
     } catch {
+      lookSeriesProxyPreferredHosts.set(segHostLower, Date.now() + 15 * 60_000);
       return null;
     }
   };
@@ -2225,7 +2276,7 @@ export async function fetchLookSeriesSegment(
             },
             redirect: 'follow',
           },
-          20000
+          18000
         );
         if (edgeRes.ok || edgeRes.status === 206) {
           return edgeRes;
@@ -2255,7 +2306,7 @@ export async function fetchLookSeriesSegment(
             },
             redirect: 'follow',
           },
-          22000
+          20000
         );
         if (proxyRes.ok || proxyRes.status === 206) {
           return proxyRes;
@@ -2269,7 +2320,9 @@ export async function fetchLookSeriesSegment(
   };
 
   let res: globalThis.Response | null = null;
-  if (via === 'upstream') {
+  const hostPrefersProxy =
+    Date.now() < (lookSeriesProxyPreferredHosts.get(segHostLower) || 0);
+  if (via === 'upstream' || hostPrefersProxy) {
     res = (await tryUpstreamProxy()) || (await tryDirectCdn());
   } else {
     res = (await tryDirectCdn()) || (await tryUpstreamProxy());

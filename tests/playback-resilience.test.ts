@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import {
   defaultTargetHeightForProvider,
+  findLowerQualityOption,
+  getEffectiveMaxTargetHeight,
   parseQualityHeight,
   pickDefaultQuality,
 } from '../src/utils/qualitySelection';
@@ -216,3 +218,71 @@ test('default quality avoids HEVC when browser cannot decode it', () => {
     '540p (HEVC)'
   );
 });
+
+test('pickDefaultQuality caps target height on slow networks', () => {
+  const qualities = [q('1080p'), q('720p'), q('480p'), q('360p')];
+  assert.equal(getEffectiveMaxTargetHeight('DramaBoxV2', 'normal'), 720);
+  assert.equal(getEffectiveMaxTargetHeight('DramaBoxV2', 'slow'), 480);
+  assert.equal(getEffectiveMaxTargetHeight('DramaBoxV2', 'very-slow'), 360);
+  assert.equal(
+    pickDefaultQuality(qualities, 'DramaBoxV2', {
+      maxTargetHeight: getEffectiveMaxTargetHeight('DramaBoxV2', 'slow'),
+    })?.quality,
+    '480p'
+  );
+  assert.equal(
+    pickDefaultQuality(qualities, 'DramaBoxV2', {
+      maxTargetHeight: getEffectiveMaxTargetHeight('DramaBoxV2', 'very-slow'),
+    })?.quality,
+    '360p'
+  );
+});
+
+test('findLowerQualityOption steps down one resolution tier cleanly', () => {
+  const qualities = [
+    q('1080p'),
+    q('720p'),
+    q('540p (H.264)'),
+    q('540p (HEVC)'),
+    q('360p'),
+  ];
+  assert.equal(
+    findLowerQualityOption(qualities, '1080p')?.quality,
+    '720p'
+  );
+  assert.equal(
+    findLowerQualityOption(qualities, '720p')?.quality,
+    '540p (H.264)'
+  );
+  assert.equal(
+    findLowerQualityOption(qualities, '540p (H.264)')?.quality,
+    '360p'
+  );
+  assert.equal(
+    findLowerQualityOption(qualities, '360p'),
+    undefined
+  );
+  assert.equal(
+    findLowerQualityOption(qualities, '720p', {
+      excludeUrls: new Set([q('540p (H.264)').url, q('540p (HEVC)').url]),
+    })?.quality,
+    '360p'
+  );
+  assert.equal(
+    findLowerQualityOption(
+      [q('720p (HEVC)'), q('540p (HEVC)'), q('240p (H.264)')],
+      '720p (HEVC)',
+      { hevcSupported: false }
+    )?.quality,
+    '240p (H.264)'
+  );
+});
+
+test('server streaming endpoints support manifest caching, batch signing, and proxy unbuffering', () => {
+  const server = readFileSync(new URL('../server.ts', import.meta.url), 'utf8');
+  assert.match(server, /X-Accel-Buffering/);
+  assert.match(server, /proxyM3u8Cache/);
+  assert.match(server, /streamRawPlaylistCache/);
+  assert.match(server, /signedUrls/);
+});
+

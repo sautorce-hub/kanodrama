@@ -329,6 +329,30 @@ function isSafeClientMediaUrl(rawUrl: string): boolean {
   }
 }
 
+export function isMovieStreamCached(
+  idOrSlug: string,
+  episode = 1,
+  provider: 'LK21' | 'LookSeries' = 'LK21',
+  extra?: { vid?: string; chapterId?: string }
+): boolean {
+  if (provider === 'LookSeries') {
+    const bookId = extractLookSeriesBookId(idOrSlug);
+    const safeEp =
+      typeof episode === 'number' && Number.isFinite(episode) && episode >= 0
+        ? Math.floor(episode)
+        : 1;
+    const rawCid = String(extra?.chapterId || '').trim();
+    const cid = isSyntheticLookSeriesChapterId(rawCid, bookId) ? '' : rawCid;
+    const key = `lookseries:stream:v3:${bookId}:${safeEp}:${cid || 'auto'}`;
+    const cached = memCache.get(key);
+    return Boolean(cached && Date.now() < cached.expiresAt);
+  }
+  const clean = idOrSlug.trim().toLowerCase();
+  const key = `lk21:stream:v2:${clean}:${extra?.vid || episode}`;
+  const cached = memCache.get(key);
+  return Boolean(cached && Date.now() < cached.expiresAt);
+}
+
 export async function fetchLk21Stream(
   slug: string,
   episode = 1,
@@ -348,41 +372,64 @@ export async function fetchLk21Stream(
     if (vid) params.set('vid', vid);
     if (forceRefresh) params.set('refresh', '1');
 
-    const [streamResult, detailResult] = await Promise.allSettled([
-      getJson<{
-        ok: boolean;
-        type: string;
-        sourceType?: 'hls' | 'mp4' | 'embed';
+    const streamPromise = getJson<{
+      ok: boolean;
+      type: string;
+      sourceType?: 'hls' | 'mp4' | 'embed';
+      url: string;
+      streamUrl: string;
+      embedUrl?: string;
+      isHls: boolean;
+      title: string;
+      poster: string;
+      subtitles?: Array<{
+        id: string;
+        label: string;
+        lang: string;
+        url?: string;
+        source: 'api';
+      }>;
+      qualities?: Array<{ quality: string; url: string }>;
+      servers?: Array<{
+        id: string;
+        name: string;
         url: string;
-        streamUrl: string;
-        embedUrl?: string;
-        isHls: boolean;
-        title: string;
-        poster: string;
-        subtitles?: Array<{
-          id: string;
-          label: string;
-          lang: string;
-          url?: string;
-          source: 'api';
-        }>;
-        qualities?: Array<{ quality: string; url: string }>;
-        servers?: Array<{
-          id: string;
-          name: string;
-          url: string;
-          type: 'hls' | 'mp4' | 'embed';
-          quality?: string;
-        }>;
-        episodeNumber?: number;
-        vid?: string;
-      }>(`/api/lk21/stream?${params.toString()}`),
-      fetchLk21Detail(clean).catch(() => null),
-    ]);
+        type: 'hls' | 'mp4' | 'embed';
+        quality?: string;
+      }>;
+      episodeNumber?: number;
+      vid?: string;
+    }>(`/api/lk21/stream?${params.toString()}`);
 
-    const detail =
-      detailResult.status === 'fulfilled' ? detailResult.value : null;
-    const data = streamResult.status === 'fulfilled' ? streamResult.value : null;
+    // Start detail fetch in parallel, but never stall direct stream startup behind slow metadata scraping
+    const detailPromise = fetchLk21Detail(clean).catch(() => null);
+
+    let data: Awaited<typeof streamPromise> | null = null;
+    let streamError: unknown = null;
+    try {
+      data = await streamPromise;
+    } catch (err) {
+      streamError = err;
+    }
+
+    const hasStreamPlayable = Boolean(
+      data?.streamUrl ||
+        data?.url ||
+        data?.embedUrl ||
+        (Array.isArray(data?.servers) && data.servers.length > 0)
+    );
+
+    const detail = hasStreamPlayable
+      ? await Promise.race([
+          detailPromise,
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 150)),
+        ])
+      : await detailPromise;
+
+    const streamResult: PromiseSettledResult<Awaited<typeof streamPromise>> =
+      data !== null
+        ? { status: 'fulfilled', value: data }
+        : { status: 'rejected', reason: streamError };
 
     const mergedServers: NonNullable<StreamSource['servers']> = [];
     const seenServerKeys = new Set<string>();

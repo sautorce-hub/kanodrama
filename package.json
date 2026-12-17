@@ -4,7 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx server.ts",
+    "dev": "tsx server.ts --port 3000",
     "build": "bash scripts/build-with-retained-assets.sh",
     "start": "node server.ts",
     "preview": "vite preview",

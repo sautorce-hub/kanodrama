@@ -1770,6 +1770,7 @@ export function buildDramaMetaTags(
       provider: normalizedProvider,
       mediaType: isMovieProvider ? 'movie' : 'drama',
       chapterCount: episodeCount ?? undefined,
+      synopsis: drama.synopsis ?? undefined,
       tags: genre,
       hasSubIndo: Boolean(subtitle),
       disambiguator: undefined,
@@ -2983,6 +2984,47 @@ export function syncSectionDocumentSeo(
     return;
   }
   const origin = getSeoOrigin();
+  if (section === 'admin') {
+    const meta = generateMetadata({
+      page: 'dashboard',
+      lang,
+      origin,
+      pathname: '/admin',
+    });
+    applyMetadataToDocument(
+      {
+        ...meta,
+        title: 'Admin Console | KanoDrama',
+        description: 'KanoDrama Operations, Telemetry & Payout Moderation Console',
+        canonicalUrl: `${origin}/admin`,
+      },
+      true
+    );
+    return;
+  }
+  if (section === 'reels') {
+    const isId = lang === 'id';
+    const meta = generateMetadata({
+      page: 'explore',
+      lang,
+      origin,
+      pathname: '/reels',
+    });
+    applyMetadataToDocument(
+      {
+        ...meta,
+        title: isId
+          ? 'Swipe Reels — Nonton Drama Pendek Cepat | KanoDrama'
+          : 'Swipe Reels — Vertical Short Drama Feed | KanoDrama',
+        description: isId
+          ? 'Geser vertikal untuk menonton klip dan episode drama pendek sub indo secara instan di KanoDrama.'
+          : 'Swipe vertically to binge short drama episodes seamlessly on KanoDrama.',
+        canonicalUrl: `${origin}/reels`,
+      },
+      false
+    );
+    return;
+  }
   const pageKey = mapNavTabToMetadataPage(section);
   const meta = generateMetadata({
     page: pageKey,

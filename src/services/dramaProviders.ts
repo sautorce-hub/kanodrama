@@ -111,12 +111,42 @@ export function setActiveAppLanguage(lang: LanguageCode): void {
   currentAppLang = lang;
 }
 
-// --- Client-Side Rate-Limit Pacer (Keeps bursts safely under 17 req/sec) ---
+// --- Client-Side Rate-Limit Pacer ---
+// Separate catalog/search bursts (85ms) from playback-critical endpoints
+// (/stream, /stream_plain, /detail, /allepisode, /episodes, /subtitle)
+// so home/search background fetches never stall video startup.
 const MIN_REQUEST_GAP_MS = 85;
+const MIN_PLAYBACK_GAP_MS = 10;
 let lastDispatchTs = 0;
 let pacingTail: Promise<void> = Promise.resolve();
+let lastPlaybackDispatchTs = 0;
+let playbackTail: Promise<void> = Promise.resolve();
 
-function schedulePacedRequest(): Promise<void> {
+function isPlaybackPriorityPath(path: string): boolean {
+  return /\/(stream|stream_plain|allepisode|episodes|detail|subtitle|decrypt)(\/|$)/i.test(
+    path
+  );
+}
+
+function schedulePacedRequest(priority: 'playback' | 'catalog' = 'catalog'): Promise<void> {
+  if (priority === 'playback') {
+    const next = playbackTail.then(
+      () =>
+        new Promise<void>((resolve) => {
+          const now = Date.now();
+          const waitMs = Math.max(0, lastPlaybackDispatchTs + MIN_PLAYBACK_GAP_MS - now);
+          lastPlaybackDispatchTs = now + waitMs;
+          if (waitMs > 0) {
+            setTimeout(resolve, waitMs);
+          } else {
+            resolve();
+          }
+        })
+    );
+    playbackTail = next.catch(() => {});
+    return next;
+  }
+
   const next = pacingTail.then(
     () =>
       new Promise<void>((resolve) => {
@@ -132,6 +162,81 @@ function schedulePacedRequest(): Promise<void> {
   );
   pacingTail = next.catch(() => {});
   return next;
+}
+
+// --- Persistent Discovered Provider Parameter Conventions ---
+const CONVENTIONS_STORAGE_KEY = 'kd_provider_conventions_v1';
+interface ProviderConventions {
+  foryou?: string;
+  ranking?: string;
+  newest?: string;
+  vip?: string;
+  anime?: string;
+  idParam?: string;
+  epPath?: string;
+  epParam?: string;
+  streamPath?: '/stream' | '/stream_plain';
+  preferIdx0?: boolean;
+  searchKey?: string;
+}
+
+const providerConventionsMem = new Map<string, ProviderConventions>();
+let conventionsHydrated = false;
+
+function hydrateConventionsOnce(): void {
+  if (conventionsHydrated) return;
+  conventionsHydrated = true;
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const raw = window.localStorage.getItem(CONVENTIONS_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as Record<string, ProviderConventions>;
+    if (parsed && typeof parsed === 'object') {
+      for (const [k, v] of Object.entries(parsed)) {
+        if (v && typeof v === 'object') {
+          providerConventionsMem.set(k, { ...v });
+        }
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+}
+
+function getProviderConventions(provider: string): ProviderConventions {
+  hydrateConventionsOnce();
+  let entry = providerConventionsMem.get(provider);
+  if (!entry) {
+    entry = {};
+    providerConventionsMem.set(provider, entry);
+  }
+  return entry;
+}
+
+function saveProviderConventions(
+  provider: string,
+  patch: Partial<ProviderConventions>
+): void {
+  const entry = getProviderConventions(provider);
+  let changed = false;
+  for (const [k, v] of Object.entries(patch) as Array<
+    [keyof ProviderConventions, unknown]
+  >) {
+    if (v !== undefined && entry[k] !== v) {
+      (entry as Record<string, unknown>)[k] = v;
+      changed = true;
+    }
+  }
+  if (!changed || typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const out: Record<string, ProviderConventions> = {};
+    for (const [k, v] of providerConventionsMem.entries()) {
+      out[k] = v;
+    }
+    window.localStorage.setItem(CONVENTIONS_STORAGE_KEY, JSON.stringify(out));
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
 function mapDramaBoxLang(lang: LanguageCode): string {
@@ -435,11 +540,13 @@ async function requestProviderJson<T = unknown>(
         ).toString()
       : relativeUrl;
 
+  const priority = isPlaybackPriorityPath(path) ? 'playback' : 'catalog';
+
   const fetchOnce = async (url: string, attempt = 0): Promise<T> => {
     if (externalSignal?.aborted) {
       throw new DOMException('Request aborted', 'AbortError');
     }
-    await schedulePacedRequest();
+    await schedulePacedRequest(priority);
     if (externalSignal?.aborted) {
       throw new DOMException('Request aborted', 'AbortError');
     }
@@ -1289,6 +1396,8 @@ async function requestStreamWithFallback(
     ...(validEid ? { eid: validEid } : {}),
   };
 
+  const savedConv = getProviderConventions(provider);
+
   if (usePlainFallback) {
     try {
       return await fetchStreamWithPlainFallback(
@@ -1307,44 +1416,77 @@ async function requestStreamWithFallback(
   }
 
   let lastError: unknown = null;
-  const attemptVariants: Array<{
+  const rawVariants: Array<{
     path: '/stream' | '/stream_plain';
+    epKey: string;
+    preferIdx0: boolean;
     params: Record<string, string | number>;
   }> = [
     {
       path: '/stream',
+      epKey: epParam,
+      preferIdx0: false,
       params: { [idParam]: bookId, [epParam]: episode, ...idExtras, ...extraParams },
     },
   ];
 
   if (typeof epIdx0 === 'number' && epIdx0 !== episode) {
-    attemptVariants.push({
+    rawVariants.push({
       path: '/stream',
+      epKey: epParam,
+      preferIdx0: true,
       params: { [idParam]: bookId, [epParam]: epIdx0, ...idExtras, ...extraParams },
     });
   }
 
   for (const altEpParam of ['episode', 'episode_index', 'episodeIndex', 'ep']) {
     if (altEpParam === epParam) continue;
-    attemptVariants.push({
+    rawVariants.push({
       path: '/stream',
+      epKey: altEpParam,
+      preferIdx0: false,
       params: { [idParam]: bookId, [altEpParam]: episode, ...idExtras, ...extraParams },
     });
   }
 
   if (!usePlainFallback) {
-    attemptVariants.push({
+    rawVariants.push({
       path: '/stream_plain',
+      epKey: epParam,
+      preferIdx0: false,
       params: { [idParam]: bookId, [epParam]: episode, ...idExtras, ...extraParams },
     });
   }
 
   if (Object.keys(extraParams).length > 0) {
-    attemptVariants.push({
+    rawVariants.push({
       path: '/stream',
+      epKey: epParam,
+      preferIdx0: false,
       params: { [idParam]: bookId, [epParam]: episode, ...idExtras },
     });
   }
+
+  // Promote previously winning variant for this provider so episode 2+ hits on attempt #1
+  const attemptVariants =
+    savedConv.streamPath || savedConv.epParam || savedConv.preferIdx0
+      ? [
+          ...rawVariants.filter(
+            (v) =>
+              (!savedConv.streamPath || v.path === savedConv.streamPath) &&
+              (!savedConv.epParam || v.epKey === savedConv.epParam) &&
+              (savedConv.preferIdx0 === undefined || v.preferIdx0 === savedConv.preferIdx0)
+          ),
+          ...rawVariants.filter(
+            (v) =>
+              !(
+                (!savedConv.streamPath || v.path === savedConv.streamPath) &&
+                (!savedConv.epParam || v.epKey === savedConv.epParam) &&
+                (savedConv.preferIdx0 === undefined || v.preferIdx0 === savedConv.preferIdx0)
+              )
+          ),
+        ]
+      : rawVariants;
 
   let transientRetried = false;
   for (const attempt of attemptVariants) {
@@ -1355,7 +1497,13 @@ async function requestStreamWithFallback(
         attempt.params,
         langVal
       );
-      return normalizeStream(json, bookId, episode, provider);
+      const stream = normalizeStream(json, bookId, episode, provider);
+      saveProviderConventions(provider, {
+        streamPath: attempt.path,
+        epParam: attempt.epKey,
+        preferIdx0: attempt.preferIdx0,
+      });
+      return stream;
     } catch (err) {
       if (isFatalProviderError(err)) throw err;
       lastError = err;
@@ -1364,7 +1512,7 @@ async function requestStreamWithFallback(
       if (decision === 'retry-once') {
         if (transientRetried) break;
         transientRetried = true;
-        await new Promise((r) => setTimeout(r, 1500));
+        await new Promise((r) => setTimeout(r, 450));
         try {
           const json = await requestProviderJson(
             baseUrl,
@@ -1372,7 +1520,13 @@ async function requestStreamWithFallback(
             attempt.params,
             langVal
           );
-          return normalizeStream(json, bookId, episode, provider);
+          const stream = normalizeStream(json, bookId, episode, provider);
+          saveProviderConventions(provider, {
+            streamPath: attempt.path,
+            epParam: attempt.epKey,
+            preferIdx0: attempt.preferIdx0,
+          });
+          return stream;
         } catch (retryErr) {
           if (isFatalProviderError(retryErr)) throw retryErr;
           lastError = retryErr;
@@ -3578,6 +3732,12 @@ async function fetchStreamWithPlainFallback(
   // parallel doubled upstream load on every play. The encrypted
   // endpoint is only tried when plain genuinely fails, and transient
   // upstream errors (429/timeout) stop instead of hammering further.
+  const savedConv = getProviderConventions(provider);
+  const pathOrder: Array<'/stream_plain' | '/stream'> =
+    savedConv.streamPath === '/stream'
+      ? ['/stream', '/stream_plain']
+      : ['/stream_plain', '/stream'];
+
   let lastError: unknown = null;
   const tryFetch = async (
     path: '/stream' | '/stream_plain'
@@ -3589,7 +3749,9 @@ async function fetchStreamWithPlainFallback(
         { [idParam]: bookId, [epParam]: episode, ...extraParams },
         langVal
       );
-      return normalizeStream(json, bookId, episode, provider);
+      const stream = normalizeStream(json, bookId, episode, provider);
+      saveProviderConventions(provider, { streamPath: path });
+      return stream;
     } catch (err) {
       if (isFatalProviderError(err)) throw err;
       lastError = err;
@@ -3597,20 +3759,20 @@ async function fetchStreamWithPlainFallback(
     }
   };
 
-  let plain = await tryFetch('/stream_plain');
-  if (!plain && streamRetryDecision(lastError) === 'retry-once') {
-    await new Promise((r) => setTimeout(r, 1500));
-    plain = await tryFetch('/stream_plain');
+  let firstAttempt = await tryFetch(pathOrder[0]);
+  if (!firstAttempt && streamRetryDecision(lastError) === 'retry-once') {
+    await new Promise((r) => setTimeout(r, 450));
+    firstAttempt = await tryFetch(pathOrder[0]);
   }
-  if (plain) return plain;
+  if (firstAttempt) return firstAttempt;
   if (streamRetryDecision(lastError) === 'break') {
     throw lastError instanceof Error
       ? lastError
       : new Error(`No playable stream returned by ${provider} for EP ${episode}.`);
   }
 
-  const primary = await tryFetch('/stream');
-  if (primary) return primary;
+  const secondAttempt = await tryFetch(pathOrder[1]);
+  if (secondAttempt) return secondAttempt;
 
   throw lastError instanceof Error
     ? lastError
@@ -5320,17 +5482,8 @@ export function createResilientMolaProvider(config: {
     streamPaths = ['/stream', '/stream_plain'],
   } = config;
 
-  const discovered: {
-    foryou?: string;
-    ranking?: string;
-    newest?: string;
-    vip?: string;
-    anime?: string;
-    idParam?: string;
-    epPath?: string;
-    epParam?: string;
-    searchKey?: string;
-  } = {};
+  const discovered = getProviderConventions(id);
+  const inFlightEpisodes = new Map<string, Promise<EpisodeItem[]>>();
 
   const feedCandidates: Record<'foryou' | 'ranking' | 'newest' | 'vip' | 'anime', string[]> = {
     foryou: defaultPaths.foryou ?? ['/foryou', '/hot', '/popular', '/trending', '/alldrama', '/new', '/latest', '/home', '/all'],
@@ -5356,7 +5509,7 @@ export function createResilientMolaProvider(config: {
       try {
         const res = await fetchProviderFeed(baseUrl, path, id, page, langVal, options);
         if (res.items.length > 0 || path === candidates[candidates.length - 1]) {
-          discovered[slot] = path;
+          saveProviderConventions(id, { [slot]: path });
           return res;
         }
       } catch (err) {
@@ -5428,7 +5581,7 @@ export function createResilientMolaProvider(config: {
             .map((raw) => normalizeDrama(raw, id))
             .filter((d): d is DramaItem => d !== null);
           if (items.length > 0) {
-            discovered.searchKey = key;
+            saveProviderConventions(id, { searchKey: key });
             return { items, hasMore: items.length >= 10, page };
           }
         } catch (err) {
@@ -5459,7 +5612,7 @@ export function createResilientMolaProvider(config: {
                 : json;
             const parsed = normalizeDrama(raw, id, undefined, false, bookId);
             if (parsed) {
-              discovered.idParam = idParam;
+              saveProviderConventions(id, { idParam });
               return parsed;
             }
           } catch (err) {
@@ -5472,37 +5625,53 @@ export function createResilientMolaProvider(config: {
     },
 
     async fetchAllEpisodes(bookId: string): Promise<EpisodeItem[]> {
-      const langVal = langFn(currentAppLang);
-      const idParams = discovered.idParam
-        ? [discovered.idParam, ...idParamCandidates.filter((k) => k !== discovered.idParam)]
-        : idParamCandidates;
-      const epPaths = discovered.epPath
-        ? [discovered.epPath, ...epPathCandidates.filter((p) => p !== discovered.epPath)]
-        : epPathCandidates;
+      const epCacheEntry = episodeCache.get(`${id}:${currentAppLang}:${bookId}`);
+      if (epCacheEntry && Date.now() < epCacheEntry.expiresAt) {
+        return epCacheEntry.episodes;
+      }
+      const flightKey = `${currentAppLang}:${bookId}`;
+      const existing = inFlightEpisodes.get(flightKey);
+      if (existing) return existing;
 
-      for (const epPath of epPaths) {
-        for (const idParam of idParams) {
-          try {
-            const json = await requestProviderJson(
-              baseUrl,
-              epPath,
-              { [idParam]: bookId },
-              langVal
-            );
-            const eps = normalizeEpisodeList(json);
-            if (eps.length > 0) {
-              discovered.idParam = idParam;
-              discovered.epPath = epPath;
-              cacheEpisodes(id, bookId, eps);
-              return eps;
+      const task = (async () => {
+        const langVal = langFn(currentAppLang);
+        const idParams = discovered.idParam
+          ? [discovered.idParam, ...idParamCandidates.filter((k) => k !== discovered.idParam)]
+          : idParamCandidates;
+        const epPaths = discovered.epPath
+          ? [discovered.epPath, ...epPathCandidates.filter((p) => p !== discovered.epPath)]
+          : epPathCandidates;
+
+        for (const epPath of epPaths) {
+          for (const idParam of idParams) {
+            try {
+              const json = await requestProviderJson(
+                baseUrl,
+                epPath,
+                { [idParam]: bookId },
+                langVal
+              );
+              const eps = normalizeEpisodeList(json);
+              if (eps.length > 0) {
+                saveProviderConventions(id, { idParam, epPath });
+                cacheEpisodes(id, bookId, eps);
+                return eps;
+              }
+            } catch (err) {
+              if (isFatalProviderError(err)) throw err;
+              // Try next endpoint or parameter convention
             }
-          } catch (err) {
-            if (isFatalProviderError(err)) throw err;
-            // Try next endpoint or parameter convention
           }
         }
+        return [];
+      })();
+
+      inFlightEpisodes.set(flightKey, task);
+      try {
+        return await task;
+      } finally {
+        inFlightEpisodes.delete(flightKey);
       }
-      return [];
     },
 
     async fetchStream(
@@ -5517,6 +5686,10 @@ export function createResilientMolaProvider(config: {
       const epParams = discovered.epParam
         ? [discovered.epParam, ...epParamCandidates.filter((p) => p !== discovered.epParam)]
         : epParamCandidates;
+      const orderedStreamPaths =
+        discovered.streamPath && streamPaths.includes(discovered.streamPath)
+          ? [discovered.streamPath, ...streamPaths.filter((p) => p !== discovered.streamPath)]
+          : streamPaths;
       const meta = getCachedEpisodeMeta(id, bookId, episode);
       const rawChId = cleanText(extra?.chapterId ?? meta?.chapterId);
       const validChId = rawChId && !isSyntheticEpisodeId(rawChId) ? rawChId : '';
@@ -5533,12 +5706,14 @@ export function createResilientMolaProvider(config: {
       // upstream is rate-limiting or timing out.
       variantLoops: for (const idParam of idParams) {
         for (const epParam of epParams) {
-          const epValues =
-            typeof epIdx0 === 'number' && epIdx0 !== episode
-              ? [episode, epIdx0]
-              : [episode];
+          const hasIdx0 = typeof epIdx0 === 'number' && epIdx0 !== episode;
+          const epValues = hasIdx0
+            ? discovered.preferIdx0
+              ? [epIdx0, episode]
+              : [episode, epIdx0]
+            : [episode];
           for (const epVal of epValues) {
-            for (const path of streamPaths) {
+            for (const path of orderedStreamPaths) {
               const params: Record<string, string | number> = {
                 [idParam]: bookId,
                 [epParam]: epVal,
@@ -5548,8 +5723,12 @@ export function createResilientMolaProvider(config: {
               try {
                 const json = await requestProviderJson(baseUrl, path, params, langVal);
                 const stream = normalizeStream(json, bookId, episode, id);
-                discovered.idParam = idParam;
-                discovered.epParam = epParam;
+                saveProviderConventions(id, {
+                  idParam,
+                  epParam,
+                  streamPath: path,
+                  preferIdx0: hasIdx0 && epVal === epIdx0,
+                });
                 return stream;
               } catch (err) {
                 if (isFatalProviderError(err)) throw err;
@@ -5559,12 +5738,16 @@ export function createResilientMolaProvider(config: {
                 if (decision === 'retry-once') {
                   if (transientRetried) break variantLoops;
                   transientRetried = true;
-                  await new Promise((r) => setTimeout(r, 1500));
+                  await new Promise((r) => setTimeout(r, 450));
                   try {
                     const json = await requestProviderJson(baseUrl, path, params, langVal);
                     const stream = normalizeStream(json, bookId, episode, id);
-                    discovered.idParam = idParam;
-                    discovered.epParam = epParam;
+                    saveProviderConventions(id, {
+                      idParam,
+                      epParam,
+                      streamPath: path,
+                      preferIdx0: hasIdx0 && epVal === epIdx0,
+                    });
                     return stream;
                   } catch (retryErr) {
                     if (isFatalProviderError(retryErr)) throw retryErr;

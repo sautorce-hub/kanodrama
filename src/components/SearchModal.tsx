@@ -31,9 +31,10 @@ import {
   searchLookSeriesMovies,
 } from '../services/movieService';
 import { useDramaContext } from '../context/DramaContext';
-import { ProviderBadge } from './ProviderBadge';
+import { formatProviderDisplayName } from '../i18n/helpers';
 import { buildDescriptivePosterAlt, getDramaPath, getWatchPath } from '../utils/seo';
 import { buildPosterRecoveryUrl, toBrowserPosterUrl } from '../utils/posterUrl';
+import { groupDramasAcrossProviders } from '../utils/crossProviderDedup';
 import type { DramaItem, ProviderId, ProviderName } from '../types/drama';
 
 type SearchProviderOption = ProviderId | 'LK21' | 'LookSeries';
@@ -333,7 +334,9 @@ export const SearchModal: React.FC<SearchModalProps> = ({
             ? lsRes.items.slice(0, 5).map((m) => movieToDramaItem(m))
             : [];
           const combined = [...dramaRes.items, ...lsItems, ...lkItems];
-          finalItems = applyCategoryFilterAndSort(combined, categoryFilter);
+          finalItems = groupDramasAcrossProviders(
+            applyCategoryFilterAndSort(combined, categoryFilter)
+          );
         } else {
           const dramaRes = await searchProvidersFast(
             cleanQuery,
@@ -960,9 +963,6 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                           </div>
                         )}
                         <div className="absolute inset-x-0 top-0 h-14 bg-gradient-to-b from-black/55 to-transparent pointer-events-none" />
-                        <div className="absolute top-2 left-2">
-                          <ProviderBadge provider={item.provider} size="xs" />
-                        </div>
                         <a
                           href={watchHref}
                           onClick={(e) => {
@@ -982,21 +982,41 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                           <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
                         </a>
                       </div>
-                      <div className="mt-2 px-0.5 space-y-1 pointer-events-none">
-                        <h3 className="text-[13px] sm:text-sm font-semibold text-white line-clamp-2 leading-[1.35] min-h-[2.7em] group-hover:text-[var(--cd-accent-text)] transition-colors">
+                      <div className="mt-2 px-0.5 space-y-1">
+                        <h3 className="text-[13px] sm:text-sm font-semibold text-white line-clamp-2 leading-[1.35] min-h-[2.7em] group-hover:text-[var(--cd-accent-text)] transition-colors pointer-events-none">
                           {item.title}
                         </h3>
-                        <div className="flex items-center gap-1.5 text-[11px] text-[#A1A1AA] tabular-nums truncate">
-                          <span>
-                            {isSingleMovie ? item.quality || 'HD' : `Ep: ${episodeCount}`}
+                        <div className="flex items-center gap-1.5 text-[11px] text-[#A1A1AA] tabular-nums truncate pointer-events-none">
+                          <span className="text-[#D4D4D8] font-medium truncate">
+                            {formatProviderDisplayName(item.provider)}
                           </span>
-                          {item.tags[0] && (
+                          <span aria-hidden="true">·</span>
+                          <span className="shrink-0">
+                            {isSingleMovie ? item.quality || 'HD' : `Ep ${episodeCount}`}
+                          </span>
+                          {item.alternateSources && item.alternateSources.length > 0 && (
                             <>
-                              <span aria-hidden="true">•</span>
-                              <span className="truncate">{item.tags[0]}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className="cd-accent-text font-medium shrink-0">
+                                +{item.alternateSources.length} server
+                              </span>
                             </>
                           )}
                         </div>
+                        {item.alternateSources && item.alternateSources.length > 0 && (
+                          <div className="relative z-20 flex flex-wrap items-center gap-1 pt-0.5">
+                            {item.alternateSources.slice(0, 2).map((alt) => (
+                              <button
+                                key={`${alt.provider}:${alt.bookId}`}
+                                type="button"
+                                onClick={() => handleSelect(alt)}
+                                className="px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/15 border border-white/10 text-[10px] text-[#D4D4D8] hover:text-white transition-colors"
+                              >
+                                {formatProviderDisplayName(alt.provider)}
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </article>
                   );

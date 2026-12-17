@@ -244,6 +244,7 @@ export function createLookSeriesRouter({
       );
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('X-Accel-Buffering', 'no');
       res.send(body);
     } catch (err) {
       res.status(getHttpStatusForLookSeriesError(err)).json({
@@ -282,6 +283,7 @@ export function createLookSeriesRouter({
         'Content-Length, Content-Range, Accept-Ranges'
       );
       res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.setHeader('X-Accel-Buffering', 'no');
       if (seg.contentLength) res.setHeader('Content-Length', seg.contentLength);
       if (seg.contentRange) res.setHeader('Content-Range', seg.contentRange);
       if (seg.acceptRanges) res.setHeader('Accept-Ranges', seg.acceptRanges);

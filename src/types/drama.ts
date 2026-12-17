@@ -114,6 +114,7 @@ export type AccentThemeId = 'crimson' | 'gold' | 'rose' | 'emerald';
 
 export type NavTab =
   | 'home'
+  | 'reels'
   | 'movies'
   | 'explore'
   | 'providers'
@@ -124,7 +125,8 @@ export type NavTab =
   | 'dubbing'
   | 'mylist'
   | 'dashboard'
-  | 'rewards';
+  | 'rewards'
+  | 'admin';
 
 export interface HomeCatalogResponse {
   lang: LanguageCode;
@@ -197,6 +199,8 @@ export interface DramaItem {
   seoDisambiguator?: string;
   hasSubIndo?: boolean;
   duplicateGroupId?: string;
+  synopsis?: string;
+  alternateSources?: DramaItem[];
 }
 
 export interface MovieItem {

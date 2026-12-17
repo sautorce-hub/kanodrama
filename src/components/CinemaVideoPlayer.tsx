@@ -58,7 +58,19 @@ import {
   readOfflineCachedEpisode,
 } from '../utils/offlineCache';
 import { useDramaContext } from '../context/DramaContext';
-import { pickDefaultQuality } from '../utils/qualitySelection';
+import {
+  detectNetworkSlowdownLevel,
+  findLowerQualityOption,
+  getEffectiveMaxTargetHeight,
+  getNavigatorConnection,
+  pickDefaultQuality,
+  type NetworkSpeedTier,
+} from '../utils/qualitySelection';
+import {
+  getCachedSignedUrl,
+  preSignPlaybackUrls,
+  signPlaybackUrlCached,
+} from '../utils/streamSigningCache';
 import { formatCanonicalTime, formatEpisodeNumberLabel } from '../i18n/helpers';
 import {
   buildDescriptivePosterAlt,
@@ -288,6 +300,11 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
     { index: number; label: string }[]
   >([]);
   const [selectedHlsLevel, setSelectedHlsLevel] = useState<number>(-1);
+  const [hlsActiveHeight, setHlsActiveHeight] = useState<number | null>(null);
+  const [networkTier, setNetworkTier] = useState<NetworkSpeedTier>(() =>
+    detectNetworkSlowdownLevel()
+  );
+  const [autoQualityNotice, setAutoQualityNotice] = useState<string | null>(null);
   const [loadingStream, setLoadingStream] = useState(false);
   const [streamError, setStreamError] = useState<string | null>(null);
   const selectedUrlRef = useRef('');
@@ -390,6 +407,11 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
   const pendingQualitySeekRef = useRef<number | null>(null);
   const rawSelectedUrlRef = useRef<string>('');
   const embedWatchTimeRef = useRef<number>(0);
+  const manualQualityLockedRef = useRef<boolean>(false);
+  const autoDowngradedUrlsRef = useRef<Set<string>>(new Set());
+  const autoNoticeTimerRef = useRef<number | null>(null);
+  const stallHistoryRef = useRef<number[]>([]);
+  const lastAutoDowngradeAtRef = useRef<number>(0);
 
   // Dynamic watermark movement & timestamp refresh every 12 seconds
   useEffect(() => {
@@ -768,36 +790,114 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
   const triedStreamUrlsRef = useRef<Set<string>>(new Set());
 
   const signPlaybackUrl = async (rawUrl: string): Promise<string> => {
+    const uid = user?.uid || visitorId || 'guest';
+    return signPlaybackUrlCached(rawUrl, uid);
+  };
+
+  const detectHevcSupport = (): boolean => {
+    if (typeof document === 'undefined') return true;
+    const probe = document.createElement('video');
+    return Boolean(
+      probe.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"') ||
+        probe.canPlayType('video/mp4; codecs="hev1.1.6.L93.B0"')
+    );
+  };
+
+  const showAutoQualityNotice = (message: string) => {
+    if (autoNoticeTimerRef.current) {
+      window.clearTimeout(autoNoticeTimerRef.current);
+    }
+    setAutoQualityNotice(message);
+    autoNoticeTimerRef.current = window.setTimeout(() => {
+      setAutoQualityNotice(null);
+      autoNoticeTimerRef.current = null;
+    }, 4200);
+  };
+
+  const triggerAutoQualityDowngrade = (reason = 'Jaringan lambat'): boolean => {
     if (
-      !rawUrl ||
-      rawUrl.startsWith('/api/') ||
-      rawUrl.startsWith('blob:') ||
-      rawUrl.startsWith('data:')
+      !drama ||
+      manualQualityLockedRef.current ||
+      Boolean(embedUrl) ||
+      isAudioOnly ||
+      loadingStream ||
+      Boolean(streamError)
     ) {
-      return rawUrl;
+      return false;
     }
-    try {
-      const resp = await fetch('/api/stream/sign', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          url: rawUrl,
-          uid: user?.uid || visitorId || 'guest',
-        }),
-      });
-      if (resp.ok) {
-        const data = (await resp.json()) as {
-          ok?: boolean;
-          signedUrl?: string;
-        };
-        if (data?.ok && data.signedUrl) {
-          return data.signedUrl;
-        }
+    const now = Date.now();
+    if (now - lastAutoDowngradeAtRef.current < 2600) {
+      return false;
+    }
+
+    const hls = hlsRef.current;
+    if (hls && hls.levels && hls.levels.length > 1) {
+      if (hls.currentLevel !== -1 && !hls.autoLevelEnabled) return false;
+      const curLvl =
+        hls.currentLevel >= 0 ? hls.currentLevel : Math.max(0, hls.loadLevel);
+      if (curLvl > 0) {
+        const lowerIdx = curLvl - 1;
+        const targetLvl = hls.levels[lowerIdx];
+        const targetLabel = targetLvl?.height
+          ? `${targetLvl.height}p`
+          : `${Math.round((targetLvl?.bitrate || 0) / 1000)}kbps`;
+        hls.nextAutoLevel = lowerIdx;
+        hls.autoLevelCapping = lowerIdx;
+        lastAutoDowngradeAtRef.current = now;
+        if (targetLvl?.height) setHlsActiveHeight(targetLvl.height);
+        showAutoQualityNotice(`${reason} · Kualitas turun ke ${targetLabel}`);
+        return true;
       }
-    } catch {
-      // Fall back to direct URL seamlessly
+      return false;
     }
-    return rawUrl;
+
+    const qualities = streamData?.qualities ?? [];
+    if (qualities.length <= 1) return false;
+
+    const currentRawUrl = rawSelectedUrlRef.current || selectedUrl;
+    if (currentRawUrl) {
+      autoDowngradedUrlsRef.current.add(currentRawUrl);
+    }
+    const lowerOption = findLowerQualityOption(
+      qualities,
+      currentRawUrl || selectedQuality,
+      {
+        hevcSupported: detectHevcSupport(),
+        excludeUrls: autoDowngradedUrlsRef.current,
+      }
+    );
+    if (!lowerOption) return false;
+
+    const isMeloloProv = drama.provider === 'MeloLoV2';
+    const nextRawUrl = isMeloloProv
+      ? ensureMeloloDecryptedUrl(lowerOption.url, '/api/mola/melolo')
+      : lowerOption.url;
+    if (!nextRawUrl || nextRawUrl === rawSelectedUrlRef.current) return false;
+
+    autoDowngradedUrlsRef.current.add(lowerOption.url);
+    autoDowngradedUrlsRef.current.add(nextRawUrl);
+    lastAutoDowngradeAtRef.current = now;
+
+    const v = videoRef.current;
+    pendingQualitySeekRef.current = v?.currentTime ?? currentTime;
+    rawSelectedUrlRef.current = nextRawUrl;
+    triedStreamUrlsRef.current.add(lowerOption.url);
+    triedStreamUrlsRef.current.add(nextRawUrl);
+    setSelectedQuality(lowerOption.quality);
+    showAutoQualityNotice(`${reason} · Kualitas turun ke ${lowerOption.quality}`);
+
+    const uid = user?.uid || visitorId || 'guest';
+    const instantSigned = getCachedSignedUrl(nextRawUrl, uid);
+    if (instantSigned) {
+      triedStreamUrlsRef.current.add(instantSigned);
+      setSelectedUrl(instantSigned);
+    } else {
+      void signPlaybackUrlCached(nextRawUrl, uid).then((secured) => {
+        triedStreamUrlsRef.current.add(secured);
+        setSelectedUrl(secured);
+      });
+    }
+    return true;
   };
 
   const availableServers = useMemo<StreamServerOption[]>(() => {
@@ -1077,6 +1177,12 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
     appliedInitialSeekRef.current = false;
     pendingQualitySeekRef.current = null;
     triedStreamUrlsRef.current = new Set();
+    manualQualityLockedRef.current = false;
+    autoDowngradedUrlsRef.current = new Set();
+    stallHistoryRef.current = [];
+    lastAutoDowngradeAtRef.current = 0;
+    setAutoQualityNotice(null);
+    setHlsActiveHeight(null);
 
     try {
       const epMeta = episodeItems.find((item) => item.episodeNumber === ep);
@@ -1122,19 +1228,12 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
         }).then((saved) => {
           if (saved) setIsOfflineReady(true);
         });
-        const hevcProbe =
-          typeof document !== 'undefined'
-            ? document.createElement('video')
-            : null;
-        const hevcSupported = Boolean(
-          hevcProbe &&
-            (hevcProbe.canPlayType(
-              'video/mp4; codecs="hvc1.1.6.L93.B0"'
-            ) ||
-              hevcProbe.canPlayType('video/mp4; codecs="hev1.1.6.L93.B0"'))
-        );
+        const hevcSupported = detectHevcSupport();
+        const currentSpeedTier = detectNetworkSlowdownLevel();
+        setNetworkTier(currentSpeedTier);
         const preferred = pickDefaultQuality(data.qualities, provider, {
           hevcSupported,
+          maxTargetHeight: getEffectiveMaxTargetHeight(provider, currentSpeedTier),
         });
         const isMeloloProv = provider === 'MeloLoV2';
         const decryptBase = '/api/mola/melolo';
@@ -1148,6 +1247,20 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
             : data.isHls || rawChosenUrl.toLowerCase().includes('.m3u8')
             ? 'hls'
             : 'mp4';
+
+        // Background batch pre-sign remaining resolution tiers for 0ms auto-downgrade
+        const uid = user?.uid || visitorId || 'guest';
+        const otherQualityUrls = (data.qualities ?? [])
+          .map((q) =>
+            isMeloloProv
+              ? ensureMeloloDecryptedUrl(q.url, decryptBase)
+              : q.url
+          )
+          .filter((u) => Boolean(u) && u !== rawChosenUrl);
+        if (otherQualityUrls.length > 0) {
+          void preSignPlaybackUrls(otherQualityUrls, uid);
+        }
+
         const securedUrl = await signPlaybackUrl(rawChosenUrl);
         if (reqId !== streamReqIdRef.current) return;
         if (rawChosenUrl) triedStreamUrlsRef.current.add(rawChosenUrl);
@@ -1216,6 +1329,96 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
       void loadStream(drama.bookId, episodeNumber, drama.provider);
     }
   }, [drama?.bookId, drama?.provider, episodeNumber, episodes, streamError, loadingStream]);
+
+  // Listen for live network speed degradation & step resolution down automatically
+  useEffect(() => {
+    const conn = getNavigatorConnection();
+    if (!conn?.addEventListener) return;
+    const onNetChange = () => {
+      const tier = detectNetworkSlowdownLevel();
+      setNetworkTier(tier);
+      if (tier !== 'normal') {
+        triggerAutoQualityDowngrade('Jaringan melambat');
+      }
+    };
+    conn.addEventListener('change', onNetChange);
+    return () => {
+      conn.removeEventListener?.('change', onNetChange);
+    };
+  }, [drama?.bookId, embedUrl, loadingStream, streamError, selectedUrl, selectedQuality, streamData]);
+
+  // Fast initial stall recovery: drop resolution early if initial video frame stalls on slow connection
+  useEffect(() => {
+    if (
+      !drama ||
+      loadingStream ||
+      streamError ||
+      Boolean(embedUrl) ||
+      !selectedUrl ||
+      videoReady ||
+      isAudioOnly
+    ) {
+      return;
+    }
+    const slowInitialMs = networkTier === 'normal' ? 4500 : 3000;
+    const downgradeTimer = window.setTimeout(() => {
+      triggerAutoQualityDowngrade('Koneksi lambat');
+    }, slowInitialMs);
+    return () => window.clearTimeout(downgradeTimer);
+  }, [
+    drama?.bookId,
+    loadingStream,
+    streamError,
+    embedUrl,
+    selectedUrl,
+    videoReady,
+    isAudioOnly,
+    networkTier,
+  ]);
+
+  // Mid-playback continuous buffering or repeated stall auto-downgrade
+  useEffect(() => {
+    const video = videoRef.current;
+    if (
+      !drama ||
+      !isBuffering ||
+      !videoReady ||
+      !isPlaying ||
+      loadingStream ||
+      streamError ||
+      Boolean(embedUrl) ||
+      isAudioOnly ||
+      video?.paused
+    ) {
+      return;
+    }
+    const now = Date.now();
+    stallHistoryRef.current = [
+      ...stallHistoryRef.current.filter((t) => now - t < 15000),
+      now,
+    ];
+    if (stallHistoryRef.current.length >= 2) {
+      triggerAutoQualityDowngrade('Buffering berulang');
+      return;
+    }
+    const bufferTimer = window.setTimeout(() => {
+      const curVideo = videoRef.current;
+      if (curVideo && !curVideo.paused) {
+        triggerAutoQualityDowngrade('Jaringan melambat');
+      }
+    }, 3200);
+    return () => window.clearTimeout(bufferTimer);
+  }, [
+    drama?.bookId,
+    isBuffering,
+    videoReady,
+    isPlaying,
+    loadingStream,
+    streamError,
+    embedUrl,
+    isAudioOnly,
+    selectedUrl,
+  ]);
 
   // Safety timeout: never leave player stuck if direct video/HLS stream stalls indefinitely
   useEffect(() => {
@@ -1347,18 +1550,29 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
     let attachedNativeMetaListener = false;
 
     if (isM3u8 && Hls.isSupported()) {
+      const initTier = detectNetworkSlowdownLevel();
       const hls = new Hls({
         enableWorker: true,
-        // Start at the lowest level and never exceed the player size;
-        // ABR ramps up once real throughput is measured.
+        // Start at the lowest level for near-instant first frame,
+        // then adapt smoothly to actual throughput.
         startLevel: 0,
         capLevelToPlayerSize: true,
-        manifestLoadingTimeOut: 20000,
-        manifestLoadingMaxRetry: 2,
-        levelLoadingTimeOut: 20000,
-        levelLoadingMaxRetry: 2,
-        fragLoadingTimeOut: 25000,
-        fragLoadingMaxRetry: 3,
+        abrEwmaDefaultEstimate:
+          initTier === 'very-slow'
+            ? 280_000
+            : initTier === 'slow'
+            ? 650_000
+            : 1_400_000,
+        abrBandWidthFactor: 0.8,
+        abrBandWidthUpFactor: 0.55,
+        maxBufferLength: initTier === 'normal' ? 20 : 12,
+        maxMaxBufferLength: initTier === 'normal' ? 40 : 24,
+        manifestLoadingTimeOut: 15000,
+        manifestLoadingMaxRetry: 3,
+        levelLoadingTimeOut: 15000,
+        levelLoadingMaxRetry: 3,
+        fragLoadingTimeOut: 20000,
+        fragLoadingMaxRetry: 4,
       });
       hlsRef.current = hls;
       hls.loadSource(selectedUrl);
@@ -1379,10 +1593,28 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
           setHlsLevels(parsedLevels);
           setSelectedHlsLevel(-1);
           setSelectedQuality('Auto');
+          if (initTier !== 'normal' && !manualQualityLockedRef.current) {
+            const capHeight = initTier === 'very-slow' ? 360 : 480;
+            const cappedIdx = data.levels.reduce((best, lvl, idx) => {
+              if ((lvl.height || 0) > 0 && (lvl.height || 0) <= capHeight) {
+                return idx;
+              }
+              return best;
+            }, -1);
+            if (cappedIdx >= 0) {
+              hls.autoLevelCapping = cappedIdx;
+            }
+          }
         }
         syncHlsSubtitles(hls);
         syncHlsAudioTracks(hls);
         startPlayback();
+      });
+      hls.on(Hls.Events.LEVEL_SWITCHED, (_evt, data) => {
+        const lvl = hls.levels?.[data.level];
+        if (lvl?.height) {
+          setHlsActiveHeight(lvl.height);
+        }
       });
       hls.on(Hls.Events.LEVEL_LOADED, () => {
         setHlsProgressTick((tick) => tick + 1);
@@ -1395,6 +1627,7 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
       });
       hls.on(Hls.Events.FRAG_BUFFERED, () => {
         setVideoReady(true);
+        setIsBuffering(false);
       });
       hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, () => {
         syncHlsSubtitles(hls);
@@ -1853,20 +2086,34 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
   };
 
   const handleSelectQuality = (choice: UnifiedQualityChoice) => {
+    setAutoQualityNotice(null);
     if (choice.type === 'hls' && hlsRef.current) {
       const lvlIdx = choice.hlsLevelIndex ?? -1;
+      manualQualityLockedRef.current = lvlIdx !== -1;
+      hlsRef.current.autoLevelCapping = -1;
       hlsRef.current.currentLevel = lvlIdx;
       setSelectedHlsLevel(lvlIdx);
       setSelectedQuality(choice.label);
     } else if (choice.type === 'url' && choice.url) {
-      const targetUrl = choice.url;
+      manualQualityLockedRef.current = true;
+      autoDowngradedUrlsRef.current.clear();
+      const targetUrl =
+        drama?.provider === 'MeloLoV2'
+          ? ensureMeloloDecryptedUrl(choice.url, '/api/mola/melolo')
+          : choice.url;
       if (targetUrl !== rawSelectedUrlRef.current) {
         rawSelectedUrlRef.current = targetUrl;
         pendingQualitySeekRef.current =
           videoRef.current?.currentTime ?? currentTime;
-        void signPlaybackUrl(targetUrl).then((secured) => {
-          setSelectedUrl(secured);
-        });
+        const uid = user?.uid || visitorId || 'guest';
+        const cachedSigned = getCachedSignedUrl(targetUrl, uid);
+        if (cachedSigned) {
+          setSelectedUrl(cachedSigned);
+        } else {
+          void signPlaybackUrl(targetUrl).then((secured) => {
+            setSelectedUrl(secured);
+          });
+        }
       }
       setSelectedQuality(choice.label);
     }
@@ -2860,7 +3107,7 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
             playsInline
             controls={useNativeControls}
             crossOrigin="anonymous"
-            preload="metadata"
+            preload="auto"
             controlsList="nodownload"
             onContextMenu={(e) => e.preventDefault()}
             poster={drama.cover || undefined}
@@ -3170,18 +3417,92 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
             </div>
           )}
 
-          {loadingStream && (
+          {/* Auto Quality Downgrade Toast Pill */}
+          {autoQualityNotice && !isFloatingMiniActive && !streamError && (
+            <div className="absolute top-16 left-1/2 -translate-x-1/2 z-30 pointer-events-none">
+              <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-black/85 backdrop-blur-md border border-amber-400/35 text-[11px] font-semibold text-amber-200 shadow-xl whitespace-nowrap">
+                <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                {autoQualityNotice}
+              </span>
+            </div>
+          )}
+
+          {/* Initial Loading Overlay (shown until first video frame renders) */}
+          {!streamError &&
+            (loadingStream ||
+              (Boolean(embedUrl) && iframeLoading) ||
+              (!embedUrl && !isAudioOnly && Boolean(selectedUrl) && !videoReady) ||
+              (!loadingStream && !selectedUrl && !embedUrl)) && (
             <div
               onClick={(e) => e.stopPropagation()}
               onTouchEnd={(e) => e.stopPropagation()}
-              className="absolute inset-0 bg-[#09090B]/85 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center"
+              className="absolute inset-0 z-30 bg-[#09090B]/88 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center overflow-hidden"
             >
-              <Loader2 className="w-10 h-10 cd-accent-text animate-spin mb-3" />
-              <p className="text-sm font-semibold text-white">
-                {t.player.loadingEp} {episodeNumber}...
-              </p>
+              {drama.cover && (
+                <img
+                  src={drama.cover}
+                  alt=""
+                  aria-hidden="true"
+                  referrerPolicy="no-referrer"
+                  className="absolute inset-0 w-full h-full object-cover opacity-20 blur-md scale-105 pointer-events-none"
+                />
+              )}
+              <div className="relative z-10 flex flex-col items-center max-w-xs">
+                <Loader2 className="w-10 h-10 cd-accent-text animate-spin mb-3" />
+                <p className="text-sm font-semibold text-white">
+                  {loadingStream
+                    ? `${t.player.loadingEp} ${episodeNumber}...`
+                    : embedUrl
+                    ? `Menyiapkan pemutar...`
+                    : `Menghubungkan ke server video (${
+                        hlsActiveHeight ? `${hlsActiveHeight}p` : selectedQuality
+                      })...`}
+                </p>
+                {!loadingStream && availableServers.length > 1 && (
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    {availableServers.slice(0, 4).map((srv) => (
+                      <button
+                        key={srv.id}
+                        type="button"
+                        {...hudButtonTouchProps}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleSelectServer(srv);
+                        }}
+                        className={`px-3 py-1.5 rounded-full border text-[11px] font-semibold transition-colors ${
+                          srv.id === activeServerId
+                            ? 'cd-accent-bg border-transparent text-white'
+                            : 'bg-black/75 border-white/20 text-[#E4E4E7] hover:border-white/50'
+                        }`}
+                      >
+                        {srv.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
+
+          {/* Non-blocking Mid-Playback Buffering Spinner */}
+          {!streamError &&
+            !loadingStream &&
+            !embedUrl &&
+            !isAudioOnly &&
+            videoReady &&
+            isBuffering &&
+            isPlaying && (
+              <div className="absolute inset-0 z-[25] pointer-events-none flex items-center justify-center">
+                <div className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-black/80 backdrop-blur-md border border-white/15 shadow-2xl">
+                  <Loader2 className="w-4 h-4 cd-accent-text animate-spin" />
+                  {!isFloatingMiniActive && (
+                    <span className="text-xs font-semibold text-white">
+                      Memuat buffer video...
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
 
           {streamError && !loadingStream && (
             <div

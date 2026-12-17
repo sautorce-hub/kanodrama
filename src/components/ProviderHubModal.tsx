@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Search, X, Check, Layers } from 'lucide-react';
+import { Search, X, Check, Layers, Sparkles, AlertTriangle } from 'lucide-react';
 import { useDramaContext } from '../context/DramaContext';
 import { DEFAULT_SITE_ORIGIN } from '../i18n/helpers';
 import {
@@ -9,6 +9,12 @@ import {
   loadSyncedPlatformLogos,
 } from '../constants/providerLogos';
 export { loadSyncedPlatformLogos };
+import {
+  CURATED_PRIMARY_PROVIDERS,
+  isCuratedPrimaryProvider,
+  isProviderCircuitOpen,
+  refreshServerProviderHealth,
+} from '../utils/providerCuration';
 import type { ProviderId, ProviderName } from '../types/drama';
 
 interface ProviderHubModalProps {
@@ -719,8 +725,10 @@ export const ProviderHubModal: React.FC<ProviderHubModalProps> = ({
   onOpenProvidersDirectory,
   onClose,
 }) => {
-  const { t } = useDramaContext();
+  const { t, language } = useDramaContext();
   const [searchQuery, setSearchQuery] = useState('');
+  const [hubFilterMode, setHubFilterMode] = useState<'curated' | 'all'>('curated');
+  const [healthRefreshTick, setHealthRefreshTick] = useState(0);
   const [liveLogos, setLiveLogos] = useState<Record<string, string>>(
     () => getSyncedPlatformLogosSnapshot() ?? {}
   );
@@ -736,6 +744,9 @@ export const ProviderHubModal: React.FC<ProviderHubModalProps> = ({
         setLiveLogos(map);
       }
     });
+    void refreshServerProviderHealth().then(() => {
+      if (active) setHealthRefreshTick((n) => n + 1);
+    });
     return () => {
       active = false;
     };
@@ -750,13 +761,15 @@ export const ProviderHubModal: React.FC<ProviderHubModalProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
-  const providers: ProviderCardSpec[] = useMemo(
+  const providers: Array<ProviderCardSpec & { isCurated?: boolean; degraded?: boolean }> = useMemo(
     () => [
       {
         id: 'All',
         name: t.providers.all,
         tagline: `Unified ${PROVIDER_DIRECTORY_ITEMS.length}-platform KanoDrama live catalog`,
         available: true,
+        isCurated: true,
+        degraded: false,
         count: counts.all,
         logo: (
           <div className="w-11 h-11 rounded-xl cd-accent-bg flex items-center justify-center text-white shadow-lg shrink-0">
@@ -769,6 +782,8 @@ export const ProviderHubModal: React.FC<ProviderHubModalProps> = ({
         name: item.name,
         tagline: item.tagline,
         available: true,
+        isCurated: isCuratedPrimaryProvider(item.id),
+        degraded: isProviderCircuitOpen(item.id),
         count: counts[item.id] ?? 0,
         logo: (
           <ProviderBrandLogo
@@ -779,17 +794,27 @@ export const ProviderHubModal: React.FC<ProviderHubModalProps> = ({
         ),
       })),
     ],
-    [t, counts, liveLogos]
+    [t, counts, liveLogos, healthRefreshTick]
   );
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return providers;
-    return providers.filter(
-      (p) =>
-        p.name.toLowerCase().includes(q) || p.tagline.toLowerCase().includes(q)
-    );
-  }, [providers, searchQuery]);
+    const list = q
+      ? providers.filter(
+          (p) =>
+            p.name.toLowerCase().includes(q) || p.tagline.toLowerCase().includes(q)
+        )
+      : hubFilterMode === 'curated'
+      ? providers.filter((p) => p.isCurated)
+      : providers;
+    return [...list].sort((a, b) => {
+      if (a.id === 'All') return -1;
+      if (b.id === 'All') return 1;
+      if (a.degraded !== b.degraded) return a.degraded ? 1 : -1;
+      if (a.isCurated !== b.isCurated) return a.isCurated ? -1 : 1;
+      return 0;
+    });
+  }, [providers, searchQuery, hubFilterMode]);
 
   if (!open) return null;
 
@@ -850,8 +875,8 @@ export const ProviderHubModal: React.FC<ProviderHubModalProps> = ({
           </div>
         </div>
 
-        {/* Provider Search Bar */}
-        <div className="px-5 py-3 border-b border-white/10">
+        {/* Provider Search Bar + Curated vs All Switch */}
+        <div className="px-5 py-3 border-b border-white/10 space-y-2.5">
           <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-[#18181D] border border-white/10 focus-within:border-[var(--cd-accent)]">
             <Search className="w-4 h-4 cd-accent-text shrink-0" />
             <input
@@ -873,6 +898,42 @@ export const ProviderHubModal: React.FC<ProviderHubModalProps> = ({
               </button>
             )}
           </div>
+          {!searchQuery.trim() && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setHubFilterMode('curated')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] rounded-lg text-xs font-semibold border transition-colors ${
+                  hubFilterMode === 'curated'
+                    ? 'cd-accent-bg border-[var(--cd-accent)] text-white'
+                    : 'bg-[#18181D] border-white/10 text-[#A1A1AA] hover:text-white'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>
+                  {language === 'id'
+                    ? `Pilihan Utama (${CURATED_PRIMARY_PROVIDERS.length})`
+                    : `Curated Top (${CURATED_PRIMARY_PROVIDERS.length})`}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setHubFilterMode('all')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] rounded-lg text-xs font-semibold border transition-colors ${
+                  hubFilterMode === 'all'
+                    ? 'cd-accent-bg border-[var(--cd-accent)] text-white'
+                    : 'bg-[#18181D] border-white/10 text-[#A1A1AA] hover:text-white'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>
+                  {language === 'id'
+                    ? `Semua Server (${PROVIDER_DIRECTORY_ITEMS.length})`
+                    : `All Servers (${PROVIDER_DIRECTORY_ITEMS.length})`}
+                </span>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Provider Cards List */}
@@ -909,6 +970,12 @@ export const ProviderHubModal: React.FC<ProviderHubModalProps> = ({
                         <span className="text-sm font-bold text-white truncate leading-snug">
                           {prov.name}
                         </span>
+                        {prov.degraded && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-300 shrink-0">
+                            <AlertTriangle className="w-3 h-3" />
+                            <span>{language === 'id' ? 'Lambat' : 'Slow'}</span>
+                          </span>
+                        )}
                         {!prov.available && (
                           <span className="text-[11px] font-medium text-[#71717A] shrink-0">
                             · {t.providers.comingSoon}

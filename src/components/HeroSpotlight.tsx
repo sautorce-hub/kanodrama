@@ -258,7 +258,7 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
                       fetchPriority={idx === 0 ? 'high' : 'auto'}
                       referrerPolicy="no-referrer"
                       onError={() => handleCoverError(coverKey, posterSrc, item)}
-                      className="sm:hidden absolute inset-0 w-full h-full object-cover object-top"
+                      className="sm:hidden absolute inset-0 w-full h-full object-cover object-top pointer-events-none"
                     />
 
                     {/* Desktop: Full-Height Sharp Right-Anchored Artwork Seamlessly Feathered Into Scrim */}
@@ -300,20 +300,20 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
 
                 {/* High-Contrast Dark Gradient Overlays */}
                 <div
-                  className="absolute inset-0 bg-gradient-to-t from-[#09090B] via-[#09090B]/75 via-38% to-transparent"
+                  className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#09090B] via-[#09090B]/75 via-38% to-transparent"
                   aria-hidden="true"
                 />
                 <div
-                  className="hidden sm:block absolute inset-0 bg-gradient-to-r from-[#09090B] via-[#09090B]/92 via-[42%] to-transparent"
+                  className="pointer-events-none hidden sm:block absolute inset-0 bg-gradient-to-r from-[#09090B] via-[#09090B]/92 via-[42%] to-transparent"
                   aria-hidden="true"
                 />
                 <div
-                  className="hidden sm:block absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-black/40 to-transparent"
+                  className="pointer-events-none hidden sm:block absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-black/40 to-transparent"
                   aria-hidden="true"
                 />
 
                 {/* Bottom-Left Overlay Content */}
-                <div className="relative z-10 h-full p-5 sm:p-10 lg:p-14 flex flex-col justify-end sm:justify-center sm:pt-16 max-w-xl lg:max-w-2xl">
+                <div className="relative z-20 h-full p-5 sm:p-10 lg:p-14 flex flex-col justify-end sm:justify-center sm:pt-16 max-w-xl lg:max-w-2xl">
                   {/* Provider + Episode Count + Clean Unboxed Genres */}
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-2.5">
                     <ProviderBadge provider={item.provider} size="xs" />
@@ -376,7 +376,14 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
                   </p>
 
                   {/* Primary Pill-Shaped CTA & Secondary Controls */}
-                  <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
+                  <div
+                    className="relative z-30 flex flex-wrap items-center gap-2.5 sm:gap-3 pointer-events-auto"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onTouchStart={(e) => {
+                      e.stopPropagation();
+                      setIsPaused(true);
+                    }}
+                  >
                     <a
                       href={`${DEFAULT_SITE_ORIGIN}${getWatchPath(
                         item.bookId,
@@ -389,11 +396,12 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
                       onClick={(e) => {
                         if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
                         e.preventDefault();
+                        e.stopPropagation();
                         onPlayFirstEpisode(item);
                       }}
-                      className="inline-flex items-center gap-2 px-6 py-2.5 min-h-[44px] rounded-full cd-accent-bg hover:brightness-110 text-white font-bold text-xs sm:text-sm shadow-lg shadow-black/50 transition-all active:scale-[0.98] whitespace-nowrap shrink-0"
+                      className="inline-flex items-center justify-center gap-2 px-7 py-3 min-h-[48px] rounded-full cd-accent-bg hover:brightness-110 text-white font-bold text-xs sm:text-sm shadow-lg shadow-black/50 transition-all active:scale-[0.98] whitespace-nowrap shrink-0 cursor-pointer touch-manipulation select-none"
                     >
-                      <Play className="w-4 h-4 fill-current" />
+                      <Play className="w-4 h-4 fill-current pointer-events-none" />
                       <span>{t.hero.playNow}</span>
                     </a>
 
@@ -408,9 +416,10 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
                       onClick={(e) => {
                         if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
                         e.preventDefault();
+                        e.stopPropagation();
                         onOpenDetails(item);
                       }}
-                      className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[44px] rounded-full bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/15 text-white font-semibold text-xs sm:text-sm transition-all whitespace-nowrap shrink-0"
+                      className="inline-flex items-center justify-center gap-2 px-5 py-3 min-h-[48px] rounded-full bg-white/10 hover:bg-white/20 backdrop-blur-md border border-white/15 text-white font-semibold text-xs sm:text-sm transition-all whitespace-nowrap shrink-0 cursor-pointer touch-manipulation"
                     >
                       {t.hero.viewDetails}
                     </a>
@@ -418,9 +427,12 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
                     <button
                       type="button"
                       data-primary-action="true"
-                      onClick={() => toggleMyList(item)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleMyList(item);
+                      }}
                       aria-label={isSaved ? t.hero.inList : t.hero.addToList}
-                      className={`min-w-[44px] min-h-[44px] p-2.5 rounded-full border backdrop-blur-md transition-colors shrink-0 flex items-center justify-center ${
+                      className={`min-w-[48px] min-h-[48px] p-2.5 rounded-full border backdrop-blur-md transition-colors shrink-0 flex items-center justify-center cursor-pointer touch-manipulation ${
                         isSaved
                           ? 'bg-[var(--cd-accent-soft)] border-[var(--cd-accent)] cd-accent-text'
                           : 'bg-white/10 border-white/15 text-white hover:border-white/40'
@@ -439,14 +451,14 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
           })}
         </div>
 
-        {/* Desktop Previous / Next Slide Buttons */}
+        {/* Desktop Previous / Next Slide Buttons (Bottom-Right so they never cover CTA buttons) */}
         {slides.length > 1 && (
-          <>
+          <div className="hidden md:flex items-center gap-2 absolute right-5 bottom-5 z-30 opacity-85 group-hover/hero:opacity-100 transition-opacity">
             <button
               type="button"
               onClick={() => scrollToSlide(activeIndex - 1)}
               aria-label="Previous featured drama"
-              className="hidden md:flex absolute left-3 top-1/2 -translate-y-1/2 z-20 w-11 h-11 items-center justify-center rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-white opacity-0 group-hover/hero:opacity-100 hover:border-[var(--cd-accent)] transition-all"
+              className="w-10 h-10 flex items-center justify-center rounded-full bg-black/70 backdrop-blur-md border border-white/20 text-white hover:border-[var(--cd-accent)] transition-all cursor-pointer"
             >
               <ChevronLeft className="w-5 h-5" />
             </button>
@@ -454,11 +466,11 @@ export const HeroSpotlight: React.FC<HeroSpotlightProps> = ({
               type="button"
               onClick={() => scrollToSlide(activeIndex + 1)}
               aria-label="Next featured drama"
-              className="hidden md:flex absolute right-3 top-1/2 -translate-y-1/2 z-20 w-11 h-11 items-center justify-center rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-white opacity-0 group-hover/hero:opacity-100 hover:border-[var(--cd-accent)] transition-all"
+              className="w-10 h-10 flex items-center justify-center rounded-full bg-black/70 backdrop-blur-md border border-white/20 text-white hover:border-[var(--cd-accent)] transition-all cursor-pointer"
             >
               <ChevronRight className="w-5 h-5" />
             </button>
-          </>
+          </div>
         )}
       </div>
 

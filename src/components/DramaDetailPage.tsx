@@ -721,7 +721,7 @@ export const DramaDetailPage: React.FC<DramaDetailPageProps> = ({
                   resumePoint?.currentTime
                 )
               }
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[48px] px-7 py-3 rounded-full cd-accent-bg text-sm font-bold text-white shadow-xl hover:brightness-110 transition-all"
+              className="relative z-20 w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[48px] px-7 py-3 rounded-full cd-accent-bg text-sm font-bold text-white shadow-xl hover:brightness-110 transition-all cursor-pointer touch-manipulation active:scale-[0.98]"
             >
               <Play className="w-4 h-4 fill-current" />
               <span>

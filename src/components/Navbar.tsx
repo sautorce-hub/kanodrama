@@ -20,6 +20,9 @@ import {
   Coins,
   ChevronDown,
   Tag,
+  Smartphone,
+  Bell,
+  ShieldCheck,
 } from 'lucide-react';
 import { KanoDramaLogo } from './CoffeeDramaLogo';
 import { PWAInstallButton } from './PWAInstallBanner';
@@ -35,13 +38,28 @@ import type {
   ProviderId,
 } from '../types/drama';
 
+export interface WatchAlertItem {
+  bookId: string;
+  provider: string;
+  title: string;
+  previousChapters: number;
+  latestChapters: number;
+  seen: boolean;
+}
+
 interface NavbarProps {
   activeTab: NavTab;
+  selectedProvider?: ProviderId;
   activeSeoPath?: string;
   onSelectTab: (tab: NavTab) => void;
+  onOpenProviderHub?: () => void;
   languageLoading: boolean;
   onChangeLanguage: (lang: LanguageCode, pref?: LanguagePreference) => void;
   onOpenSearchModal: () => void;
+  watchAlerts?: WatchAlertItem[];
+  unreadAlertsCount?: number;
+  onMarkAlertsSeen?: () => void;
+  onSelectAlertDrama?: (alert: WatchAlertItem) => void;
 }
 
 interface DesktopSidebarProps {
@@ -62,6 +80,10 @@ const ACCENT_PRESETS: { id: AccentThemeId; name: string; color: string }[] = [
 
 function getNavTabPath(tab: NavTab): string {
   switch (tab) {
+    case 'reels':
+      return '/reels';
+    case 'admin':
+      return '/admin';
     case 'movies':
       return '/movies';
     case 'providers':
@@ -99,7 +121,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
   onOpenProviderHub,
 }) => {
   const { t, language, user, myListItems, pointsBalance } = useDramaContext();
-  const [subMenuExpanded, setSubMenuExpanded] = useState(true);
+  const [subMenuExpanded, setSubMenuExpanded] = useState(false);
   const rewardsLabel = t.rewards.navLabel;
 
   const primaryItems: Array<{
@@ -109,6 +131,11 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
     badge?: number;
   }> = [
     { id: 'home', label: t.nav.home, icon: <Home className="w-4 h-4 shrink-0" /> },
+    {
+      id: 'reels',
+      label: language === 'id' ? 'Swipe Reels' : 'Swipe Reels',
+      icon: <Smartphone className="w-4 h-4 shrink-0 cd-accent-text" />,
+    },
     {
       id: 'explore',
       label: t.nav.explore,
@@ -279,8 +306,8 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
         </div>
       </div>
 
-      {/* Bottom Anchored Movies Route Link */}
-      <div className="pt-3 mt-2 border-t border-white/10 shrink-0">
+      {/* Bottom Anchored Movies & Admin Route Links */}
+      <div className="pt-3 mt-2 border-t border-white/10 shrink-0 space-y-1.5">
         <a
           href={`${DEFAULT_SITE_ORIGIN}/movies`}
           onClick={(e) => {
@@ -290,7 +317,7 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
           }}
           title={t.nav.movies}
           aria-current={isMoviesActive ? 'page' : undefined}
-          className={`w-full min-h-[46px] px-2.5 lg:px-3.5 py-2.5 rounded-xl flex items-center justify-center lg:justify-start gap-2.5 text-xs font-bold transition-all border ${
+          className={`w-full min-h-[42px] px-2.5 lg:px-3 py-2 rounded-xl flex items-center justify-center lg:justify-start gap-2.5 text-xs font-bold transition-all border ${
             isMoviesActive
               ? 'cd-accent-bg border-[var(--cd-accent)] text-white shadow-lg'
               : 'bg-[var(--cd-surface)] border-white/10 text-white hover:border-[var(--cd-accent)] hover:bg-[var(--cd-accent-soft)]'
@@ -302,6 +329,25 @@ export const DesktopSidebar: React.FC<DesktopSidebarProps> = ({
             }`}
           />
           <span className="hidden lg:inline truncate">{t.nav.movies}</span>
+        </a>
+
+        <a
+          href={`${DEFAULT_SITE_ORIGIN}/admin`}
+          onClick={(e) => {
+            if (!isPlainLeftClick(e)) return;
+            e.preventDefault();
+            onSelectTab('admin');
+          }}
+          title="Admin Console"
+          aria-current={!hasActiveSubRoute && activeTab === 'admin' ? 'page' : undefined}
+          className={`w-full min-h-[38px] px-2.5 lg:px-3 py-1.5 rounded-xl flex items-center justify-center lg:justify-start gap-2.5 text-xs font-medium transition-colors ${
+            !hasActiveSubRoute && activeTab === 'admin'
+              ? 'bg-white/10 text-white font-semibold'
+              : 'text-[#A1A1AA] hover:text-white hover:bg-white/5'
+          }`}
+        >
+          <ShieldCheck className="w-4 h-4 shrink-0" />
+          <span className="hidden lg:inline truncate">Admin Console</span>
         </a>
       </div>
     </aside>
@@ -352,18 +398,23 @@ export const SubMenuStrip: React.FC<{ activeSeoPath?: string }> = ({
 
 export const Navbar: React.FC<NavbarProps> = ({
   activeTab,
+  selectedProvider = 'All',
   activeSeoPath = '',
   onSelectTab,
+  onOpenProviderHub,
   languageLoading,
   onChangeLanguage,
   onOpenSearchModal,
+  watchAlerts = [],
+  unreadAlertsCount = 0,
+  onMarkAlertsSeen,
+  onSelectAlertDrama,
 }) => {
   const {
     language,
     t,
     user,
     authLoading,
-    streak,
     pointsBalance,
     openAuthModal,
     myListItems,
@@ -373,12 +424,12 @@ export const Navbar: React.FC<NavbarProps> = ({
     setHighContrast,
   } = useDramaContext();
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
-  const [subMenuOpen, setSubMenuOpen] = useState(false);
+  const [alertsMenuOpen, setAlertsMenuOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [avatarBroken, setAvatarBroken] = useState(false);
 
   const rightRef = useRef<HTMLDivElement>(null);
-  const subMenuRef = useRef<HTMLDivElement>(null);
+  const alertsRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setAvatarBroken(false);
@@ -389,14 +440,14 @@ export const Navbar: React.FC<NavbarProps> = ({
       if (rightRef.current && !rightRef.current.contains(e.target as Node)) {
         setThemeMenuOpen(false);
       }
-      if (subMenuRef.current && !subMenuRef.current.contains(e.target as Node)) {
-        setSubMenuOpen(false);
+      if (alertsRef.current && !alertsRef.current.contains(e.target as Node)) {
+        setAlertsMenuOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setThemeMenuOpen(false);
-        setSubMenuOpen(false);
+        setAlertsMenuOpen(false);
         setMobileMenuOpen(false);
       }
     };
@@ -411,6 +462,11 @@ export const Navbar: React.FC<NavbarProps> = ({
   // Keep Movies at the very bottom of the navigation drawer
   const mobileDrawerTabs: { id: NavTab; label: string; icon?: React.ReactNode }[] = [
     { id: 'home', label: t.nav.home },
+    {
+      id: 'reels',
+      label: 'Swipe Reels',
+      icon: <Smartphone className="w-4 h-4 cd-accent-text" />,
+    },
     { id: 'explore', label: t.nav.explore },
     { id: 'ranking', label: t.nav.trending },
     { id: 'terbaru', label: t.nav.latest },
@@ -462,111 +518,179 @@ export const Navbar: React.FC<NavbarProps> = ({
           </a>
         </div>
 
-        {/* Center Zone (Desktop xl+): Direct Top Sub-Menu Links */}
+        {/* Center Zone (Desktop md+): Clean Primary Single-Line Nav Links */}
         <nav
-          aria-label="Sub-Menu Kategori Unggulan"
-          className="hidden xl:flex items-center gap-1 min-w-0"
+          aria-label="Primary Navigation"
+          className="hidden md:flex items-center gap-5 lg:gap-6 text-sm font-medium min-w-0"
         >
-          {KEYWORD_SUBMENU_PAGES.slice(0, 4).map((item) => {
-            const targetPath = `/sub-menu/${item.slug}`;
-            const isActive = activeSeoPath === targetPath;
+          {(
+            [
+              { id: 'home', label: t.nav.home },
+              { id: 'reels', label: 'Swipe Reels' },
+              { id: 'explore', label: t.nav.explore },
+              { id: 'providers', label: t.nav.providers },
+              { id: 'movies', label: t.nav.movies },
+              { id: 'rewards', label: t.rewards.shortUnit },
+            ] as Array<{ id: NavTab; label: string }>
+          ).map((navItem) => {
+            const isActive =
+              !activeSeoPath &&
+              (activeTab === navItem.id ||
+                (navItem.id === 'providers' && selectedProvider !== 'All'));
             return (
               <a
-                key={item.slug}
-                href={`${DEFAULT_SITE_ORIGIN}${targetPath}`}
+                key={navItem.id}
+                href={`${DEFAULT_SITE_ORIGIN}${getNavTabPath(navItem.id)}`}
                 onClick={(e) => {
                   if (!isPlainLeftClick(e)) return;
                   e.preventDefault();
-                  window.dispatchEvent(
-                    new CustomEvent('kd:navigate-path', {
-                      detail: { path: targetPath },
-                    })
-                  );
+                  if (navItem.id === 'providers' && onOpenProviderHub) {
+                    onOpenProviderHub();
+                  } else {
+                    onSelectTab(navItem.id);
+                  }
                 }}
                 aria-current={isActive ? 'page' : undefined}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
+                className={`py-1 whitespace-nowrap shrink-0 border-b-2 transition-colors ${
                   isActive
-                    ? 'bg-[var(--cd-accent-soft)] border border-[var(--cd-accent)]/50 cd-accent-text font-semibold'
-                    : 'text-[#D4D4D8] hover:text-white hover:bg-white/5'
+                    ? 'border-[var(--cd-accent)] text-white font-semibold'
+                    : 'border-transparent text-[#A1A1AA] hover:text-white'
                 }`}
               >
-                {item.label}
+                {navItem.label}
               </a>
             );
           })}
         </nav>
 
-        {/* Right Zone: Sub-Menu, Theme, Language, Search, Points, and Mobile Menu */}
-        <div className="flex items-center gap-1 sm:gap-2 shrink-0 min-w-0">
-          {/* Desktop Sub-Menu Dropdown */}
-          <div ref={subMenuRef} className="relative hidden md:block">
+        {/* Right Zone: Quick Provider Hub, Search, Episode Alerts Bell, Theme/Lang, Account */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
+          {/* Quick Provider Selector (Visible on Mobile & Desktop) */}
+          <button
+            type="button"
+            onClick={() => {
+              if (onOpenProviderHub) {
+                onOpenProviderHub();
+              } else {
+                onSelectTab('providers');
+              }
+            }}
+            aria-label={t.providers.hubTitle}
+            className={`inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 min-h-[38px] rounded-xl border text-xs font-semibold transition-colors shrink-0 whitespace-nowrap ${
+              activeTab === 'providers' || selectedProvider !== 'All'
+                ? 'bg-[var(--cd-accent-soft)] border-[var(--cd-accent)] text-white'
+                : 'bg-[var(--cd-surface)] border-[var(--cd-border)] hover:border-[var(--cd-accent)] text-[#FAFAFA]'
+            }`}
+          >
+            <Layers className="w-4 h-4 md:w-3.5 md:h-3.5 text-[#D4AF37] shrink-0" />
+            <span className="max-w-[74px] sm:max-w-[110px] truncate">
+              {selectedProvider === 'All' ? t.nav.providers : selectedProvider}
+            </span>
+          </button>
+
+          {/* Search Trigger */}
+          <button
+            type="button"
+            onClick={onOpenSearchModal}
+            className="inline-flex items-center justify-center gap-1.5 p-2 md:px-3 md:py-1.5 min-h-[38px] rounded-xl bg-[var(--cd-surface)] border border-[var(--cd-border)] hover:border-[var(--cd-accent)] text-xs text-[#FAFAFA] hover:text-white transition-colors shrink-0 whitespace-nowrap"
+            aria-label={t.nav.search}
+          >
+            <Search className="w-4 h-4 md:w-3.5 md:h-3.5 cd-accent-text" />
+            <span className="hidden lg:inline text-[#A1A1AA]">
+              {t.nav.search}
+            </span>
+          </button>
+
+          {/* Watchlist New-Episode Alert Bell */}
+          <div ref={alertsRef} className="relative">
             <button
               type="button"
               onClick={() => {
-                setSubMenuOpen((prev) => !prev);
+                setAlertsMenuOpen((prev) => !prev);
                 setThemeMenuOpen(false);
+                if (!alertsMenuOpen && unreadAlertsCount > 0 && onMarkAlertsSeen) {
+                  onMarkAlertsSeen();
+                }
               }}
-              aria-expanded={subMenuOpen}
-              aria-label="Sub-Menu Kategori Drama"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--cd-surface)] border border-[var(--cd-border)] hover:border-[var(--cd-accent)] text-xs font-semibold text-[#FAFAFA] transition-colors whitespace-nowrap"
+              aria-label={
+                language === 'id' ? 'Notifikasi Episode Baru' : 'New Episode Alerts'
+              }
+              className="relative p-2 min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl bg-[var(--cd-surface)] border border-[var(--cd-border)] hover:border-[var(--cd-accent)] text-[#FAFAFA] transition-colors shrink-0"
             >
-              <Tag className="w-3.5 h-3.5 text-[#D4AF37]" />
-              <span>Sub-Menu</span>
-              <ChevronDown
-                className={`w-3.5 h-3.5 text-[#A1A1AA] transition-transform ${
-                  subMenuOpen ? 'rotate-180' : ''
-                }`}
-              />
+              <Bell className="w-4 h-4" />
+              {unreadAlertsCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full cd-accent-bg text-[10px] font-bold text-white flex items-center justify-center tabular-nums">
+                  {unreadAlertsCount}
+                </span>
+              )}
             </button>
-            {subMenuOpen && (
-              <nav
-                aria-label="Sub-Menu Kategori Drama"
-                className="absolute right-0 top-full mt-2 w-72 rounded-2xl bg-[#141418]/95 backdrop-blur-xl border border-white/15 shadow-2xl p-2.5 z-50 space-y-1"
-              >
-                <p className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#D4AF37]">
-                  {language === 'id' ? 'Sub-Menu Kategori Drama' : 'Drama Category Sub-Menu'}
-                </p>
-                <div className="max-h-[65vh] overflow-y-auto space-y-0.5">
-                  {KEYWORD_SUBMENU_PAGES.map((item) => {
-                    const targetPath = `/sub-menu/${item.slug}`;
-                    return (
-                      <a
-                        key={item.slug}
-                        href={`${DEFAULT_SITE_ORIGIN}${targetPath}`}
-                        onClick={(e) => {
-                          if (!isPlainLeftClick(e)) return;
-                          e.preventDefault();
-                          setSubMenuOpen(false);
-                          window.dispatchEvent(
-                            new CustomEvent('kd:navigate-path', {
-                              detail: { path: targetPath },
-                            })
-                          );
-                        }}
-                        className="block px-2.5 py-1.5 rounded-xl text-xs text-[#E4E4E7] hover:text-white hover:bg-white/10 transition-colors"
-                      >
-                        {item.label}
-                      </a>
-                    );
-                  })}
+
+            {alertsMenuOpen && (
+              <div className="fixed inset-x-3 top-[3.75rem] sm:inset-auto sm:absolute sm:right-0 sm:top-full sm:mt-2 sm:w-80 rounded-2xl bg-[#141418]/98 backdrop-blur-xl border border-white/15 shadow-2xl p-3 z-50 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-white">
+                    {language === 'id' ? 'Pembaruan Watchlist' : 'Watchlist Updates'}
+                  </p>
+                  {watchAlerts.length > 0 && onMarkAlertsSeen && (
+                    <button
+                      type="button"
+                      onClick={onMarkAlertsSeen}
+                      className="text-[11px] font-medium text-[#A1A1AA] hover:text-white"
+                    >
+                      {language === 'id' ? 'Tandai dibaca' : 'Mark read'}
+                    </button>
+                  )}
                 </div>
-              </nav>
+
+                {watchAlerts.length === 0 ? (
+                  <p className="text-xs text-[#A1A1AA] py-3 text-center">
+                    {language === 'id'
+                      ? 'Belum ada episode baru dari daftar tontonmu.'
+                      : 'No new episode alerts for your watchlist yet.'}
+                  </p>
+                ) : (
+                  <div className="max-h-64 overflow-y-auto space-y-1.5">
+                    {watchAlerts.map((alert) => (
+                      <button
+                        key={`${alert.provider}:${alert.bookId}`}
+                        type="button"
+                        onClick={() => {
+                          setAlertsMenuOpen(false);
+                          onSelectAlertDrama?.(alert);
+                        }}
+                        className="w-full text-left p-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 transition-colors space-y-0.5"
+                      >
+                        <p className="text-xs font-semibold text-white truncate">
+                          {alert.title}
+                        </p>
+                        <p className="text-[11px] text-[#A1A1AA] tabular-nums">
+                          {alert.provider} · Ep {alert.previousChapters} →{' '}
+                          <span className="cd-accent-text font-semibold">
+                            Ep {alert.latestChapters}
+                          </span>
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             )}
           </div>
 
           <PWAInstallButton variant="header" />
 
           {/* Accent Theme & Contrast Customizer */}
-          <div ref={rightRef} className="relative">
+          <div ref={rightRef} className="relative hidden sm:block">
             <button
               type="button"
               onClick={() => {
                 setThemeMenuOpen((prev) => !prev);
+                setAlertsMenuOpen(false);
                 setMobileMenuOpen(false);
               }}
               aria-label={t.engagement.themeTitle}
               aria-expanded={themeMenuOpen}
-              className="p-1.5 sm:p-2 rounded-lg bg-[var(--cd-surface)] border border-[var(--cd-border)] hover:border-[var(--cd-accent)] text-[#FAFAFA] transition-colors"
+              className="p-2 min-h-[38px] rounded-xl bg-[var(--cd-surface)] border border-[var(--cd-border)] hover:border-[var(--cd-accent)] text-[#FAFAFA] transition-colors"
             >
               <Palette className="w-4 h-4 cd-accent-text" />
             </button>
@@ -626,83 +750,13 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
 
           {/* Language Switcher */}
-          <div>
+          <div className="hidden sm:block">
             <LanguageSwitcher
               variant="header"
               loading={languageLoading}
               onChangeLanguage={onChangeLanguage}
             />
           </div>
-
-          {/* Search Modal Button */}
-          <button
-            type="button"
-            onClick={onOpenSearchModal}
-            className="inline-flex items-center justify-center gap-1.5 p-1.5 sm:p-2 md:px-3 md:py-1.5 rounded-lg bg-[var(--cd-surface)] border border-[var(--cd-border)] hover:border-[var(--cd-accent)] text-xs text-[#FAFAFA] hover:text-white transition-colors shrink-0"
-            aria-label={t.nav.search}
-          >
-            <Search className="w-4 h-4 md:w-3.5 md:h-3.5 cd-accent-text" />
-            <span className="hidden lg:inline text-[#A1A1AA]">
-              {t.nav.search}
-            </span>
-          </button>
-
-          {/* Direct Poin & Referral Shortcut (Compact on mobile, expanded on desktop) */}
-          <a
-            href={`${DEFAULT_SITE_ORIGIN}/rewards`}
-            onClick={(e) => {
-              if (!isPlainLeftClick(e)) return;
-              e.preventDefault();
-              onSelectTab('rewards');
-            }}
-            aria-label={t.rewards.navLabel}
-            title={t.rewards.navTitle}
-            className={`inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-full border text-[11px] sm:text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
-              activeTab === 'rewards'
-                ? 'bg-[#D4AF37] border-[#D4AF37] text-[#09090B] shadow'
-                : 'bg-[#D4AF37]/15 border-[#D4AF37]/40 hover:border-[#D4AF37] text-[#FDE68A]'
-            }`}
-          >
-            <Coins
-              className={`w-3.5 h-3.5 shrink-0 ${
-                activeTab === 'rewards' ? 'text-[#09090B]' : 'text-[#D4AF37]'
-              }`}
-            />
-            <span className="tabular-nums max-w-[76px] sm:max-w-none truncate">
-              {user && typeof pointsBalance === 'number' ? (
-                <>
-                  {pointsBalance.toLocaleString(getLanguageIntlLocale(language))}{' '}
-                  <span className="hidden sm:inline">
-                    {t.rewards.shortUnit}
-                  </span>
-                </>
-              ) : authLoading && !user ? (
-                <span className="inline-block w-14 sm:w-20 h-3 rounded skeleton-espresso align-middle" />
-              ) : (
-                <>
-                  <span className="sm:hidden">
-                    {t.rewards.shortUnit}
-                  </span>
-                  <span className="hidden sm:inline">
-                    {t.rewards.navLabel}
-                  </span>
-                </>
-              )}
-            </span>
-          </a>
-
-          {/* Daily Watch Streak Pill (Desktop lg+) */}
-          {user && streak.count > 0 && (
-            <button
-              type="button"
-              onClick={() => openAuthModal()}
-              title={t.retention.streakRule}
-              className="hidden lg:inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-orange-500/15 border border-orange-500/35 text-[11px] font-bold text-orange-300 whitespace-nowrap shrink-0"
-            >
-              <Flame className="w-3.5 h-3.5 text-orange-400 fill-orange-400" />
-              <span className="tabular-nums">{streak.count}</span>
-            </button>
-          )}
 
           {/* Desktop Account / Google Sign-In Button */}
           {authLoading && !user ? (

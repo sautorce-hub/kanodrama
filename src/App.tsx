@@ -30,6 +30,7 @@ import {
   ChevronRight,
   Clapperboard,
   Lock,
+  Smartphone,
 } from 'lucide-react';
 import {
   ACTIVE_PROVIDER_NAMES,
@@ -111,6 +112,13 @@ import {
   KEYWORD_SUBMENU_SLUG_SET,
 } from './utils/programmaticSeo';
 import { buildPickedForYouRecommendations } from './utils/recommendations';
+import { useWatchlistNotifications } from './hooks/useWatchlistNotifications';
+import {
+  CURATED_PRIMARY_PROVIDERS,
+  isCuratedPrimaryProvider,
+  isProviderCircuitOpen,
+  refreshServerProviderHealth,
+} from './utils/providerCuration';
 import type {
   DramaItem,
   EpisodeItem,
@@ -199,6 +207,16 @@ const HelpCenterModal = lazy(() =>
 const UserDashboard = lazy(() =>
   import('./components/UserDashboard').then((m) => ({
     default: m.UserDashboard,
+  }))
+);
+const VerticalSwipeFeed = lazy(() =>
+  import('./components/VerticalSwipeFeed').then((m) => ({
+    default: m.VerticalSwipeFeed,
+  }))
+);
+const AdminDashboardView = lazy(() =>
+  import('./components/AdminDashboardView').then((m) => ({
+    default: m.AdminDashboardView,
   }))
 );
 
@@ -464,6 +482,8 @@ function parseTabFromLocation(): NavTab {
   ) {
     return 'rewards';
   }
+  if (p === '/reels' || p.startsWith('/reels/')) return 'reels';
+  if (p === '/admin' || p.startsWith('/admin/')) return 'admin';
   if (p === '/account' || p.startsWith('/account/')) return 'dashboard';
   if (p === '/watchlist' || p.startsWith('/watchlist/')) return 'mylist';
   if (p === '/dashboard' || p.startsWith('/dashboard/')) return 'dashboard';
@@ -472,6 +492,10 @@ function parseTabFromLocation(): NavTab {
 
 function getTabPath(tab: NavTab): string {
   switch (tab) {
+    case 'reels':
+      return '/reels';
+    case 'admin':
+      return '/admin';
     case 'movies':
       return '/movies';
     case 'providers':
@@ -1181,6 +1205,37 @@ export default function App() {
   const [watchlistCategory, setWatchlistCategory] = useState<'drama' | 'movie'>(
     'drama'
   );
+
+  // Watchlist New-Episode Alerts & Server Health Circuit Breaker Sync
+  const {
+    alerts: watchAlerts,
+    unreadCount: unreadAlertsCount,
+    markAllSeen: markWatchAlertsSeen,
+    checkForUpdates: checkWatchAlertsNow,
+    togglePushNotifications,
+  } = useWatchlistNotifications(myListItems);
+
+  useEffect(() => {
+    void refreshServerProviderHealth();
+    const onToggleWatchAlerts = () => {
+      void togglePushNotifications().then((enabled) => {
+        void checkWatchAlertsNow();
+        pushToast(
+          enabled
+            ? language === 'id'
+              ? 'Notifikasi episode baru diaktifkan & diperiksa.'
+              : 'New episode alerts enabled & checked.'
+            : language === 'id'
+              ? 'Pengecekan pembaruan episode dijalankan.'
+              : 'Watchlist episode check completed.',
+          'gold'
+        );
+      });
+    };
+    window.addEventListener('kd:toggle-watch-alerts', onToggleWatchAlerts);
+    return () =>
+      window.removeEventListener('kd:toggle-watch-alerts', onToggleWatchAlerts);
+  }, [togglePushNotifications, checkWatchAlertsNow, pushToast, language]);
 
   // Programmatic SEO Landing Route State (/genre/*, /category/*, /tag/*)
   const [activeSeoLanding, setActiveSeoLanding] =
@@ -2489,6 +2544,14 @@ export default function App() {
         } else {
           handleNavigateTab('explore');
         }
+        return;
+      }
+      if (lower === '/reels') {
+        handleNavigateTab('reels');
+        return;
+      }
+      if (lower === '/admin') {
+        handleNavigateTab('admin');
         return;
       }
       if (lower === '/movies') {
@@ -4161,15 +4224,40 @@ export default function App() {
     <div className="min-h-screen bg-[var(--cd-bg)] text-[#FAFAFA] flex flex-col overflow-x-hidden">
       <Navbar
         activeTab={activeTab}
+        selectedProvider={selectedProvider}
         activeSeoPath={
           activeSeoLanding
             ? `/${activeSeoLanding.basePath}/${activeSeoLanding.slug}`
             : ''
         }
         onSelectTab={handleNavigateTab}
+        onOpenProviderHub={handleOpenProviderHub}
         languageLoading={languageLoading}
         onChangeLanguage={handleChangeLanguage}
         onOpenSearchModal={handleOpenSearch}
+        watchAlerts={watchAlerts}
+        unreadAlertsCount={unreadAlertsCount}
+        onMarkAlertsSeen={markWatchAlertsSeen}
+        onSelectAlertDrama={(alert) => {
+          const found =
+            myListItems.find(
+              (d) => d.bookId === alert.bookId && d.provider === alert.provider
+            ) || allLoadedDramas.find((d) => d.bookId === alert.bookId);
+          if (found) {
+            openDramaRoute(found);
+          } else {
+            openDramaRoute({
+              bookId: alert.bookId,
+              title: alert.title,
+              cover: '',
+              description: '',
+              chapterCount: alert.latestChapters,
+              tags: [],
+              isVip: false,
+              provider: alert.provider as ProviderName,
+            });
+          }
+        }}
       />
 
       <DesktopSidebar
@@ -4186,13 +4274,15 @@ export default function App() {
       />
 
       <div className="flex-1 flex flex-col md:pl-[72px] lg:pl-[216px] min-w-0">
-      <SubMenuStrip
-        activeSeoPath={
-          activeSeoLanding
-            ? `/${activeSeoLanding.basePath}/${activeSeoLanding.slug}`
-            : ''
-        }
-      />
+      {activeTab !== 'reels' && activeTab !== 'admin' && (
+        <SubMenuStrip
+          activeSeoPath={
+            activeSeoLanding
+              ? `/${activeSeoLanding.basePath}/${activeSeoLanding.slug}`
+              : ''
+          }
+        />
+      )}
 
       {activeDramaRoute ? (
         <main className="flex-1">
@@ -4246,8 +4336,37 @@ export default function App() {
           </Suspense>
         </main>
       ) : (
-        <main className="flex-1 pb-20 md:pb-8">
-          {activeTab === 'dashboard' || activeTab === 'rewards' ? (
+        <main className={`flex-1 ${activeTab === 'reels' ? 'pb-0' : 'pb-20 md:pb-8'}`}>
+          {activeTab === 'reels' ? (
+            <Suspense
+              fallback={
+                <div className="h-[calc(100dvh-64px)] flex items-center justify-center bg-[#090706]">
+                  <Loader2 className="w-7 h-7 cd-accent-text animate-spin" />
+                </div>
+              }
+            >
+              <VerticalSwipeFeed
+                dramas={
+                  trendingOnKanoItems.length > 0
+                    ? trendingOnKanoItems
+                    : allLoadedDramas
+                }
+                onOpenDetail={openDramaRoute}
+                onOpenFullDrama={(d, ep = 1) => handlePlayEpisode(d, ep)}
+                onBack={() => handleNavigateTab('home')}
+              />
+            </Suspense>
+          ) : activeTab === 'admin' ? (
+            <Suspense
+              fallback={
+                <div className="max-w-[1440px] mx-auto px-4 md:px-8 py-16 flex justify-center">
+                  <Loader2 className="w-7 h-7 cd-accent-text animate-spin" />
+                </div>
+              }
+            >
+              <AdminDashboardView onBack={() => handleNavigateTab('home')} />
+            </Suspense>
+          ) : activeTab === 'dashboard' || activeTab === 'rewards' ? (
             <Suspense
               fallback={
                 <div className="max-w-[1440px] mx-auto px-4 md:px-8 py-16 flex justify-center">
@@ -4492,62 +4611,110 @@ export default function App() {
                 onSelectTag={openTagRoute}
               />
 
-              {/* Compact Quick Provider Switcher (Single Horizontal Row — All 82 Providers) + Explore Link */}
+              {/* Curated Top Provider Switcher + Quick Genre Chips (Clean Home Entry) */}
               <section
-                className="max-w-[1440px] mx-auto px-4 md:px-8 pt-2 pb-1"
-                aria-label="Provider quick filter"
+                className="max-w-[1440px] mx-auto px-4 md:px-8 pt-2 pb-1 space-y-2"
+                aria-label="Provider and genre quick filter"
               >
-                <div
-                  className="flex flex-nowrap items-center gap-2 overflow-x-auto scrollbar-none py-1"
-                  role="tablist"
-                >
-                  {PROVIDER_FILTERS.map((prov) => {
-                    const active = selectedProvider === prov.id;
-                    return (
-                      <button
-                        key={prov.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        onClick={() => setSelectedProvider(prov.id)}
-                        className={`px-4 py-1.5 min-h-[38px] rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-all border ${
-                          active
-                            ? 'cd-accent-bg border-[var(--cd-accent)] text-white shadow-sm'
-                            : 'bg-[var(--cd-surface)] border-[var(--cd-border)] text-[#E4E4E7] hover:border-white/30'
-                        }`}
-                      >
-                        {providerLabel(prov.id)}
-                      </button>
-                    );
-                  })}
-                  <a
-                    href={`${DEFAULT_SITE_ORIGIN}/explore`}
-                    onClick={(e) => {
-                      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-                      e.preventDefault();
-                      handleNavigateTab('explore');
-                    }}
-                    className="inline-flex items-center gap-1.5 px-4 py-1.5 min-h-[38px] rounded-full bg-[#141418] border border-white/15 hover:border-[var(--cd-accent)] text-xs font-semibold text-[#D4AF37] whitespace-nowrap shrink-0 transition-colors"
+                <div className="flex items-center gap-2 py-1">
+                  <button
+                    type="button"
+                    onClick={handleOpenProviderHub}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-full bg-[#19171E] border border-[#D4AF37]/45 hover:border-[#D4AF37] text-xs font-bold text-[#FDE68A] whitespace-nowrap shrink-0 transition-colors cursor-pointer touch-manipulation shadow-sm"
                   >
-                    <Compass className="w-3.5 h-3.5" />
-                    <span>{t.nav.explore}</span>
-                  </a>
-                  <a
-                    href={`${DEFAULT_SITE_ORIGIN}/account`}
-                    onClick={(e) => {
-                      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-                      e.preventDefault();
-                      setWatchlistCategory('drama');
-                      handleNavigateTab('mylist');
-                    }}
-                    className="inline-flex items-center gap-1.5 px-4 py-1.5 min-h-[38px] rounded-full bg-[#141418] border border-white/15 hover:border-[var(--cd-accent)] text-xs font-semibold text-white whitespace-nowrap shrink-0 transition-colors"
-                  >
-                    <Bookmark className="w-3.5 h-3.5 cd-accent-text" />
+                    <Layers className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
                     <span>
-                      {t.sections.dramaWatchlistTitle}
-                      {dramaWatchlistItems.length > 0 ? ` (${dramaWatchlistItems.length})` : ''}
+                      {selectedProvider === 'All'
+                        ? language === 'id'
+                          ? `Pilih Provider (${PROVIDER_FILTERS.length - 1})`
+                          : `Select Provider (${PROVIDER_FILTERS.length - 1})`
+                        : `${providerLabel(selectedProvider)} ▾`}
                     </span>
-                  </a>
+                  </button>
+
+                  <div
+                    className="flex-1 min-w-0 flex flex-nowrap items-center gap-2 overflow-x-auto scrollbar-none"
+                    role="tablist"
+                  >
+                    {PROVIDER_FILTERS.filter(
+                      (prov) =>
+                        prov.id === 'All' ||
+                        prov.id === selectedProvider ||
+                        (isCuratedPrimaryProvider(prov.id) &&
+                          !isProviderCircuitOpen(prov.id))
+                    ).map((prov) => {
+                      const active = selectedProvider === prov.id;
+                      return (
+                        <button
+                          key={prov.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => setSelectedProvider(prov.id)}
+                          className={`px-3.5 py-1.5 min-h-[36px] rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-all border cursor-pointer ${
+                            active
+                              ? 'cd-accent-bg border-[var(--cd-accent)] text-white shadow-sm'
+                              : 'bg-[var(--cd-surface)] border-[var(--cd-border)] text-[#E4E4E7] hover:border-white/30'
+                          }`}
+                        >
+                          {providerLabel(prov.id)}
+                        </button>
+                      );
+                    })}
+                    <a
+                      href={`${DEFAULT_SITE_ORIGIN}/reels`}
+                      onClick={(e) => {
+                        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                        e.preventDefault();
+                        handleNavigateTab('reels');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[36px] rounded-full bg-[#141418] border border-white/15 hover:border-[var(--cd-accent)] text-xs font-semibold text-white whitespace-nowrap shrink-0 transition-colors"
+                    >
+                      <Smartphone className="w-3.5 h-3.5 cd-accent-text" />
+                      <span>Swipe Reels</span>
+                    </a>
+                    <a
+                      href={`${DEFAULT_SITE_ORIGIN}/account`}
+                      onClick={(e) => {
+                        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                        e.preventDefault();
+                        setWatchlistCategory('drama');
+                        handleNavigateTab('mylist');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 min-h-[36px] rounded-full bg-[#141418] border border-white/15 hover:border-[var(--cd-accent)] text-xs font-semibold text-white whitespace-nowrap shrink-0 transition-colors"
+                    >
+                      <Bookmark className="w-3.5 h-3.5 cd-accent-text" />
+                      <span>
+                        {t.sections.dramaWatchlistTitle}
+                        {dramaWatchlistItems.length > 0 ? ` (${dramaWatchlistItems.length})` : ''}
+                      </span>
+                    </a>
+                  </div>
+                </div>
+
+                {/* Quick Genre Shortcuts */}
+                <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5 text-[11px]">
+                  {[
+                    { label: 'CEO Romance', path: '/genre/ceo-romance' },
+                    { label: 'Balas Dendam', path: '/sub-menu/drama-balas-dendam-pendek' },
+                    { label: 'Drama Romantis', path: '/sub-menu/drama-romantis-pendek' },
+                    { label: 'Flash Marriage', path: '/genre/flash-marriage-romance' },
+                    { label: 'Drama China', path: '/sub-menu/drama-china-terbaru' },
+                    { label: 'Drama Korea', path: '/sub-menu/drama-korea-terbaru' },
+                  ].map((chip) => (
+                    <a
+                      key={chip.path}
+                      href={`${DEFAULT_SITE_ORIGIN}${chip.path}`}
+                      onClick={(e) => {
+                        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                        e.preventDefault();
+                        openSeoLandingPath(chip.path);
+                      }}
+                      className="px-2.5 py-1 rounded-md bg-white/[0.03] hover:bg-white/[0.08] border border-white/5 text-[#A1A1AA] hover:text-white whitespace-nowrap shrink-0 transition-colors"
+                    >
+                      {chip.label}
+                    </a>
+                  ))}
                 </div>
               </section>
 
@@ -4761,164 +4928,175 @@ export default function App() {
                     </a>
                   </div>
 
-                  {/* Crawlable Taxonomy & Provider Directory Links */}
-                  <nav
-                    aria-label={t.detail.directoryNavAria}
-                    className="mt-8 rounded-2xl bg-[#111014] border border-white/10 p-4 sm:p-5 space-y-3"
-                  >
-                    <div className="space-y-1">
-                      <h2 className="text-xs font-bold uppercase tracking-wider text-[#D4AF37]">
+                  {/* Clean Collapsible Taxonomy Directory & Editorial Spotlights (Preserves SSR/DOM SEO structure without cluttering Home) */}
+                  <details className="mt-8 rounded-2xl bg-[#111014] border border-white/10 overflow-hidden">
+                    <summary className="px-4 sm:px-5 py-3.5 cursor-pointer select-none flex items-center justify-between gap-3 text-xs sm:text-sm font-semibold text-[#D4D4D8] hover:text-white transition-colors">
+                      <span>
                         {language === 'id'
-                          ? 'Streaming Drama Asia — Direktori Populer & Penyedia Resmi'
-                          : t.detail.directoryTitle}
-                      </h2>
-                      <h3 className="text-sm font-semibold text-white">
-                        {language === 'id'
-                          ? 'Sub-Menu Nonton Drama Pendek & Drama Pendek Sub Indo'
-                          : 'Keyword Category Sub-Menu'}
-                      </h3>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      {[
-                        { path: '/latest', label: t.sections.newReleases },
-                        { path: '/trending', label: t.nav.trending },
-                        { path: '/explore', label: t.nav.explore },
-                        { path: '/providers', label: t.nav.providers },
-                        { path: '/genre/ceo-romance', label: 'CEO Romance' },
-                        { path: '/genre/billionaire-revenge', label: 'Billionaire Revenge' },
-                        { path: '/genre/flash-marriage-romance', label: 'Flash Marriage' },
-                        { path: '/provider/dramaboxv2', label: 'DramaBox V2' },
-                        { path: '/provider/melolov2', label: 'Melolo V2' },
-                        { path: '/provider/netshort', label: 'NetShort' },
-                        { path: '/provider/animex', label: 'AnimeX' },
-                        ...KEYWORD_SUBMENU_PAGES.map((item) => ({
-                          path: `/sub-menu/${item.slug}`,
-                          label: item.label,
-                        })),
-                      ].map((linkItem) => (
-                        <a
-                          key={linkItem.path}
-                          href={`${DEFAULT_SITE_ORIGIN}${linkItem.path}`}
-                          onClick={(e) => {
-                            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-                            e.preventDefault();
-                            window.dispatchEvent(
-                              new CustomEvent('kd:navigate-path', { detail: { path: linkItem.path } })
-                            );
-                          }}
-                          className="px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/15 border border-white/10 text-[#E4E4E7] hover:text-white transition-colors"
+                          ? 'Direktori Genre, Provider Resmi & Sorotan Drama Pendek Sub Indo'
+                          : 'Genre Directory, Official Providers & Short Drama Spotlights'}
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-[#A1A1AA] shrink-0" />
+                    </summary>
+
+                    <div className="px-4 sm:px-5 pb-5 space-y-6 border-t border-white/5 pt-4">
+                      <nav
+                        aria-label={t.detail.directoryNavAria}
+                        className="space-y-3"
+                      >
+                        <div className="space-y-1">
+                          <h2 className="text-xs font-bold uppercase tracking-wider text-[#D4AF37]">
+                            {language === 'id'
+                              ? 'Streaming Drama Asia — Direktori Populer & Penyedia Resmi'
+                              : t.detail.directoryTitle}
+                          </h2>
+                          <h3 className="text-sm font-semibold text-white">
+                            {language === 'id'
+                              ? 'Sub-Menu Nonton Drama Pendek & Drama Pendek Sub Indo'
+                              : 'Keyword Category Sub-Menu'}
+                          </h3>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          {[
+                            { path: '/latest', label: t.sections.newReleases },
+                            { path: '/trending', label: t.nav.trending },
+                            { path: '/explore', label: t.nav.explore },
+                            { path: '/providers', label: t.nav.providers },
+                            { path: '/genre/ceo-romance', label: 'CEO Romance' },
+                            { path: '/genre/billionaire-revenge', label: 'Billionaire Revenge' },
+                            { path: '/genre/flash-marriage-romance', label: 'Flash Marriage' },
+                            { path: '/provider/dramaboxv2', label: 'DramaBox V2' },
+                            { path: '/provider/melolov2', label: 'Melolo V2' },
+                            { path: '/provider/netshort', label: 'NetShort' },
+                            { path: '/provider/animex', label: 'AnimeX' },
+                            ...KEYWORD_SUBMENU_PAGES.map((item) => ({
+                              path: `/sub-menu/${item.slug}`,
+                              label: item.label,
+                            })),
+                          ].map((linkItem) => (
+                            <a
+                              key={linkItem.path}
+                              href={`${DEFAULT_SITE_ORIGIN}${linkItem.path}`}
+                              onClick={(e) => {
+                                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                                e.preventDefault();
+                                window.dispatchEvent(
+                                  new CustomEvent('kd:navigate-path', { detail: { path: linkItem.path } })
+                                );
+                              }}
+                              className="px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/15 border border-white/10 text-[#E4E4E7] hover:text-white transition-colors"
+                            >
+                              {linkItem.label}
+                            </a>
+                          ))}
+                        </div>
+                      </nav>
+
+                      {language === 'id' && (
+                        <section
+                          aria-label="Sorotan Drama Pendek Pilihan"
+                          className="pt-4 border-t border-white/10 space-y-5"
                         >
-                          {linkItem.label}
-                        </a>
-                      ))}
+                          <header className="space-y-2 max-w-4xl">
+                            <h2 className="text-base sm:text-lg font-bold text-white tracking-tight">
+                              {HOME_EDITORIAL_INTRO_ID.heading}
+                            </h2>
+                            <h3 className="text-xs sm:text-sm font-semibold text-[#FDE68A] tracking-tight">
+                              {HOME_EDITORIAL_INTRO_ID.subheading}
+                            </h3>
+                            <p className="text-xs text-[#D4D4D8] leading-relaxed">
+                              {HOME_EDITORIAL_INTRO_ID.description}
+                            </p>
+                          </header>
+
+                          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                            {HOME_EDITORIAL_SPOTLIGHTS.map((item) => {
+                              const catalogCandidates: DramaItem[] = [
+                                ...(homeCatalog?.heroSpotlights ?? []),
+                                ...(homeCatalog?.trendingTop ?? []),
+                                ...(homeCatalog?.hotReleases ?? []),
+                                ...(homeCatalog?.catalogGrid ?? []),
+                                ...trendingOnKanoItems,
+                                ...recommendedItems,
+                                ...newReleaseItems,
+                                ...dbRankingFeed.items,
+                                ...nsTrendingFeed.items,
+                                ...arAsianFeed.items,
+                                ...mlRankFeed.items,
+                                ...combinedAnimeItems,
+                                ...combinedDubbingItems,
+                              ];
+                              const matchedDrama = findMatchingCatalogItem(
+                                item.title,
+                                catalogCandidates
+                              );
+                              const resolvedSlug = matchedDrama
+                                ? resolveCanonicalDramaSlug({
+                                    title: matchedDrama.title,
+                                    slug: matchedDrama.slug,
+                                    bookId: matchedDrama.bookId,
+                                    provider: matchedDrama.provider,
+                                  })
+                                : '';
+                              const targetPath = matchedDrama
+                                ? getDramaPath(
+                                    matchedDrama.bookId,
+                                    matchedDrama.title,
+                                    matchedDrama.provider,
+                                    resolvedSlug
+                                  )
+                                : `/explore?q=${encodeURIComponent(item.title)}`;
+                              const targetHref = `${DEFAULT_SITE_ORIGIN}${targetPath}`;
+
+                              return (
+                                <a
+                                  key={item.title}
+                                  href={targetHref}
+                                  onClick={(e) => {
+                                    if (
+                                      e.metaKey ||
+                                      e.ctrlKey ||
+                                      e.shiftKey ||
+                                      e.altKey ||
+                                      e.button !== 0
+                                    ) {
+                                      return;
+                                    }
+                                    e.preventDefault();
+                                    if (matchedDrama) {
+                                      openDramaRoute(matchedDrama);
+                                    } else {
+                                      window.dispatchEvent(
+                                        new CustomEvent('kd:navigate-path', {
+                                          detail: { path: targetPath },
+                                        })
+                                      );
+                                    }
+                                  }}
+                                  className="group flex flex-col justify-between gap-2.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 hover:border-[var(--cd-accent)]/70 p-3.5 transition-all"
+                                >
+                                  <article className="space-y-1.5">
+                                    <h2 className="text-sm font-bold text-white group-hover:text-[#FDE68A] leading-snug">
+                                      {item.title}
+                                    </h2>
+                                    <p className="text-xs text-[#A1A1AA] leading-relaxed">
+                                      {item.description}
+                                    </p>
+                                  </article>
+                                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#FDE68A]">
+                                    <span>Tonton Sekarang</span>
+                                    <ChevronRight className="w-3.5 h-3.5" />
+                                  </span>
+                                </a>
+                              );
+                            })}
+                          </div>
+                        </section>
+                      )}
                     </div>
-                  </nav>
+                  </details>
                 </section>
               </LazySection>
-
-              {language === 'id' && (
-                <section
-                  aria-label="Sorotan Drama Pendek Pilihan"
-                  className="max-w-[1440px] mx-auto px-4 md:px-8 pb-10"
-                >
-                  <div className="rounded-2xl bg-[#111014] border border-white/10 p-5 sm:p-7 space-y-6">
-                    <header className="space-y-2 max-w-4xl">
-                      <h2 className="text-lg sm:text-xl font-bold text-white tracking-tight">
-                        {HOME_EDITORIAL_INTRO_ID.heading}
-                      </h2>
-                      <h3 className="text-sm sm:text-base font-semibold text-[#FDE68A] tracking-tight">
-                        {HOME_EDITORIAL_INTRO_ID.subheading}
-                      </h3>
-                      <p className="text-xs sm:text-sm text-[#D4D4D8] leading-relaxed">
-                        {HOME_EDITORIAL_INTRO_ID.description}
-                      </p>
-                    </header>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                      {HOME_EDITORIAL_SPOTLIGHTS.map((item) => {
-                        const catalogCandidates: DramaItem[] = [
-                          ...(homeCatalog?.heroSpotlights ?? []),
-                          ...(homeCatalog?.trendingTop ?? []),
-                          ...(homeCatalog?.hotReleases ?? []),
-                          ...(homeCatalog?.catalogGrid ?? []),
-                          ...trendingOnKanoItems,
-                          ...recommendedItems,
-                          ...newReleaseItems,
-                          ...dbRankingFeed.items,
-                          ...nsTrendingFeed.items,
-                          ...arAsianFeed.items,
-                          ...mlRankFeed.items,
-                          ...combinedAnimeItems,
-                          ...combinedDubbingItems,
-                        ];
-                        const matchedDrama = findMatchingCatalogItem(
-                          item.title,
-                          catalogCandidates
-                        );
-                        const resolvedSlug = matchedDrama
-                          ? resolveCanonicalDramaSlug({
-                              title: matchedDrama.title,
-                              slug: matchedDrama.slug,
-                              bookId: matchedDrama.bookId,
-                              provider: matchedDrama.provider,
-                            })
-                          : '';
-                        const targetPath = matchedDrama
-                          ? getDramaPath(
-                              matchedDrama.bookId,
-                              matchedDrama.title,
-                              matchedDrama.provider,
-                              resolvedSlug
-                            )
-                          : `/explore?q=${encodeURIComponent(item.title)}`;
-                        const targetHref = `${DEFAULT_SITE_ORIGIN}${targetPath}`;
-
-                        return (
-                          <a
-                            key={item.title}
-                            href={targetHref}
-                            onClick={(e) => {
-                              if (
-                                e.metaKey ||
-                                e.ctrlKey ||
-                                e.shiftKey ||
-                                e.altKey ||
-                                e.button !== 0
-                              ) {
-                                return;
-                              }
-                              e.preventDefault();
-                              if (matchedDrama) {
-                                openDramaRoute(matchedDrama);
-                              } else {
-                                window.dispatchEvent(
-                                  new CustomEvent('kd:navigate-path', {
-                                    detail: { path: targetPath },
-                                  })
-                                );
-                              }
-                            }}
-                            className="group flex flex-col justify-between gap-3 rounded-xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/10 hover:border-[var(--cd-accent)]/70 p-4 transition-all duration-200 hover:-translate-y-0.5 cursor-pointer shadow-sm hover:shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cd-accent)]"
-                          >
-                            <article className="space-y-2">
-                              <h2 className="text-sm sm:text-base font-bold text-white group-hover:text-[#FDE68A] leading-snug transition-colors">
-                                {item.title}
-                              </h2>
-                              <p className="text-xs sm:text-sm text-[#A1A1AA] group-hover:text-[#D4D4D8] leading-relaxed transition-colors">
-                                {item.description}
-                              </p>
-                            </article>
-                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#FDE68A] group-hover:text-white transition-colors pt-1">
-                              <span>Tonton Sekarang</span>
-                              <ChevronRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
-                            </span>
-                          </a>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </section>
-              )}
                 </>
               )}
             </>
@@ -5428,10 +5606,10 @@ export default function App() {
         </main>
       )}
 
-      <Footer />
+      {activeTab !== 'reels' && <Footer />}
       </div>
 
-      {/* 5-Tab Sticky Mobile Bottom Navigation: Home -> Search -> Provider -> Movie -> Login */}
+      {/* 5-Tab Sticky Mobile Bottom Navigation: Home -> Reels -> Search -> Movie -> Account */}
       <nav
         className="md:hidden fixed bottom-0 inset-x-0 z-40 h-14 bg-[var(--cd-bg)]/95 backdrop-blur-xl border-t border-white/10 grid grid-cols-5 items-center pb-[env(safe-area-inset-bottom)]"
         aria-label="Mobile Bottom Navigation"
@@ -5460,7 +5638,31 @@ export default function App() {
           <span className="truncate max-w-[60px]">{t.nav.home}</span>
         </a>
 
-        {/* 2. Search (/search) */}
+        {/* 2. Swipe Reels (/reels) */}
+        <a
+          href={`${DEFAULT_SITE_ORIGIN}/reels`}
+          onClick={(e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+            e.preventDefault();
+            handleNavigateTab('reels');
+          }}
+          aria-label="Swipe Reels"
+          className={`flex flex-col items-center justify-center gap-0.5 w-full h-full min-h-[44px] text-[10px] font-semibold transition-colors ${
+            !activeDramaRoute &&
+            !activeSeoLanding &&
+            activeTab === 'reels' &&
+            !searchModalOpen &&
+            !providerHubOpen &&
+            !authModalOpen
+              ? 'cd-accent-text'
+              : 'text-[#A1A1AA] hover:text-white'
+          }`}
+        >
+          <Smartphone className="w-4 h-4" />
+          <span className="truncate max-w-[60px]">Reels</span>
+        </a>
+
+        {/* 3. Search (/search) */}
         <button
           type="button"
           onClick={handleOpenSearch}
@@ -5474,29 +5676,6 @@ export default function App() {
           <Search className="w-4 h-4" />
           <span className="truncate max-w-[60px]">{t.nav.search}</span>
         </button>
-
-        {/* 3. Provider (Opens Provider Hub modal/drawer) */}
-        <a
-          href={`${DEFAULT_SITE_ORIGIN}/providers`}
-          onClick={(e) => {
-            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-            e.preventDefault();
-            handleOpenProviderHub();
-          }}
-          aria-label={t.nav.providers}
-          className={`flex flex-col items-center justify-center gap-0.5 w-full h-full min-h-[44px] text-[10px] font-semibold transition-colors ${
-            providerHubOpen || selectedProvider !== 'All'
-              ? 'cd-accent-text'
-              : 'text-[#A1A1AA] hover:text-white'
-          }`}
-        >
-          <Layers className="w-4 h-4" />
-          <span className="truncate max-w-[60px]">
-            {selectedProvider === 'All'
-              ? t.nav.providers
-              : selectedProvider.slice(0, 7)}
-          </span>
-        </a>
 
         {/* 4. Movie (/movies) */}
         <a

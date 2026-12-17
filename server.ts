@@ -153,6 +153,12 @@ import {
 } from './server/lookseriesService.ts';
 import { createLookSeriesRouter } from './server/lookseriesRouter.ts';
 import {
+  recordProviderHealthReport,
+  registerAdminRoutes,
+  verifyAdminToken,
+} from './server/routes/adminRoutes.ts';
+import { registerNotificationRoutes } from './server/routes/notificationRoutes.ts';
+import {
   buildProviderSeoLanding,
   CURATED_PROGRAMMATIC_PAGES,
   KEYWORD_SUBMENU_PAGES,
@@ -6019,6 +6025,9 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
     }
   }
 
+  registerAdminRoutes(app);
+  registerNotificationRoutes(app);
+
   app.get('/api/health', async (_req: Request, res: Response) => {
     try {
       const db = await pingDb();
@@ -6590,11 +6599,21 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         upstreamHeaders.Range = rangeHeader;
       }
 
+      const upstreamStartedAt = Date.now();
       const upstream = await fetch(upstreamUrl.toString(), {
         method: req.method === 'HEAD' ? 'HEAD' : 'GET',
         headers: upstreamHeaders,
         signal: idleTimeout.signal,
       });
+
+      if (providerSegment && isJsonApiRoute) {
+        recordProviderHealthReport({
+          provider: providerSegment,
+          ok: upstream.ok,
+          latencyMs: Date.now() - upstreamStartedAt,
+          error: upstream.ok ? undefined : `HTTP ${upstream.status}`,
+        });
+      }
 
       if (clientClosed || res.destroyed || res.writableEnded) {
         return;
@@ -6820,6 +6839,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       res.status(upstream.status);
       res.setHeader('Content-Type', contentType);
       res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('X-Accel-Buffering', 'no');
       const contentRange = upstream.headers.get('content-range');
       const acceptRanges = upstream.headers.get('accept-ranges');
       const contentLength = upstream.headers.get('content-length');
@@ -6974,6 +6994,8 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
     });
   };
 
+  const proxyM3u8Cache = new Map<string, { body: string; expiresAt: number }>();
+
   app.get('/api/proxy', async (req: Request, res: Response) => {
     res.setHeader('X-Robots-Tag', 'noindex, nofollow');
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
@@ -7013,6 +7035,19 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       return;
     }
 
+    const m3u8Hit = proxyM3u8Cache.get(parsed.toString());
+    if (m3u8Hit && Date.now() < m3u8Hit.expiresAt) {
+      res.status(200);
+      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cache-Control', 'public, max-age=20');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.send(m3u8Hit.body);
+      return;
+    }
+
+    const isHeadReq = req.method === 'HEAD';
+
     const fetchAndMaybeConvertImage = async (
       targetUrl: URL
     ): Promise<{
@@ -7030,7 +7065,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       });
       try {
         const upstream = await fetch(targetUrl.toString(), {
-          method: 'GET',
+          method: isHeadReq ? 'HEAD' : 'GET',
           headers: buildProxyUpstreamHeaders(targetUrl, req),
           signal: idle.signal,
         });
@@ -7110,7 +7145,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
 
       const { upstream, contentType, isM3u8 } = fetched;
 
-      if (upstream.ok && isM3u8) {
+      if (upstream.ok && isM3u8 && !isHeadReq) {
         const rawPlaylist = (
           await readBodyWithIdleTimeout(upstream.body, () =>
             fetched.idle.touch()
@@ -7138,10 +7173,19 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
               return wrapProxy(trimmed);
             })
             .join('\n');
+          if (proxyM3u8Cache.size >= 200) {
+            const firstKey = proxyM3u8Cache.keys().next().value;
+            if (firstKey) proxyM3u8Cache.delete(firstKey);
+          }
+          proxyM3u8Cache.set(parsed.toString(), {
+            body: rewritten,
+            expiresAt: Date.now() + 20_000,
+          });
           res.status(200);
           res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
           res.setHeader('Access-Control-Allow-Origin', '*');
-          res.setHeader('Cache-Control', 'public, max-age=60');
+          res.setHeader('Cache-Control', 'public, max-age=20');
+          res.setHeader('X-Accel-Buffering', 'no');
           res.send(rewritten);
           return;
         }
@@ -7213,6 +7257,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       res.status(upstream.status);
       res.setHeader('Content-Type', contentType);
       res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('X-Accel-Buffering', 'no');
       const contentRange = upstream.headers.get('content-range');
       const acceptRanges = upstream.headers.get('accept-ranges');
       const contentLength = upstream.headers.get('content-length');
@@ -7223,6 +7268,11 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         res.setHeader('Cache-Control', 'public, max-age=86400');
       } else {
         res.setHeader('Cache-Control', 'public, max-age=120');
+      }
+
+      if (isHeadReq) {
+        res.end();
+        return;
       }
 
       if (upstream.body) {
@@ -7811,10 +7861,45 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
     }
   });
 
+  const streamRawPlaylistCache = new Map<
+    string,
+    { raw: string; expiresAt: number }
+  >();
+
   app.post('/api/stream/sign', (req: Request, res: Response) => {
     try {
-      const rawUrl = cleanText(req.body?.url);
       const uid = cleanText(req.body?.uid, 'guest');
+      const batchUrls: unknown = req.body?.urls;
+
+      if (Array.isArray(batchUrls) && batchUrls.length > 0) {
+        const signedUrls: Record<string, { signedUrl: string; expiresAt: number }> =
+          {};
+        for (const candidate of batchUrls.slice(0, 12)) {
+          const itemUrl = cleanText(candidate);
+          if (!itemUrl) continue;
+          try {
+            const parsed = new URL(itemUrl);
+            const isAllowedProto =
+              parsed.protocol === 'https:' ||
+              (parsed.protocol === 'http:' &&
+                ALLOWED_HTTP_HOSTS.test(parsed.hostname));
+            if (!isAllowedProto || !ALLOWED_PROXY_HOSTS.test(parsed.hostname)) {
+              continue;
+            }
+            const { token, exp } = signStreamToken(parsed.toString(), uid);
+            signedUrls[itemUrl] = {
+              signedUrl: `/api/stream?st=${encodeURIComponent(token)}`,
+              expiresAt: exp,
+            };
+          } catch {
+            // Skip unparseable URL in batch
+          }
+        }
+        res.json({ ok: true, signedUrls });
+        return;
+      }
+
+      const rawUrl = cleanText(req.body?.url);
       if (!rawUrl) {
         res.status(400).json({ ok: false, error: 'Missing stream url' });
         return;
@@ -7890,6 +7975,55 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       return;
     }
 
+    const isHeadReq = req.method === 'HEAD';
+    const targetIsPlaylist = parsed.pathname.toLowerCase().endsWith('.m3u8');
+
+    const rewriteSignedM3u8 = (rawPlaylist: string) => {
+      const wrapSigned = (target: string) => {
+        try {
+          const abs = new URL(target, parsed.toString()).toString();
+          const { token } = signStreamToken(abs, verified.actor);
+          return `/api/stream?st=${encodeURIComponent(token)}`;
+        } catch {
+          return target;
+        }
+      };
+      return rawPlaylist
+        .split('\n')
+        .map((line) => {
+          const trimmed = line.trim();
+          if (!trimmed) return line;
+          if (trimmed.startsWith('#')) {
+            return line.replace(/URI="([^"]+)"/gi, (_m, uri) => {
+              return `URI="${wrapSigned(uri)}"`;
+            });
+          }
+          return wrapSigned(trimmed);
+        })
+        .join('\n');
+    };
+
+    if (!isHeadReq && targetIsPlaylist) {
+      const cachedPlaylist = streamRawPlaylistCache.get(parsed.toString());
+      if (cachedPlaylist && Date.now() < cachedPlaylist.expiresAt) {
+        res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.status(200);
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+        res.send(rewriteSignedM3u8(cachedPlaylist.raw));
+        return;
+      }
+    }
+
+    const idle = createIdleTimeoutController(15000, 20000);
+    const onClientAbort = () => {
+      if (!res.writableFinished) idle.abort();
+      idle.dispose();
+    };
+    res.once('close', onClientAbort);
+
     try {
       const upstreamHeaders: Record<string, string> = {
         Accept: req.get('accept') || '*/*',
@@ -7903,13 +8037,8 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         upstreamHeaders.Origin = 'https://www.moboreels.com';
       }
 
-      const idle = createIdleTimeoutController(15000, 20000);
-      res.once('close', () => {
-        if (!res.writableFinished) idle.abort();
-        idle.dispose();
-      });
       const upstream = await fetch(parsed.toString(), {
-        method: 'GET',
+        method: isHeadReq ? 'HEAD' : 'GET',
         headers: upstreamHeaders,
         signal: idle.signal,
       });
@@ -7918,7 +8047,14 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       const contentType =
         upstream.headers.get('content-type') || 'application/octet-stream';
 
-      res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+      const isM3u8 =
+        targetIsPlaylist ||
+        contentType.toLowerCase().includes('mpegurl');
+
+      res.setHeader(
+        'Cache-Control',
+        isM3u8 ? 'private, no-store, max-age=0' : 'private, max-age=120'
+      );
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader(
         'Access-Control-Expose-Headers',
@@ -7926,41 +8062,24 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       );
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      res.setHeader('X-Accel-Buffering', 'no');
 
-      const isM3u8 =
-        parsed.pathname.toLowerCase().endsWith('.m3u8') ||
-        contentType.toLowerCase().includes('mpegurl');
-
-      if (upstream.ok && isM3u8) {
+      if (upstream.ok && isM3u8 && !isHeadReq) {
         const rawPlaylist = (
           await readBodyWithIdleTimeout(upstream.body, () => idle.touch())
         ).toString('utf-8');
         if (rawPlaylist.length > 0) {
-          const wrapSigned = (target: string) => {
-            try {
-              const abs = new URL(target, parsed.toString()).toString();
-              const { token } = signStreamToken(abs, verified.actor);
-              return `/api/stream?st=${encodeURIComponent(token)}`;
-            } catch {
-              return target;
-            }
-          };
-          const rewritten = rawPlaylist
-            .split('\n')
-            .map((line) => {
-              const trimmed = line.trim();
-              if (!trimmed) return line;
-              if (trimmed.startsWith('#')) {
-                return line.replace(/URI="([^"]+)"/gi, (_m, uri) => {
-                  return `URI="${wrapSigned(uri)}"`;
-                });
-              }
-              return wrapSigned(trimmed);
-            })
-            .join('\n');
+          if (streamRawPlaylistCache.size >= 200) {
+            const firstKey = streamRawPlaylistCache.keys().next().value;
+            if (firstKey) streamRawPlaylistCache.delete(firstKey);
+          }
+          streamRawPlaylistCache.set(parsed.toString(), {
+            raw: rawPlaylist,
+            expiresAt: Date.now() + 20_000,
+          });
           res.status(200);
           res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-          res.send(rewritten);
+          res.send(rewriteSignedM3u8(rawPlaylist));
           return;
         }
       }
@@ -7973,6 +8092,11 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       if (contentRange) res.setHeader('Content-Range', contentRange);
       if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
       if (contentLength) res.setHeader('Content-Length', contentLength);
+
+      if (isHeadReq) {
+        res.end();
+        return;
+      }
 
       if (upstream.body) {
         pipeWebStreamToExpress(
@@ -7994,6 +8118,13 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
           error: err instanceof Error ? err.message : 'Signed stream proxy failed',
         });
       }
+    } finally {
+      if (!res.headersSent || res.writableFinished) {
+        idle.dispose();
+      } else {
+        res.once('close', () => idle.dispose());
+      }
+      res.off('close', onClientAbort);
     }
   });
 
@@ -9079,6 +9210,14 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Robots-Tag', 'noindex, nofollow');
 
+    const authHeader = cleanText(req.headers.authorization);
+    const bearerSecret = authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+    if (bearerSecret && verifyAdminToken(bearerSecret)) {
+      return true;
+    }
+
     const configuredSecret = getAdminPayoutSecret();
     if (!configuredSecret) {
       res.status(503).json({
@@ -9090,10 +9229,6 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
 
     const { ipHash } = extractClientSecurityHashes(req);
     const headerSecret = cleanText(req.headers['x-admin-secret']);
-    const authHeader = cleanText(req.headers.authorization);
-    const bearerSecret = authHeader.toLowerCase().startsWith('bearer ')
-      ? authHeader.slice(7).trim()
-      : '';
     const candidate = headerSecret || bearerSecret;
 
     if (!candidate) {
@@ -11777,11 +11912,13 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       > = {
         '/movies': 'movies',
         '/explore': 'explore',
+        '/reels': 'explore',
         '/providers': 'providers',
         '/trending': 'trending',
         '/latest': 'latest',
         '/vip': 'vip',
         '/account': 'dashboard',
+        '/admin': 'dashboard',
         '/rewards': 'rewards',
       };
 

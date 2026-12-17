@@ -1878,6 +1878,11 @@ function isValidM3u8Manifest(body: string): boolean {
   return trimmed.startsWith('#EXTM3U');
 }
 
+const lk21M3u8Cache = new Map<
+  string,
+  { status: number; body: string; expiresAt: number }
+>();
+
 export async function fetchAndRewriteLk21M3u8(
   getToken: () => string,
   targetUrl: string
@@ -1889,6 +1894,25 @@ export async function fetchAndRewriteLk21M3u8(
   ) {
     throw new Error('Disallowed m3u8 origin');
   }
+
+  const m3u8Key = parsed.toString();
+  const cachedManifest = lk21M3u8Cache.get(m3u8Key);
+  if (cachedManifest && Date.now() < cachedManifest.expiresAt) {
+    return { status: cachedManifest.status, body: cachedManifest.body };
+  }
+
+  const storeM3u8 = (status: number, body: string) => {
+    if (lk21M3u8Cache.size >= 200) {
+      const first = lk21M3u8Cache.keys().next().value;
+      if (first) lk21M3u8Cache.delete(first);
+    }
+    lk21M3u8Cache.set(m3u8Key, {
+      status,
+      body,
+      expiresAt: Date.now() + 15_000,
+    });
+    return { status, body };
+  };
 
   const token = getToken();
   // Always ask upstream LK21 m3u8 proxy (so relative CDN segment headers/cookies are handled properly by upstream) OR direct playcdn
@@ -1912,7 +1936,7 @@ export async function fetchAndRewriteLk21M3u8(
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       redirect: 'follow',
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(12000),
     });
     if (upstream.ok) {
       upstreamBody = await upstream.text();
@@ -1923,10 +1947,10 @@ export async function fetchAndRewriteLk21M3u8(
   }
 
   if (upstream && upstream.ok && isValidM3u8Manifest(upstreamBody)) {
-    return {
-      status: upstream.status,
-      body: rewriteM3u8ManifestLines(upstreamBody, cleanParsed.toString()),
-    };
+    return storeM3u8(
+      upstream.status,
+      rewriteM3u8ManifestLines(upstreamBody, cleanParsed.toString())
+    );
   }
 
   // Fallback direct fetch if upstream proxy returned non-OK, HTML challenge, or non-M3U8 JSON
@@ -1941,15 +1965,15 @@ export async function fetchAndRewriteLk21M3u8(
           Origin: cleanParsed.origin,
         },
         redirect: 'follow',
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(12000),
       });
       if (direct.ok) {
         const directText = await direct.text();
         if (isValidM3u8Manifest(directText)) {
-          return {
-            status: direct.status,
-            body: rewriteM3u8ManifestLines(directText, cleanParsed.toString()),
-          };
+          return storeM3u8(
+            direct.status,
+            rewriteM3u8ManifestLines(directText, cleanParsed.toString())
+          );
         }
       }
     } catch {
@@ -2041,6 +2065,8 @@ function normalizeSegmentContentType(rawCt: string | null, pathname: string): st
   return rawCt || 'video/mp2t';
 }
 
+const lk21ProxyPreferredHosts = new Map<string, number>();
+
 export async function fetchLk21Segment(
   targetUrl: string,
   rangeHeader?: string,
@@ -2061,12 +2087,13 @@ export async function fetchLk21Segment(
     throw new Error('Disallowed segment origin');
   }
 
+  const hostLower = parsed.hostname.toLowerCase();
   const token = getToken ? getToken() : '';
   const headers: Record<string, string> = {
     Accept: '*/*',
     'User-Agent': DEFAULT_BROWSER_UA,
   };
-  if (parsed.hostname.toLowerCase() === 'api.molatv.id') {
+  if (hostLower === 'api.molatv.id') {
     if (token) headers.Authorization = `Bearer ${token}`;
   } else {
     headers.Referer = `${parsed.origin}/`;
@@ -2076,25 +2103,19 @@ export async function fetchLk21Segment(
     headers.Range = rangeHeader;
   }
 
-  let upstream = await fetch(parsed.toString(), {
-    method: 'GET',
-    headers,
-    redirect: 'follow',
-    signal: AbortSignal.timeout(20000),
-  });
+  const preferProxyUntil = lk21ProxyPreferredHosts.get(hostLower) || 0;
+  const shouldGoProxyFirst =
+    Boolean(token) &&
+    hostLower !== 'api.molatv.id' &&
+    Date.now() < preferProxyUntil;
 
-  // Fallback via upstream LK21 segment proxy when CDN blocks direct server fetches (401/403/5xx)
-  if (
-    !upstream.ok &&
-    (upstream.status === 401 || upstream.status === 403 || upstream.status >= 500) &&
-    parsed.hostname.toLowerCase() !== 'api.molatv.id' &&
-    token
-  ) {
+  const fetchViaUpstreamProxy = async (): Promise<globalThis.Response | null> => {
+    if (!token || hostLower === 'api.molatv.id') return null;
     try {
       const proxyUrl = `${LK21_UPSTREAM_BASE}/proxy/segment?url=${encodeURIComponent(
         parsed.toString()
       )}`;
-      const fallbackRes = await fetch(proxyUrl, {
+      const proxyRes = await fetch(proxyUrl, {
         method: 'GET',
         headers: {
           Accept: '*/*',
@@ -2103,13 +2124,54 @@ export async function fetchLk21Segment(
           ...(rangeHeader ? { Range: rangeHeader } : {}),
         },
         redirect: 'follow',
-        signal: AbortSignal.timeout(20000),
+        signal: AbortSignal.timeout(18000),
       });
-      if (fallbackRes.ok || fallbackRes.status === 206) {
-        upstream = fallbackRes;
+      if (proxyRes.ok || proxyRes.status === 206) {
+        return proxyRes;
       }
+      await proxyRes.body?.cancel().catch(() => {});
     } catch {
-      // Keep original upstream response if proxy fallback fails
+      // Ignore upstream proxy failure
+    }
+    return null;
+  };
+
+  let upstream: globalThis.Response | null = null;
+
+  if (shouldGoProxyFirst) {
+    upstream = await fetchViaUpstreamProxy();
+  }
+
+  if (!upstream) {
+    try {
+      const directRes = await fetch(parsed.toString(), {
+        method: 'GET',
+        headers,
+        redirect: 'follow',
+        signal: AbortSignal.timeout(hostLower === 'api.molatv.id' ? 20000 : 10000),
+      });
+      upstream = directRes;
+    } catch (directErr) {
+      if (token && hostLower !== 'api.molatv.id') {
+        lk21ProxyPreferredHosts.set(hostLower, Date.now() + 15 * 60_000);
+        const proxied = await fetchViaUpstreamProxy();
+        if (proxied) upstream = proxied;
+      }
+      if (!upstream) throw directErr;
+    }
+  }
+
+  // Fallback via upstream LK21 segment proxy when CDN blocks direct server fetches (401/403/5xx)
+  if (
+    !upstream.ok &&
+    (upstream.status === 401 || upstream.status === 403 || upstream.status >= 500) &&
+    hostLower !== 'api.molatv.id' &&
+    token
+  ) {
+    lk21ProxyPreferredHosts.set(hostLower, Date.now() + 15 * 60_000);
+    const fallbackRes = await fetchViaUpstreamProxy();
+    if (fallbackRes) {
+      upstream = fallbackRes;
     }
   }
 

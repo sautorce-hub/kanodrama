@@ -24,6 +24,11 @@ import {
   ALL_PROVIDER_ADAPTERS,
   PROVIDER_FILTERS,
 } from '../services/dramaProviders';
+import {
+  isCuratedPrimaryProvider,
+  isProviderCircuitOpen,
+  refreshServerProviderHealth,
+} from '../utils/providerCuration';
 import type {
   DramaItem,
   NavTab,
@@ -136,6 +141,11 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
 }) => {
   const { t, language } = useDramaContext();
   const [visibleExtraCount, setVisibleExtraCount] = useState(6);
+  const [providerTierMode, setProviderTierMode] = useState<'curated' | 'all'>('curated');
+
+  useEffect(() => {
+    void refreshServerProviderHealth();
+  }, []);
 
   const readUrlQueryParam = () => {
     if (typeof window === 'undefined') return '';
@@ -416,32 +426,69 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
           </div>
         </div>
 
-        {/* Provider Filter Tabs (Single Horizontal Row — All 82 Providers) */}
-        <div
-          className="flex flex-nowrap items-center gap-2 overflow-x-auto scrollbar-none py-1"
-          role="tablist"
-          aria-label="Explore provider filter"
-        >
-          {PROVIDER_FILTERS.map((prov) => {
-            const active = selectedProvider === prov.id;
-            return (
+        {/* Provider Filter Tabs (Curated Fast Top 12 or All 84 Servers) */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex items-center rounded-lg bg-[#0E0D11] border border-white/10 p-0.5">
               <button
-                key={prov.id}
                 type="button"
-                role="tab"
-                aria-selected={active}
-                disabled={!prov.available}
-                onClick={() => prov.available && onSelectProvider(prov.id)}
-                className={`px-4 py-1.5 min-h-[38px] rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-all border ${
-                  active
-                    ? 'cd-accent-bg border-[var(--cd-accent)] text-white shadow-sm'
-                    : 'bg-[var(--cd-surface)] border-[var(--cd-border)] text-[#E4E4E7] hover:border-white/30'
+                onClick={() => setProviderTierMode('curated')}
+                className={`px-3 py-1 min-h-[30px] rounded-md text-[11px] font-semibold transition-colors ${
+                  providerTierMode === 'curated'
+                    ? 'cd-accent-bg text-white'
+                    : 'text-[#A1A1AA] hover:text-white'
                 }`}
               >
-                {providerLabel(prov.id)}
+                {language === 'id' ? 'Server Utama (12)' : 'Curated Top (12)'}
               </button>
-            );
-          })}
+              <button
+                type="button"
+                onClick={() => setProviderTierMode('all')}
+                className={`px-3 py-1 min-h-[30px] rounded-md text-[11px] font-semibold transition-colors ${
+                  providerTierMode === 'all'
+                    ? 'cd-accent-bg text-white'
+                    : 'text-[#A1A1AA] hover:text-white'
+                }`}
+              >
+                {language === 'id'
+                  ? `Semua (${PROVIDER_FILTERS.length - 1})`
+                  : `All (${PROVIDER_FILTERS.length - 1})`}
+              </button>
+            </div>
+          </div>
+
+          <div
+            className="flex flex-nowrap items-center gap-2 overflow-x-auto scrollbar-none py-1"
+            role="tablist"
+            aria-label="Explore provider filter"
+          >
+            {PROVIDER_FILTERS.filter((prov) => {
+              if (prov.id === 'All' || prov.id === selectedProvider) return true;
+              if (providerTierMode === 'curated') {
+                return isCuratedPrimaryProvider(prov.id) && !isProviderCircuitOpen(prov.id);
+              }
+              return true;
+            }).map((prov) => {
+              const active = selectedProvider === prov.id;
+              return (
+                <button
+                  key={prov.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  disabled={!prov.available}
+                  onClick={() => prov.available && onSelectProvider(prov.id)}
+                  className={`px-4 py-1.5 min-h-[38px] rounded-full text-xs font-semibold whitespace-nowrap shrink-0 transition-all border ${
+                    active
+                      ? 'cd-accent-bg border-[var(--cd-accent)] text-white shadow-sm'
+                      : 'bg-[var(--cd-surface)] border-[var(--cd-border)] text-[#E4E4E7] hover:border-white/30'
+                  }`}
+                >
+                  {providerLabel(prov.id)}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* Advanced Multi-Filter Discovery Bar (PostgreSQL Indexed Catalog) */}
@@ -846,6 +893,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
           <LazySection fallback={<CarouselSkeleton />} className="cv-auto">
             <div className="space-y-1">
                 {visibleExtraProviders.map((provName) => {
+                  if (isProviderCircuitOpen(provName)) return null;
                   const b = extraFeeds[provName];
                   if (!b) return null;
                   if (!b.main.loading && b.main.items.length === 0) return null;

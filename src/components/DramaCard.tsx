@@ -1,8 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Play, Plus, Check, Film, Crown, X, Heart, Flame, TrendingUp } from 'lucide-react';
-import { ProviderBadge } from './ProviderBadge';
+import { Play, Plus, Check, Film, Crown, X, Flame, TrendingUp } from 'lucide-react';
 import { useDramaContext } from '../context/DramaContext';
-import { DEFAULT_SITE_ORIGIN } from '../i18n/helpers';
+import { DEFAULT_SITE_ORIGIN, formatProviderDisplayName } from '../i18n/helpers';
 import { buildDescriptivePosterAlt, getDramaPath, getWatchPath } from '../utils/seo';
 import { buildPosterRecoveryUrl, toBrowserPosterUrl } from '../utils/posterUrl';
 import type { BadgeStyle, DramaItem } from '../types/drama';
@@ -47,13 +46,12 @@ export const DramaCard: React.FC<DramaCardProps> = ({
   onToggleMyList,
   onRemoveHistory,
 }) => {
-  const { t, isDramaLiked, toggleLikeDrama, getDramaLiveStats } = useDramaContext();
+  const { t, getDramaLiveStats } = useDramaContext();
   const normalizedCover = toBrowserPosterUrl(drama.cover, drama.provider, {
     bookId: drama.bookId,
   });
   const [posterSrc, setPosterSrc] = useState(normalizedCover);
   const [imgFailed, setImgFailed] = useState(false);
-  const isLiked = isDramaLiked(drama.bookId, drama.provider);
 
   useEffect(() => {
     setPosterSrc(normalizedCover);
@@ -180,56 +178,50 @@ export const DramaCard: React.FC<DramaCardProps> = ({
             aria-hidden="true"
           />
 
-          {/* Top-Left: Provider + Status Badge */}
-          <div className="absolute top-2 left-2 flex flex-col items-start gap-1 max-w-[76%]">
-            <ProviderBadge provider={drama.provider} size="xs" />
-
-            {!isContinue && (
-              <>
-                {effectiveTrendBadge === 'HOT' ? (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-gradient-to-r from-[#EF4444] to-[#F59E0B] text-white text-[10px] font-bold whitespace-nowrap shadow-md">
-                    <Flame className="w-2.5 h-2.5 fill-current" />
-                    {t.card.hotToday}
-                  </span>
-                ) : effectiveTrendBadge === 'TRENDING' ? (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EF4444]/90 border border-white/20 text-white text-[10px] font-bold whitespace-nowrap shadow-md">
-                    <TrendingUp className="w-2.5 h-2.5" />
-                    {t.card.trending}
-                  </span>
-                ) : badgeStyle === 'VIP' ||
-                  (badgeStyle === 'none' && drama.isVip) ? (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#D4AF37] text-[#09090B] text-[10px] font-bold whitespace-nowrap">
-                    <Crown className="w-2.5 h-2.5" />
-                    VIP
-                  </span>
-                ) : badgeStyle === 'NEW' ? (
-                  <span className="px-2 py-0.5 rounded cd-accent-bg text-white text-[10px] font-semibold whitespace-nowrap">
-                    {t.card.newBadge}
-                  </span>
-                ) : badgeStyle === 'ANIME' ? (
-                  <span className="px-2 py-0.5 rounded cd-accent-bg text-white text-[10px] font-semibold whitespace-nowrap">
-                    {t.card.anime}
-                  </span>
-                ) : badgeStyle === 'DUB' ? (
-                  <span className="px-2 py-0.5 rounded bg-black/80 border border-[var(--cd-accent)] text-[var(--cd-accent-text)] text-[10px] font-semibold whitespace-nowrap">
-                    {t.card.dubbed}
-                  </span>
-                ) : subBadgeText ? (
-                  <span className="px-2 py-0.5 rounded bg-black/75 backdrop-blur-md border border-white/10 text-[10px] font-medium text-[#E4E4E7] whitespace-nowrap">
-                    {subBadgeText}
-                  </span>
-                ) : null}
-              </>
-            )}
-
-            {showRank && fluid && (
-              <span className="px-2 py-0.5 rounded cd-accent-bg text-white text-[10px] font-extrabold tabular-nums shadow">
+          {/* Top-Left: Single Clean Status Marker (No Stacked Badges) */}
+          <div className="absolute top-2 left-2 flex items-center max-w-[72%]">
+            {showRank && fluid ? (
+              <span className="px-2 py-0.5 rounded-md cd-accent-bg text-white text-[10px] font-bold tabular-nums shadow">
                 {t.card.topPrefix} {rank}
               </span>
-            )}
+            ) : !isContinue ? (
+              effectiveTrendBadge === 'HOT' ? (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[var(--cd-accent)] text-white text-[10px] font-bold whitespace-nowrap shadow">
+                  <Flame className="w-2.5 h-2.5 fill-current" />
+                  {t.card.hotToday}
+                </span>
+              ) : effectiveTrendBadge === 'TRENDING' ? (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-black/80 border border-white/20 text-white text-[10px] font-bold whitespace-nowrap">
+                  <TrendingUp className="w-2.5 h-2.5 cd-accent-text" />
+                  {t.card.trending}
+                </span>
+              ) : badgeStyle === 'VIP' ||
+                (badgeStyle === 'none' && drama.isVip) ? (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#D4AF37] text-[#09090B] text-[10px] font-bold whitespace-nowrap">
+                  <Crown className="w-2.5 h-2.5" />
+                  VIP
+                </span>
+              ) : badgeStyle === 'NEW' ? (
+                <span className="px-2 py-0.5 rounded-md cd-accent-bg text-white text-[10px] font-semibold whitespace-nowrap">
+                  {t.card.newBadge}
+                </span>
+              ) : badgeStyle === 'ANIME' ? (
+                <span className="px-2 py-0.5 rounded-md bg-black/80 border border-white/20 text-white text-[10px] font-semibold whitespace-nowrap">
+                  {t.card.anime}
+                </span>
+              ) : badgeStyle === 'DUB' ? (
+                <span className="px-2 py-0.5 rounded-md bg-black/80 border border-white/20 text-white text-[10px] font-semibold whitespace-nowrap">
+                  {t.card.dubbed}
+                </span>
+              ) : subBadgeText ? (
+                <span className="px-2 py-0.5 rounded-md bg-black/75 backdrop-blur-md border border-white/10 text-[10px] font-medium text-[#E4E4E7] whitespace-nowrap">
+                  {subBadgeText}
+                </span>
+              ) : null
+            ) : null}
           </div>
 
-          {/* Top-Right: Remove History OR Like + Watchlist Quick Toggles */}
+          {/* Top-Right: Remove History OR Watchlist Quick Toggle */}
           {isContinue && onRemoveHistory ? (
             <button
               type="button"
@@ -238,60 +230,38 @@ export const DramaCard: React.FC<DramaCardProps> = ({
                 onRemoveHistory(drama);
               }}
               aria-label={t.sections.removeHistory}
-              className="absolute top-2 right-2 z-20 pointer-events-auto p-1.5 rounded-full bg-black/75 border border-white/15 text-white hover:bg-[var(--cd-accent)] hover:border-[var(--cd-accent)] transition-colors"
+              className="absolute top-2 right-2 z-20 pointer-events-auto p-1.5 rounded-lg bg-black/75 border border-white/15 text-white hover:bg-[var(--cd-accent)] hover:border-[var(--cd-accent)] transition-colors"
             >
               <X className="w-3.5 h-3.5" />
             </button>
           ) : (
-            <div className="absolute top-2 right-2 z-20 pointer-events-auto flex items-center gap-1">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleLikeDrama(drama);
-                }}
-                aria-label={
-                  isLiked
-                    ? `Unlike ${drama.title}`
-                    : `Like ${drama.title}`
-                }
-                className={`p-1.5 rounded-lg border backdrop-blur-md transition-all ${
-                  isLiked
-                    ? 'bg-red-500 border-red-400 text-white opacity-100'
-                    : 'bg-black/65 border-white/15 text-white opacity-90 sm:opacity-0 sm:group-hover:opacity-100 hover:border-red-400'
-                }`}
-              >
-                <Heart className={`w-3.5 h-3.5 ${isLiked ? 'fill-current' : ''}`} />
-              </button>
-
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleMyList(drama);
-                }}
-                aria-label={
-                  drama.provider === 'LK21' || drama.mediaType === 'movie'
-                    ? isSaved
-                      ? `Remove ${drama.title} from Movie Watchlist`
-                      : `Save ${drama.title} to Movie Watchlist`
-                    : isSaved
-                    ? `Remove ${drama.title} from Drama Watchlist`
-                    : `Save ${drama.title} to Drama Watchlist`
-                }
-                className={`p-1.5 rounded-lg border backdrop-blur-md transition-all ${
-                  isSaved
-                    ? 'cd-accent-bg border-[var(--cd-accent)] text-white opacity-100'
-                    : 'bg-black/65 border-white/15 text-white opacity-90 sm:opacity-0 sm:group-hover:opacity-100 hover:border-[var(--cd-accent)]'
-                }`}
-              >
-                {isSaved ? (
-                  <Check className="w-3.5 h-3.5" />
-                ) : (
-                  <Plus className="w-3.5 h-3.5" />
-                )}
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleMyList(drama);
+              }}
+              aria-label={
+                drama.provider === 'LK21' || drama.mediaType === 'movie'
+                  ? isSaved
+                    ? `Remove ${drama.title} from Movie Watchlist`
+                    : `Save ${drama.title} to Movie Watchlist`
+                  : isSaved
+                  ? `Remove ${drama.title} from Drama Watchlist`
+                  : `Save ${drama.title} to Drama Watchlist`
+              }
+              className={`absolute top-2 right-2 z-20 pointer-events-auto p-1.5 rounded-lg border backdrop-blur-md transition-all ${
+                isSaved
+                  ? 'cd-accent-bg border-[var(--cd-accent)] text-white opacity-100'
+                  : 'bg-black/65 border-white/15 text-white opacity-90 sm:opacity-0 sm:group-hover:opacity-100 hover:border-[var(--cd-accent)]'
+              }`}
+            >
+              {isSaved ? (
+                <Check className="w-3.5 h-3.5" />
+              ) : (
+                <Plus className="w-3.5 h-3.5" />
+              )}
+            </button>
           )}
 
           {/* Hover Play Center Button */}
@@ -360,37 +330,23 @@ export const DramaCard: React.FC<DramaCardProps> = ({
             </div>
           ) : (
             <div className="flex items-center gap-1.5 text-[11px] sm:text-xs text-[#A1A1AA] tabular-nums truncate">
-              <span>
+              <span className="truncate text-[#D4D4D8] font-medium">
+                {formatProviderDisplayName(drama.provider)}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="shrink-0">
                 {isSingleMovie ? drama.quality || 'HD' : `${t.card.epPrefix} ${episodeCount}`}
               </span>
-              {Math.max(effectiveTotalViews, effectiveDailyViews) > 0 ? (
+              {Math.max(effectiveTotalViews, effectiveDailyViews) > 0 && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="text-[#D4AF37] font-medium truncate">
                     {formatViewsShort(
                       Math.max(effectiveTotalViews, effectiveDailyViews)
-                    )}{' '}
-                    {t.card.viewsUnit}
+                    )}
                   </span>
                 </>
-              ) : showRank ? (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-[#A1A1AA] font-medium truncate">
-                    0 {t.card.viewsUnit}
-                  </span>
-                </>
-              ) : drama.tags[0] ? (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="truncate">{drama.tags[0]}</span>
-                </>
-              ) : drama.playCount ? (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="truncate">{drama.playCount}</span>
-                </>
-              ) : null}
+              )}
             </div>
           )}
         </div>
