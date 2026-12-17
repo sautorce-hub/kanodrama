@@ -636,7 +636,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
           </div>
 
           {filterLoading ? (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">
+            <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-x-2 gap-y-4 sm:gap-x-4 sm:gap-y-6">
               {Array.from({ length: 12 }).map((_, i) => (
                 <SkeletonCard key={i} fluid />
               ))}
@@ -655,7 +655,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">
+              <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-x-2 gap-y-4 sm:gap-x-4 sm:gap-y-6">
                 {filteredItems.map((drama) => (
                   <DramaCard
                     key={`${drama.provider}-${drama.bookId}`}

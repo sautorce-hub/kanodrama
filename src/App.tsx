@@ -4840,11 +4840,11 @@ export default function App() {
                 fallback={
                   <section className="max-w-[1440px] mx-auto px-4 md:px-8 pt-6 pb-8">
                     <div className="h-7 w-44 rounded-lg skeleton-espresso mb-4" />
-                    <div className="flex flex-nowrap gap-2.5 overflow-x-auto snap-x snap-mandatory scrollbar-none scroll-smooth overscroll-x-contain -mx-4 px-4 sm:mx-0 sm:px-0 sm:grid sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-5 sm:overflow-visible">
+                    <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-x-2 gap-y-4 sm:gap-x-4 sm:gap-y-6">
                       {Array.from({ length: 10 }).map((_, i) => (
                         <div
                           key={i}
-                          className="flex-[0_0_40%] w-[40%] min-w-[40%] shrink-0 snap-start sm:flex-auto sm:w-full sm:min-w-0 sm:shrink space-y-2"
+                          className="w-full space-y-2"
                         >
                           <div className="w-full aspect-[2/3] rounded-xl skeleton-espresso border border-white/10" />
                           <div className="px-0.5 space-y-1.5">
@@ -4880,11 +4880,11 @@ export default function App() {
                   </div>
 
                   {homeLoading && !(homeCatalog?.catalogGrid.length) ? (
-                    <div className="flex flex-nowrap gap-2.5 overflow-x-auto snap-x snap-mandatory scrollbar-none scroll-smooth overscroll-x-contain -mx-4 px-4 sm:mx-0 sm:px-0 sm:grid sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-5 sm:overflow-visible">
+                    <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-x-2 gap-y-4 sm:gap-x-4 sm:gap-y-6">
                       {Array.from({ length: 10 }).map((_, i) => (
                         <div
                           key={i}
-                          className="flex-[0_0_40%] w-[40%] min-w-[40%] shrink-0 snap-start sm:flex-auto sm:w-full sm:min-w-0 sm:shrink space-y-2"
+                          className="w-full space-y-2"
                         >
                           <div className="w-full aspect-[2/3] rounded-xl skeleton-espresso border border-white/10" />
                           <div className="px-0.5 space-y-1.5">
@@ -4895,7 +4895,7 @@ export default function App() {
                       ))}
                     </div>
                   ) : (homeCatalog?.catalogGrid.length ?? 0) > 0 ? (
-                    <div className="flex flex-nowrap gap-2.5 overflow-x-auto snap-x snap-mandatory scrollbar-none scroll-smooth overscroll-x-contain -mx-4 px-4 sm:mx-0 sm:px-0 sm:grid sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-5 sm:overflow-visible">
+                    <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-x-2 gap-y-4 sm:gap-x-4 sm:gap-y-6">
                       {dedupeDramaItems(homeCatalog!.catalogGrid).map((drama) => (
                         <DramaCard
                           key={`${drama.provider}:${drama.bookId}`}
@@ -4903,7 +4903,7 @@ export default function App() {
                           isSaved={myListIds.includes(
                             `${drama.provider}:${drama.bookId}`
                           )}
-                          responsiveGrid
+                          fluid
                           onSelect={openDramaRoute}
                           onQuickPlay={(d) => handlePlayEpisode(d, 1)}
                           onToggleMyList={toggleMyList}
@@ -5400,11 +5400,11 @@ export default function App() {
               )}
 
               {activeGridInfo.loading && activeGridInfo.items.length === 0 ? (
-                <div className="flex flex-nowrap gap-2.5 overflow-x-auto snap-x snap-mandatory scrollbar-none scroll-smooth overscroll-x-contain -mx-4 px-4 sm:mx-0 sm:px-0 sm:grid sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-5 sm:overflow-visible">
+                <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-x-2 gap-y-4 sm:gap-x-4 sm:gap-y-6">
                   {Array.from({ length: 10 }).map((_, i) => (
                     <div
                       key={i}
-                      className="flex-[0_0_40%] w-[40%] min-w-[40%] shrink-0 snap-start sm:flex-auto sm:w-full sm:min-w-0 sm:shrink space-y-2"
+                      className="w-full space-y-2"
                     >
                       <div className="w-full aspect-[2/3] rounded-xl skeleton-espresso border border-white/10" />
                       <div className="px-0.5 space-y-1.5">
@@ -5510,7 +5510,7 @@ export default function App() {
                 </div>
               ) : (
                 <>
-                  <div className="flex flex-nowrap gap-2.5 overflow-x-auto snap-x snap-mandatory scrollbar-none scroll-smooth overscroll-x-contain -mx-4 px-4 sm:mx-0 sm:px-0 sm:grid sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 sm:gap-5 sm:overflow-visible">
+                  <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-x-2 gap-y-4 sm:gap-x-4 sm:gap-y-6">
                     {activeGridInfo.items.map((drama, idx) => (
                       <div
                         key={`${drama.provider}:${drama.bookId}`}

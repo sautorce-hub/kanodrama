@@ -309,7 +309,7 @@ export const DramaCard: React.FC<DramaCardProps> = ({
 
         {/* Below-Poster Title & Clean Unboxed Metadata */}
         <div className="mt-2 px-0.5 space-y-1 pointer-events-none">
-          <h3 className="text-[13px] sm:text-sm font-semibold text-white leading-[1.35] line-clamp-2 min-h-[2.7em] group-hover:text-[var(--cd-accent-text)] transition-colors">
+          <h3 className="text-[11px] sm:text-sm font-semibold text-white leading-[1.35] line-clamp-2 min-h-[2.7em] group-hover:text-[var(--cd-accent-text)] transition-colors">
             {drama.title}
           </h3>
 

@@ -182,7 +182,7 @@ export const LanguageSwitcher: React.FC<LanguageSwitcherProps> = ({
         className={
           isFooter
             ? 'inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-[#141211] border border-white/15 hover:border-[var(--cd-accent)] text-xs font-medium text-[#FAFAFA] transition-colors'
-            : 'inline-flex items-center gap-1 sm:gap-1.5 px-2 py-1.5 sm:px-2.5 rounded-lg bg-[var(--cd-surface)] border border-[var(--cd-border)] hover:border-white/25 text-xs font-medium text-[#FAFAFA] whitespace-nowrap shrink-0 transition-colors'
+            : 'inline-flex items-center gap-1 sm:gap-1.5 px-2 py-1.5 sm:px-2.5 min-h-[38px] rounded-xl bg-[var(--cd-surface)] border border-[var(--cd-border)] hover:border-white/25 text-xs font-medium text-[#FAFAFA] whitespace-nowrap shrink-0 transition-colors'
         }
       >
         {loading ? (

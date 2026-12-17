@@ -1,6 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
 import {
-  Search,
   X,
   Check,
   Menu,
@@ -404,7 +403,6 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenProviderHub,
   languageLoading,
   onChangeLanguage,
-  onOpenSearchModal,
   watchAlerts = [],
   unreadAlertsCount = 0,
   onMarkAlertsSeen,
@@ -563,7 +561,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           })}
         </nav>
 
-        {/* Right Zone: Quick Provider Hub, Search, Episode Alerts Bell, Theme/Lang, Account */}
+        {/* Right Zone: Quick Provider Hub, Language, Episode Alerts Bell, Theme, Account */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 min-w-0">
           {/* Quick Provider Selector (Visible on Mobile & Desktop) */}
           <button
@@ -588,18 +586,12 @@ export const Navbar: React.FC<NavbarProps> = ({
             </span>
           </button>
 
-          {/* Search Trigger */}
-          <button
-            type="button"
-            onClick={onOpenSearchModal}
-            className="inline-flex items-center justify-center gap-1.5 p-2 md:px-3 md:py-1.5 min-h-[38px] rounded-xl bg-[var(--cd-surface)] border border-[var(--cd-border)] hover:border-[var(--cd-accent)] text-xs text-[#FAFAFA] hover:text-white transition-colors shrink-0 whitespace-nowrap"
-            aria-label={t.nav.search}
-          >
-            <Search className="w-4 h-4 md:w-3.5 md:h-3.5 cd-accent-text" />
-            <span className="hidden lg:inline text-[#A1A1AA]">
-              {t.nav.search}
-            </span>
-          </button>
+          {/* Language Switcher (search stays in the bottom "Cari" nav) */}
+          <LanguageSwitcher
+            variant="header"
+            loading={languageLoading}
+            onChangeLanguage={onChangeLanguage}
+          />
 
           {/* Watchlist New-Episode Alert Bell */}
           <div ref={alertsRef} className="relative">
@@ -747,15 +739,6 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </div>
               </div>
             )}
-          </div>
-
-          {/* Language Switcher */}
-          <div className="hidden sm:block">
-            <LanguageSwitcher
-              variant="header"
-              loading={languageLoading}
-              onChangeLanguage={onChangeLanguage}
-            />
           </div>
 
           {/* Desktop Account / Google Sign-In Button */}
