@@ -3791,6 +3791,8 @@ export async function filterCatalogFromDb(input: {
     // 18 Dec 2026 item 12; q=episode returned 40/60 such rows).
     `COALESCE(TRIM(cover), '') <> ''`,
     `COALESCE(TRIM(title), '') !~* '^episode\\s*\\d+$'`,
+    `COALESCE(TRIM(drama_json->>'cover'), '') <> ''`,
+    `COALESCE(TRIM(drama_json->>'title'), '') !~* '^episode\\s*\\d+$'`,
   ];
   const params: unknown[] = [];
 
