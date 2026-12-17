@@ -44,7 +44,7 @@ const PROVIDER_BADGE_THEMES: Record<MediaProviderName, BadgeTheme> = {
     badgeText: 'text-sky-200',
   },
   DramaBoxV2: {
-    label: 'DramaBox V2',
+    label: 'DramaBox',
     mono: 'DB2',
     bg: '#09090B',
     text: '#EF4444',
@@ -71,7 +71,7 @@ const PROVIDER_BADGE_THEMES: Record<MediaProviderName, BadgeTheme> = {
     badgeText: 'text-white',
   },
   MeloLoV2: {
-    label: 'MeloLo V2',
+    label: 'MeloLo',
     mono: 'ML2',
     bg: '#F59E0B',
     text: '#09090B',
@@ -287,7 +287,7 @@ const PROVIDER_BADGE_THEMES: Record<MediaProviderName, BadgeTheme> = {
     badgeText: 'text-white',
   },
   StoryReelV2: {
-    label: 'StoryReel V2',
+    label: 'StoryReel',
     mono: 'S2',
     bg: '#6366F1',
     text: '#FFFFFF',
@@ -296,7 +296,7 @@ const PROVIDER_BADGE_THEMES: Record<MediaProviderName, BadgeTheme> = {
     badgeText: 'text-white',
   },
   VibeShortV2: {
-    label: 'VibeShort V2',
+    label: 'VibeShort',
     mono: 'V2',
     bg: '#C026D3',
     text: '#FFFFFF',
@@ -341,7 +341,7 @@ const PROVIDER_BADGE_THEMES: Record<MediaProviderName, BadgeTheme> = {
     badgeText: 'text-white',
   },
   ShortMaxV2: {
-    label: 'ShortMax V2',
+    label: 'ShortMax',
     mono: 'M2',
     bg: '#DC2626',
     text: '#FFFFFF',
@@ -377,7 +377,7 @@ const PROVIDER_BADGE_THEMES: Record<MediaProviderName, BadgeTheme> = {
     badgeText: 'text-white',
   },
   iDramaV2: {
-    label: 'iDrama V2',
+    label: 'iDrama',
     mono: 'I2',
     bg: '#0369A1',
     text: '#FFFFFF',
@@ -395,7 +395,7 @@ const PROVIDER_BADGE_THEMES: Record<MediaProviderName, BadgeTheme> = {
     badgeText: 'text-white',
   },
   ReelShortV2: {
-    label: 'ReelShort V2',
+    label: 'ReelShort',
     mono: 'R2',
     bg: '#BE123C',
     text: '#FFFFFF',
@@ -611,7 +611,7 @@ const PROVIDER_BADGE_THEMES: Record<MediaProviderName, BadgeTheme> = {
     badgeText: 'text-white',
   },
   DynastyShorts: {
-    label: 'Dynasty Shorts',
+    label: 'Dynasty',
     mono: 'DS',
     bg: '#EAB308',
     text: '#09090B',
@@ -1082,9 +1082,12 @@ export const ProviderBadge: React.FC<ProviderBadgeProps> = ({
   size = 'xs',
   className = '',
 }) => {
-  const padding = size === 'sm' ? 'px-2.5 py-1 text-[11px]' : 'px-2 py-0.5 text-[10px]';
-  const iconSizeClass = size === 'sm' ? 'w-4 h-4' : 'w-3.5 h-3.5';
-  const iconPx = size === 'sm' ? 16 : 14;
+  // xs is the poster-card badge: compact so the full provider name
+  // fits beside the top-right "+" button without ellipsis
+  // ("MeloL…"/"DramaBo…" truncation, audit 18 Dec 2026).
+  const padding = size === 'sm' ? 'px-2.5 py-1 text-[11px]' : 'px-1.5 py-0.5 text-[9px] leading-tight';
+  const iconSizeClass = size === 'sm' ? 'w-4 h-4' : 'w-3 h-3';
+  const iconPx = size === 'sm' ? 16 : 12;
   const { providerKey, theme } = resolveBadgeProvider(provider);
 
   const [syncedLogos, setSyncedLogos] = useState<Record<string, string> | null>(
@@ -1151,7 +1154,7 @@ export const ProviderBadge: React.FC<ProviderBadgeProps> = ({
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 max-w-full min-w-0 rounded-md ${containerStyleClass} font-bold tracking-wide shadow-sm whitespace-nowrap ${padding} ${className}`}
+      className={`inline-flex items-center ${size === 'sm' ? 'gap-1.5 tracking-wide' : 'gap-1 tracking-tight'} max-w-full min-w-0 rounded-md ${containerStyleClass} font-bold shadow-sm whitespace-nowrap ${padding} ${className}`}
     >
       <span
         className={`relative ${iconSizeClass} shrink-0 rounded-[4px] overflow-hidden flex items-center justify-center`}

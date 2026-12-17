@@ -50,3 +50,27 @@ test('trending endpoint and client merge drop cover-less generic rows', () => {
   assert.ok(server.includes('limit + offset + 60'), 'trending refills after filtering');
   assert.ok(app.includes('if (!item.cover || !item.cover.trim()) return;'), 'client trending guard');
 });
+
+// Audit 18 Dec 2026 item 8: poster provider badge truncated to
+// "MeloL…"/"DramaBo…". Short official labels + compact xs badge.
+test('provider badge labels are short and xs badge is compact', () => {
+  const badge = read('src/components/ProviderBadge.tsx');
+  assert.ok(badge.includes("label: 'MeloLo',"), 'MeloLo short label');
+  assert.ok(badge.includes("label: 'DramaBox',"), 'DramaBox short label');
+  assert.ok(!badge.includes("label: 'MeloLo V2'"), 'no V2 suffix on badge');
+  assert.ok(badge.includes("text-[9px]"), 'compact xs font');
+  const card = read('src/components/DramaCard.tsx');
+  assert.ok(card.includes('max-w-[calc(100%-3.25rem)]'), 'badge clears + button');
+});
+
+// Audit 18 Dec 2026 item 9: Pasang App banner appeared immediately on
+// the first visit over content. Now: 45s delay, second visit onwards,
+// dismissal remembered 90 days.
+test('install banner is delayed, not first-visit, dismissal remembered', () => {
+  const banner = read('src/components/PWAInstallBanner.tsx');
+  assert.ok(banner.includes('BANNER_SHOW_DELAY_MS = 45_000'), '45s delay');
+  assert.ok(banner.includes('!bannerVisitEligible'), 'not first visit');
+  const hook = read('src/hooks/usePWAInstall.ts');
+  assert.ok(hook.includes('BANNER_MIN_VISITS = 2'), 'second visit onwards');
+  assert.ok(hook.includes('90 * 24 * 60 * 60 * 1000'), '90-day dismissal');
+});

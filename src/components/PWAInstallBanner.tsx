@@ -1,4 +1,4 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Download, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useDramaContext } from '../context/DramaContext';
@@ -64,19 +64,44 @@ function useTriggerPwaInstall(onAction?: () => void) {
   return { ...pwa, t, triggerInstall };
 }
 
+// Delay before the floating banner may appear, so it never covers
+// the first screenful of content on arrival (audit 18 Dec 2026).
+const BANNER_SHOW_DELAY_MS = 45_000;
+
 export const PWAInstallBanner: React.FC<PWAInstallBannerProps> = ({
   hidden = false,
 }) => {
-  const { isInstalled, bannerDismissed, dismissBanner, t, triggerInstall } =
-    useTriggerPwaInstall();
+  const {
+    isInstalled,
+    bannerDismissed,
+    bannerVisitEligible,
+    dismissBanner,
+    t,
+    triggerInstall,
+  } = useTriggerPwaInstall();
+  const [delayElapsed, setDelayElapsed] = useState(false);
 
-  if (hidden || isInstalled || bannerDismissed) {
+  useEffect(() => {
+    const timer = window.setTimeout(
+      () => setDelayElapsed(true),
+      BANNER_SHOW_DELAY_MS
+    );
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  if (
+    hidden ||
+    isInstalled ||
+    bannerDismissed ||
+    !bannerVisitEligible ||
+    !delayElapsed
+  ) {
     return null;
   }
 
   return (
     <div
-      className="fixed inset-x-0 bottom-[calc(4rem+env(safe-area-inset-bottom))] md:bottom-5 md:pl-[72px] lg:pl-[216px] z-40 px-3 sm:px-6 pointer-events-none flex justify-center"
+      className="fixed inset-x-0 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:bottom-5 md:pl-[72px] lg:pl-[216px] z-40 px-3 sm:px-6 pointer-events-none flex justify-center"
     >
       <aside
         role="region"
