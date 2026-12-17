@@ -74,3 +74,21 @@ test('install banner is delayed, not first-visit, dismissal remembered', () => {
   assert.ok(hook.includes('BANNER_MIN_VISITS = 2'), 'second visit onwards');
   assert.ok(hook.includes('90 * 24 * 60 * 60 * 1000'), '90-day dismissal');
 });
+
+// Audit 18 Dec 2026 item 12: generic/cover-less rows filtered in
+// Explore/Film/search like home/trending (catalog q=episode was 40/60 bad).
+test('explore, movies and search drop cover-less generic rows', () => {
+  const db = read('server/db.ts');
+  assert.ok(db.includes("COALESCE(TRIM(cover), '') <> ''"), 'catalog requires cover');
+  assert.ok(db.includes("'^episode"), 'catalog drops generic titles');
+  const movies = read('src/services/movieService.ts');
+  assert.ok(movies.includes('isDisplayableMovieItem'), 'movie guard exists');
+  assert.ok(
+    (movies.match(/filter\(isDisplayableMovieItem\)/g) || []).length >= 9,
+    'all movie list/search paths filtered'
+  );
+  const providers = read('src/services/dramaProviders.ts');
+  assert.ok(providers.includes('if (!cover) return null;'), 'drama list guard');
+  const explore = read('src/components/ExploreView.tsx');
+  assert.ok(explore.includes('item.cover && item.cover.trim()'), 'explore guard');
+});

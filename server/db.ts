@@ -3786,6 +3786,11 @@ export async function filterCatalogFromDb(input: {
 }> {
   const conditions: string[] = [
     `UPPER(provider) NOT IN ('LK21', 'LOOKSERIES')`,
+    // Explore/search lists must not carry cover-less or generic
+    // "Episode N" rows (same rule as home/trending, audit
+    // 18 Dec 2026 item 12; q=episode returned 40/60 such rows).
+    `COALESCE(TRIM(cover), '') <> ''`,
+    `COALESCE(TRIM(title), '') !~* '^episode\\s*\\d+$'`,
   ];
   const params: unknown[] = [];
 

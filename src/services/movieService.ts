@@ -146,6 +146,14 @@ function normalizeMovieItemSafe(
   };
 }
 
+// Film/search lists follow the home/trending rule: no cover-less
+// or generic "Episode N" rows (audit 18 Dec 2026 item 12).
+export function isDisplayableMovieItem(item: MovieItem): boolean {
+  if (!item.cover || !item.cover.trim()) return false;
+  if (/^episode\s*\d+$/i.test((item.title || '').trim())) return false;
+  return true;
+}
+
 export function fetchLk21Home(): Promise<Lk21HomeResponse> {
   return fetchCached('lk21:home', HOME_TTL, async () => {
     const data = await getJson<Lk21HomeResponse>('/api/lk21/home');
@@ -160,6 +168,7 @@ export function fetchLk21Home(): Promise<Lk21HomeResponse> {
             label: String(row?.label || 'Movies'),
             items: Array.isArray(row?.items)
               ? row.items.filter(Boolean).map((m) => normalizeMovieItemSafe(m, 'lk21'))
+              .filter(isDisplayableMovieItem)
               : [],
           }))
         : [],
@@ -187,6 +196,7 @@ export function fetchLk21Latest(page = 1): Promise<Lk21ListResponse> {
     );
     const items = Array.isArray(data?.items)
       ? data.items.filter(Boolean).map((m) => normalizeMovieItemSafe(m, 'lk21'))
+              .filter(isDisplayableMovieItem)
       : [];
     return {
       ok: Boolean(data?.ok ?? true),
@@ -210,6 +220,7 @@ export function fetchLk21Category(
     );
     const items = Array.isArray(data?.items)
       ? data.items.filter(Boolean).map((m) => normalizeMovieItemSafe(m, 'lk21'))
+              .filter(isDisplayableMovieItem)
       : [];
     return {
       ok: Boolean(data?.ok ?? true),
@@ -243,6 +254,7 @@ export async function searchLk21Movies(
   );
   const items = Array.isArray(data?.items)
     ? data.items.filter(Boolean).map((m) => normalizeMovieItemSafe(m, 'lk21'))
+              .filter(isDisplayableMovieItem)
     : [];
   return {
     ok: Boolean(data?.ok ?? true),
@@ -285,6 +297,7 @@ export function fetchLk21Detail(slug: string): Promise<MovieDetail> {
       providers: Array.isArray(data?.providers) ? data.providers : [],
       recommendations: Array.isArray(data?.recommendations)
         ? data.recommendations.filter(Boolean).map((m) => normalizeMovieItemSafe(m, 'lk21'))
+              .filter(isDisplayableMovieItem)
         : [],
     };
   });
@@ -587,6 +600,7 @@ export function fetchLookSeriesFeed(
         ? data.items
             .filter(Boolean)
             .map((m) => normalizeMovieItemSafe(m, 'lookseries'))
+            .filter(isDisplayableMovieItem)
         : [];
       return {
         ok: Boolean(data?.ok ?? true),
@@ -630,6 +644,7 @@ export function fetchLookSeriesCategory(
           ? data.items
               .filter(Boolean)
               .map((m) => normalizeMovieItemSafe(m, 'lookseries'))
+            .filter(isDisplayableMovieItem)
           : [];
         return {
           ok: Boolean(data?.ok ?? true),
@@ -680,6 +695,7 @@ export async function searchLookSeriesMovies(
       ? data.items
           .filter(Boolean)
           .map((m) => normalizeMovieItemSafe(m, 'lookseries'))
+            .filter(isDisplayableMovieItem)
       : [];
     return {
       ok: Boolean(data?.ok ?? true),
@@ -742,6 +758,7 @@ export function fetchLookSeriesDetail(idOrSlug: string): Promise<MovieDetail> {
         ? data.recommendations
             .filter(Boolean)
             .map((m) => normalizeMovieItemSafe(m, 'lookseries'))
+            .filter(isDisplayableMovieItem)
         : [],
     };
   });

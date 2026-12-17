@@ -293,7 +293,11 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
             items?: DramaItem[];
             total?: number;
           };
-          incoming = Array.isArray(json.items) ? json.items : [];
+          incoming = (Array.isArray(json.items) ? json.items : []).filter(
+            (item) =>
+              Boolean(item.cover && item.cover.trim()) &&
+              !/^episode\s*\d+$/i.test((item.title || '').trim())
+          );
           totalCount = Number(json.total) || incoming.length;
         }
 
