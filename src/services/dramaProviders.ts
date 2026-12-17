@@ -621,15 +621,23 @@ function extractBookArray(payload: unknown): Record<string, unknown>[] {
   if (!payload) return [];
   if (Array.isArray(payload)) {
     const first = payload[0] as Record<string, unknown> | undefined;
-    if (first && Array.isArray(first.books)) {
-      return payload.flatMap((entry) =>
-        Array.isArray((entry as Record<string, unknown>).books)
-          ? ((entry as Record<string, unknown>).books as Record<
-              string,
-              unknown
-            >[])
-          : []
-      );
+    if (
+      first &&
+      (Array.isArray(first.books) || Array.isArray(first.series))
+    ) {
+      // Sectioned catalogs (e.g. AudioToon /home returns
+      // [{id:'drama',series:[...]},{id:'audio',series:[...]}]):
+      // flatten the nested items instead of treating each section
+      // header as a drama.
+      return payload.flatMap((entry) => {
+        const rec = entry as Record<string, unknown>;
+        const nested = Array.isArray(rec.books)
+          ? rec.books
+          : Array.isArray(rec.series)
+            ? rec.series
+            : [];
+        return nested as Record<string, unknown>[];
+      });
     }
     return payload as Record<string, unknown>[];
   }
@@ -717,6 +725,26 @@ function normalizeDrama(
   );
 
   const cover = toBrowserPosterUrl(rawCover, provider, { bookId });
+
+  if (!fallbackBookId) {
+    // List contexts (home/explore/search/feeds): never surface
+    // cover-less or generic "Episode N" rows (MeloLo-style junk that
+    // topped Trending on 17 Dec 2026). Detail resolution passes
+    // fallbackBookId and is exempt so old URLs still resolve.
+    if (!cover) return null;
+    if (/^episode\s*\d+$/i.test(title)) return null;
+    // AudioToon /home mixes content types (1 comic, 2 novel,
+    // 3 drama, 5 audio); only type 5 is playable via stream_plain
+    // ("content X is type 3 (not AudioToon type=5)" otherwise).
+    if (
+      provider === 'AudioToon' &&
+      raw.type !== undefined &&
+      raw.type !== null &&
+      String(raw.type) !== '5'
+    ) {
+      return null;
+    }
+  }
 
   const description = cleanText(
     raw.description ??
@@ -6151,7 +6179,6 @@ export const ACTIVE_PROVIDER_NAMES: ProviderName[] = [
   'ReelPine',
   'DramaShorts',
   'TallFlix',
-  'Shortical',
   'LuziCine',
   'ZebraShort',
   'DrakorID',
@@ -6179,6 +6206,9 @@ export const ACTIVE_PROVIDER_NAMES: ProviderName[] = [
 // - FunDrama: detail/episode/stream "detail empty" upstream
 // - SixthShort, Soreel: catalog/search empty upstream
 // - SnackShort: every endpoint 404 upstream
+// - Shortical (2026-12-18): catalog/episodes fine but upstream stream
+//   endpoint removed ("Cannot GET /api/shortical/stream" on both
+//   /stream and /stream_plain, with bookId and chapterId alike)
 export const DISABLED_PROVIDER_NAMES: ProviderName[] = [
   'DramaOra',
   'PetaDrama',
@@ -6190,6 +6220,7 @@ export const DISABLED_PROVIDER_NAMES: ProviderName[] = [
   'StoryGo',
   'DynastyShorts',
   'Qlax',
+  'Shortical',
 ];
 
 export function getProviderAdapter(provider: ProviderName): DramaProviderAdapter {

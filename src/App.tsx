@@ -333,7 +333,6 @@ const EXTRA_PROVIDER_NAMES: ExtraProviderName[] = [
   'ReelPine',
   'DramaShorts',
   'TallFlix',
-  'Shortical',
   'LuziCine',
   'ZebraShort',
   'DrakorID',

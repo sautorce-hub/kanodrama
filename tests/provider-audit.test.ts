@@ -31,9 +31,9 @@ import {
   parseProviderFromRouteSlug,
 } from '../src/constants/providerLogos';
 
-test('1. All 84 providers (72 active Mola + 10 disabled + LK21 + LookSeries) are registered with V2 canonical names', () => {
-  assert.equal(ACTIVE_PROVIDER_NAMES.length, 72);
-  assert.equal(DISABLED_PROVIDER_NAMES.length, 10);
+test('1. All 84 providers (71 active Mola + 11 disabled + LK21 + LookSeries) are registered with V2 canonical names', () => {
+  assert.equal(ACTIVE_PROVIDER_NAMES.length, 71);
+  assert.equal(DISABLED_PROVIDER_NAMES.length, 11);
   for (const name of DISABLED_PROVIDER_NAMES) {
     assert.equal(ACTIVE_PROVIDER_NAMES.includes(name), false, `${name} must stay disabled`);
     assert.ok(ALL_PROVIDER_ADAPTERS[name], `${name} adapter stays registered for old URLs`);
