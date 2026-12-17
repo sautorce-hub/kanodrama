@@ -2078,7 +2078,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
         validDramaIndex++;
         // Yield regularly: this loop is synchronous CPU work over tens
         // of thousands of entries and must not starve other requests.
-        if ((validDramaIndex & 1023) === 0) {
+        if ((validDramaIndex & 255) === 0) {
           await yieldToEventLoop();
         }
       }
@@ -2183,7 +2183,7 @@ export function registerSitemapRoutes(app: Express, deps: SitemapServiceDeps): v
           priorityIndex: validMovieIndex,
         });
         validMovieIndex++;
-        if ((validMovieIndex & 1023) === 0) {
+        if ((validMovieIndex & 255) === 0) {
           await yieldToEventLoop();
         }
       }
