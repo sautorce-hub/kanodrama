@@ -3048,6 +3048,10 @@ export default function App() {
 
     const pushCandidate = (item: DramaItem) => {
       if (!item || !item.bookId) return;
+      // Never let a cover-less / generic "Episode 1" row into Trending,
+      // whatever feed it arrived from (owner report 17 Dec 2026).
+      if (!item.cover || !item.cover.trim()) return;
+      if (/^episode\s*\d+$/i.test((item.title || '').trim())) return;
       if (selectedProvNorm && normalizeProv(item.provider) !== selectedProvNorm) {
         return;
       }

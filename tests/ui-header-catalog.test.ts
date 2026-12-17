@@ -39,3 +39,14 @@ test('home sections filter out cover-less items', () => {
   assert.ok(home.includes('payload.trendingTop.filter(hasPosterCover)'), 'trending filtered');
   assert.ok(home.includes('!hasPosterCover(hydrated)'), 'watched rows filtered');
 });
+
+// Owner report 17 Dec 2026 22:47 WIB: cover-less MeloLo "Episode 1"
+// (822 views) still topped Trending because /api/trending was unfiltered
+// and the client re-sorted merged feeds by views.
+test('trending endpoint and client merge drop cover-less generic rows', () => {
+  const server = read('server.ts');
+  const app = read('src/App.tsx');
+  assert.ok(server.includes('if (!cover) return null;'), 'trending endpoint requires poster');
+  assert.ok(server.includes('limit + offset + 60'), 'trending refills after filtering');
+  assert.ok(app.includes('if (!item.cover || !item.cover.trim()) return;'), 'client trending guard');
+});

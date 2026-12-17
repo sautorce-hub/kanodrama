@@ -518,7 +518,13 @@ async function enrichHomePayloadWithLiveStats(
       catalogGrid: attachLiveBadgesToItems(payload.catalogGrid.filter(hasPosterCover), statsMap),
     };
   } catch {
-    return payload;
+    return {
+      ...payload,
+      heroSpotlights: payload.heroSpotlights.filter(hasPosterCover),
+      trendingTop: payload.trendingTop.filter(hasPosterCover),
+      hotReleases: payload.hotReleases.filter(hasPosterCover),
+      catalogGrid: payload.catalogGrid.filter(hasPosterCover),
+    };
   }
 }
 

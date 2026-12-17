@@ -11270,9 +11270,12 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 24));
       const offset = Math.max(0, Number(req.query.offset) || 0);
       const providerFilter = cleanText(req.query.provider, 'All');
+      // Fetch extra rows so cover-less generic rows (e.g. MeloLo
+      // "Episode 1" with no poster, highest views) can be dropped and
+      // the list refilled with poster items instead of shrinking.
       const { items, total } = await getMostWatchedVideosFromDb(
-        limit,
-        offset,
+        Math.min(200, limit + offset + 60),
+        0,
         providerFilter
       );
       const formatted = items
@@ -11280,7 +11283,11 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
           const raw = row.item || {};
           const title = cleanText(raw.title);
           const cover = cleanText(raw.cover);
-          if (!title && !cover) return null;
+          // Owner report 17 Dec 2026: cover-less generic "Episode 1"
+          // MeloLo rows topped Trending (822 views) with an empty
+          // poster. Trending must only carry items with a real poster.
+          if (!cover) return null;
+          if (/^episode\s*\d+$/i.test(title)) return null;
           const chapterCount = Math.max(
             1,
             Number(raw.chapterCount) || Number(raw.episodes) || 1
@@ -11309,7 +11316,9 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
             trendBadge: row.dailyViews > 0 && offset + idx < 4 ? 'HOT' : 'TRENDING',
           };
         })
-        .filter((x): x is NonNullable<typeof x> => x !== null);
+        .filter((x): x is NonNullable<typeof x> => x !== null)
+        .slice(offset, offset + limit)
+        .map((item, idx) => ({ ...item, rank: offset + idx + 1 }));
 
       res.setHeader('Cache-Control', 'no-store');
       res.json({
