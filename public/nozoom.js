@@ -15,12 +15,22 @@
   if (window.__kdNoZoom) return;
   window.__kdNoZoom = true;
 
-  // touch-action: manipulation mematikan double-tap zoom di browser modern
-  // tanpa menunda/menelan klik. Area player memakai .touch-none sendiri.
-  try {
-    document.documentElement.style.touchAction = 'manipulation';
-    if (document.body) document.body.style.touchAction = 'manipulation';
-  } catch (e) {}
+  // touch-action WAJIB "pan-x pan-y" TANPA token pinch-zoom.
+  // "manipulation" adalah alias pan-x pan-y PINCH-ZOOM, jadi pinch tetap
+  // diizinkan browser — itu penyebab versi pertama masih bisa di-zoom.
+  // Script ini dimuat di <head> sebelum <body> ada, jadi body dipasang
+  // saat DOMContentLoaded. CSS di src/index.css memasang nilai yang sama
+  // pada html/body/#root sebagai lapis utama.
+  function applyTouchAction() {
+    try {
+      document.documentElement.style.touchAction = 'pan-x pan-y';
+      if (document.body) document.body.style.touchAction = 'pan-x pan-y';
+    } catch (e) {}
+  }
+  applyTouchAction();
+  if (!document.body) {
+    document.addEventListener('DOMContentLoaded', applyTouchAction);
+  }
 
   function inPlayerOrInteractive(target) {
     if (!target || typeof target.closest !== 'function') return false;
@@ -40,8 +50,19 @@
     );
   });
 
-  // Pinch dua jari (Android/Chrome): cegah hanya saat >1 sentuhan,
-  // scroll satu jari tidak disentuh sama sekali.
+  // Pinch dua jari (Android/Chrome): cegah sejak jari kedua turun
+  // (touchstart) dan selama bergerak (touchmove), hanya saat >1 sentuhan.
+  // Scroll satu jari tidak disentuh sama sekali. passive:false wajib,
+  // kalau tidak preventDefault diabaikan browser.
+  document.addEventListener(
+    'touchstart',
+    function (e) {
+      if (e.touches && e.touches.length > 1 && !inPlayerOrInteractive(e.target)) {
+        e.preventDefault();
+      }
+    },
+    { passive: false }
+  );
   document.addEventListener(
     'touchmove',
     function (e) {

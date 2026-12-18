@@ -19,9 +19,14 @@ test('nozoom script is installed and viewport is locked', () => {
 
 test('nozoom blocks pinch/double-tap but spares player and inputs', () => {
   const js = read('public/nozoom.js');
-  for (const needle of ['gesturestart', 'gesturechange', 'touchmove', 'touchend', 'manipulation']) {
+  for (const needle of ['gesturestart', 'gesturechange', 'touchstart', 'touchmove', 'touchend', 'pan-x pan-y', 'passive: false']) {
     assert.ok(js.includes(needle), `handles ${needle}`);
   }
+  // manipulation = pan-x pan-y pinch-zoom: it ALLOWS pinch. That was the
+  // 18 Dec bug where the site still zoomed; never reintroduce it here.
+  assert.ok(!js.includes("touchAction = 'manipulation'"), 'no manipulation touch-action');
+  const css = read('src/index.css');
+  assert.ok(css.includes('touch-action: pan-x pan-y'), 'CSS blocks pinch-zoom token');
   assert.ok(js.includes('e.touches.length > 1'), 'only multi-touch pinch blocked');
   assert.ok(js.includes('.touch-none'), 'player area excluded');
   assert.ok(js.includes('input, textarea, select'), 'text inputs excluded');

@@ -56,6 +56,16 @@
     overflow-x: hidden;
   }
 
+  /* No-zoom (permintaan pemilik 18 Des 2026): pan-x pan-y TANPA token
+     pinch-zoom membuat Chrome Android menolak pinch & double-tap zoom,
+     scroll satu jari tetap jalan. Player memakai .touch-none sendiri.
+     Jangan ganti ke manipulation: itu alias yang MENGIZINKAN pinch-zoom. */
+  html,
+  body,
+  #root {
+    touch-action: pan-x pan-y;
+  }
+
   /* Poster alt text must not flash as visible writing while the image
      is still loading on a cold cache. Alt remains available to
      assistive tech and search engines. */
