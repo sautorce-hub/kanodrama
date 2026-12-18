@@ -92,6 +92,10 @@ import {
   parseProviderFromRouteSlug,
 } from './constants/providerLogos';
 import {
+  TEMP_HOME_HEALTHY_PROVIDER_PRIORITY,
+  isTempHomeHealthyProvider,
+} from './constants/homeHealthyProviders';
+import {
   HOME_EDITORIAL_INTRO_ID,
   HOME_EDITORIAL_SPOTLIGHTS,
   extractLegacySlugLookupCandidates,
@@ -3054,6 +3058,13 @@ export default function App() {
       if (selectedProvNorm && normalizeProv(item.provider) !== selectedProvNorm) {
         return;
       }
+      if (
+        TEMP_HOME_HEALTHY_PROVIDER_PRIORITY &&
+        !selectedProvNorm &&
+        !isTempHomeHealthyProvider(item.provider)
+      ) {
+        return;
+      }
       const key = `${normalizeProv(item.provider)}:${item.bookId}`;
       const existing = mergedMap.get(key);
       if (!existing) {
@@ -3266,6 +3277,16 @@ export default function App() {
 
   // Hero Spotlight served directly from cached Home payload (with Explore fallback)
   const heroSpotlights = useMemo(() => {
+    if (TEMP_HOME_HEALTHY_PROVIDER_PRIORITY && selectedProvider === 'All') {
+      const healthyHero = (homeCatalog?.heroSpotlights ?? []).filter((item) =>
+        isTempHomeHealthyProvider(item.provider)
+      );
+      return healthyHero.length > 0
+        ? healthyHero
+        : dbRankingFeed.items
+            .filter((item) => isTempHomeHealthyProvider(item.provider))
+            .slice(0, 8);
+    }
     if (homeCatalog && homeCatalog.heroSpotlights.length > 0) {
       return homeCatalog.heroSpotlights;
     }
@@ -3335,7 +3356,7 @@ export default function App() {
 
   // Personalized Behavioral Recommendations ("Picked For You")
   const pickedForYouData = useMemo(() => {
-    const pool =
+    const rawPool =
       homeCatalog && allLoadedDramas.length > 0
         ? allLoadedDramas
         : [
@@ -3343,6 +3364,10 @@ export default function App() {
             ...(homeCatalog?.hotReleases ?? []),
             ...(homeCatalog?.trendingTop ?? []),
           ];
+    const pool =
+      TEMP_HOME_HEALTHY_PROVIDER_PRIORITY && selectedProvider === 'All'
+        ? rawPool.filter((item) => isTempHomeHealthyProvider(item.provider))
+        : rawPool;
     return buildPickedForYouRecommendations({
       catalog: pool,
       watchHistory,
@@ -3354,6 +3379,7 @@ export default function App() {
   }, [
     homeCatalog,
     allLoadedDramas,
+    selectedProvider,
     watchHistory,
     likedDramaIds,
     myListItems,

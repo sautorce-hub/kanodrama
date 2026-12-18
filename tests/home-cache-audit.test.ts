@@ -218,13 +218,23 @@ test('3. LookSeries emergency fallback populates Home cache if all primary drama
       return new Response('Upstream unavailable', { status: 503 });
     },
     async (base) => {
-      const res = await fetch(`${base}/api/home?lang=id&provider=All`);
-      assert.equal(res.status, 200);
-      const body = (await res.json()) as {
-        stale: boolean;
+      // All-provider home excludes LookSeries while the temporary
+      // healthy-provider priority is on; its own provider view keeps
+      // the emergency fallback.
+      const allRes = await fetch(`${base}/api/home?lang=id&provider=All`);
+      assert.equal(allRes.status, 200);
+      const allBody = (await allRes.json()) as {
         catalogGrid: Array<{ provider: string; title: string }>;
       };
-      assert.equal(body.stale, true);
+      assert.ok(
+        !allBody.catalogGrid.some((item) => item.provider === 'LookSeries'),
+        'healthy-only home must not fall back to LookSeries'
+      );
+      const res = await fetch(`${base}/api/home?lang=id&provider=LookSeries`);
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as {
+        catalogGrid: Array<{ provider: string; title: string }>;
+      };
       assert.ok(
         body.catalogGrid.some((item) => item.provider === 'LookSeries'),
         'LookSeries fallback should populate catalogGrid when primary drama upstreams fail'

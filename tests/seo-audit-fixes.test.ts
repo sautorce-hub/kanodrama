@@ -38,6 +38,7 @@ import {
   getCanonicalTimeZone,
 } from '../src/i18n/helpers';
 import { resolveProgrammaticLanding } from '../src/utils/programmaticSeo';
+import { TEMP_HOME_HEALTHY_PROVIDER_PRIORITY } from '../src/constants/homeHealthyProviders';
 import {
   HOME_EDITORIAL_INTRO_ID,
   buildDescriptivePosterAlt,
@@ -2629,6 +2630,7 @@ test('15. Sitemaps never return 503 on DB/upstream outages, Home/Explore/Detail 
       chapter_count: 55,
       genres: ['Romance', 'CEO'],
       updated_at: new Date('2026-12-02T03:00:00Z'),
+      drama_json: { provider: 'MeloLoV2', bookId: 'ml-101', title: 'Rahasia Putri Kopi', cover: 'https://img.kano-drama.live/ml-101.jpg', chapterCount: 55 },
     },
     {
       slug: 'takdir-sang-presiden',
@@ -2640,6 +2642,7 @@ test('15. Sitemaps never return 503 on DB/upstream outages, Home/Explore/Detail 
       chapter_count: 64,
       genres: ['Romance', 'Revenge'],
       updated_at: new Date('2026-12-02T03:00:00Z'),
+      drama_json: { provider: 'DramaBoxV2', bookId: 'db-202', title: 'Takdir Sang Presiden', cover: 'https://img.kano-drama.live/db-202.jpg', chapterCount: 64 },
     },
     {
       slug: 'pendekar-pedang-langit',
@@ -2651,6 +2654,7 @@ test('15. Sitemaps never return 503 on DB/upstream outages, Home/Explore/Detail 
       chapter_count: 40,
       genres: ['Fantasy', 'Action'],
       updated_at: new Date('2026-12-02T03:00:00Z'),
+      drama_json: { provider: 'AnimeX', bookId: 'ax-303', title: 'Pendekar Pedang Langit', cover: 'https://img.kano-drama.live/ax-303.jpg', chapterCount: 40 },
     },
   ];
 
@@ -2740,10 +2744,17 @@ test('15. Sitemaps never return 503 on DB/upstream outages, Home/Explore/Detail 
         assert.doesNotMatch(html, /HouseDrama|house-drama/i, `${label} must not leak legacy brand`);
       }
 
-      // Home contains real canonical <a href> links to melolov2, dramaboxv2, and animex detail pages
-      assert.ok(homeHtml.includes('href="https://kano-drama.live/melolov2/detail/rahasia-putri-kopi"'));
+      // Home contains real canonical <a href> links to detail pages.
+      // While the temporary healthy-provider priority is on, blocked
+      // providers leave home but stay reachable from explore/detail.
+      if (TEMP_HOME_HEALTHY_PROVIDER_PRIORITY) {
+        assert.ok(!homeHtml.includes('href="https://kano-drama.live/melolov2/detail/rahasia-putri-kopi"'));
+        assert.ok(!homeHtml.includes('href="https://kano-drama.live/animex/detail/pendekar-pedang-langit"'));
+      } else {
+        assert.ok(homeHtml.includes('href="https://kano-drama.live/melolov2/detail/rahasia-putri-kopi"'));
+        assert.ok(homeHtml.includes('href="https://kano-drama.live/animex/detail/pendekar-pedang-langit"'));
+      }
       assert.ok(homeHtml.includes('href="https://kano-drama.live/dramaboxv2/detail/takdir-sang-presiden"'));
-      assert.ok(homeHtml.includes('href="https://kano-drama.live/animex/detail/pendekar-pedang-langit"'));
 
       // Explore, Trending, Latest, and Detail contain real canonical <a href> links to related dramas
       assert.ok(exploreHtml.includes('href="https://kano-drama.live/melolov2/detail/rahasia-putri-kopi"'));

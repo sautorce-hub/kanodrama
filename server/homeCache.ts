@@ -21,6 +21,10 @@ import {
 } from './lookseriesService.ts';
 import { normalizeMediaProviderName } from '../src/constants/providerLogos.ts';
 import {
+  TEMP_HOME_HEALTHY_PROVIDER_PRIORITY,
+  isTempHomeHealthyProvider,
+} from '../src/constants/homeHealthyProviders.ts';
+import {
   cleanSeoDescription,
   cleanSynopsis,
   extractLegacySlugLookupCandidates,
@@ -434,13 +438,78 @@ function hasPosterCover(item: CachedDramaItem | null | undefined): boolean {
   return Boolean(item && typeof item.cover === 'string' && item.cover.trim());
 }
 
+function isTempHealthyHomeItem(item: CachedDramaItem): boolean {
+  return (
+    hasPosterCover(item) &&
+    isTempHomeHealthyProvider(item.provider) &&
+    !/^episode\s*\d+$/i.test((item.title || '').trim())
+  );
+}
+
+// While TEMP_HOME_HEALTHY_PROVIDER_PRIORITY is on, every All-provider
+// home section is filled only from providers whose streams still play.
+// Sections refill from the combined healthy pool so a cached payload
+// built before the switch does not leave short/empty rows.
+function prioritizeTempHealthyHomeSections(
+  payload: StoredHomePayload
+): StoredHomePayload {
+  if (!TEMP_HOME_HEALTHY_PROVIDER_PRIORITY || payload.provider !== 'All') {
+    return payload;
+  }
+  const pool: CachedDramaItem[] = [];
+  const poolSeen = new Set<string>();
+  for (const list of [
+    payload.trendingTop,
+    payload.heroSpotlights,
+    payload.hotReleases,
+    payload.catalogGrid,
+  ]) {
+    for (const item of list) {
+      if (!item?.bookId || !isTempHealthyHomeItem(item)) continue;
+      const key = `${item.provider}:${item.bookId}`;
+      if (poolSeen.has(key)) continue;
+      poolSeen.add(key);
+      pool.push(item);
+    }
+  }
+  const refill = (items: CachedDramaItem[], target: number) => {
+    const out: CachedDramaItem[] = [];
+    const seen = new Set<string>();
+    for (const item of [...items, ...pool]) {
+      if (out.length >= target) break;
+      if (!item?.bookId || !isTempHealthyHomeItem(item)) continue;
+      const key = `${item.provider}:${item.bookId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(item);
+    }
+    return out;
+  };
+  return {
+    ...payload,
+    heroSpotlights: refill(payload.heroSpotlights, 8),
+    trendingTop: refill(payload.trendingTop, 12).map((item, idx) => ({
+      ...item,
+      rank: idx + 1,
+    })),
+    hotReleases: refill(payload.hotReleases, 12),
+    catalogGrid: refill(payload.catalogGrid, 20),
+  };
+}
+
 async function enrichHomePayloadWithLiveStats(
   payload: StoredHomePayload
 ): Promise<StoredHomePayload> {
   try {
     const [statsMap, mostWatchedRes] = await Promise.all([
       getTrendingStatsMapFromDb(250),
-      getMostWatchedVideosFromDb(24, 0, payload.provider).catch(() => ({
+      getMostWatchedVideosFromDb(
+        TEMP_HOME_HEALTHY_PROVIDER_PRIORITY && payload.provider === 'All'
+          ? 100
+          : 24,
+        0,
+        payload.provider
+      ).catch(() => ({
         items: [],
         total: 0,
       })),
@@ -470,6 +539,13 @@ async function enrichHomePayloadWithLiveStats(
     mostWatchedRes.items.forEach((row, idx) => {
       const hydrated = hydrateWatchedRecordToCachedItem(row, fallbackByKey, idx);
       if (!hydrated || !hasPosterCover(hydrated)) return;
+      if (
+        TEMP_HOME_HEALTHY_PROVIDER_PRIORITY &&
+        payload.provider === 'All' &&
+        !isTempHealthyHomeItem(hydrated)
+      ) {
+        return;
+      }
       const key = `${hydrated.provider}:${hydrated.bookId}`;
       if (seenTrending.has(key)) return;
       seenTrending.add(key);
@@ -508,7 +584,7 @@ async function enrichHomePayloadWithLiveStats(
       rank: idx + 1,
     }));
 
-    return {
+    return prioritizeTempHealthyHomeSections({
       ...payload,
       heroSpotlights: attachLiveBadgesToItems(payload.heroSpotlights.filter(hasPosterCover), statsMap),
       trendingTop: finalTrendingTop,
@@ -516,15 +592,15 @@ async function enrichHomePayloadWithLiveStats(
         isHotSection: true,
       }),
       catalogGrid: attachLiveBadgesToItems(payload.catalogGrid.filter(hasPosterCover), statsMap),
-    };
+    });
   } catch {
-    return {
+    return prioritizeTempHealthyHomeSections({
       ...payload,
       heroSpotlights: payload.heroSpotlights.filter(hasPosterCover),
       trendingTop: payload.trendingTop.filter(hasPosterCover),
       hotReleases: payload.hotReleases.filter(hasPosterCover),
       catalogGrid: payload.catalogGrid.filter(hasPosterCover),
-    };
+    });
   }
 }
 
@@ -1461,7 +1537,26 @@ async function buildHomePayloadFromUpstream(
       path: string;
       role: 'rank' | 'foryou' | 'new';
       extraQuery?: Record<string, string | number>;
-    }> = [
+    }> = TEMP_HOME_HEALTHY_PROVIDER_PRIORITY
+      ? [
+          { provider: 'DramaBoxV2', apiSegment: 'dramaboxv2', path: '/ranking', role: 'rank' },
+          { provider: 'DramaBoxV2', apiSegment: 'dramaboxv2', path: '/foryou', role: 'foryou' },
+          { provider: 'DramaBoxV2', apiSegment: 'dramaboxv2', path: '/terbaru', role: 'new' },
+          { provider: 'DramaWave', apiSegment: 'dramawave', path: '/exclusive', role: 'rank' },
+          { provider: 'DramaWave', apiSegment: 'dramawave', path: '/foryou', role: 'foryou' },
+          { provider: 'ShortMaxV2', apiSegment: 'shortmax_v2', path: '/all', role: 'rank' },
+          { provider: 'ShortMaxV2', apiSegment: 'shortmax_v2', path: '/foryou', role: 'foryou' },
+          { provider: 'ShortMaxV2', apiSegment: 'shortmax_v2', path: '/terbaru', role: 'new' },
+          { provider: 'Shorten', apiSegment: 'shorten', path: '/foryou', role: 'foryou' },
+          { provider: 'Shorten', apiSegment: 'shorten', path: '/ranking', role: 'rank' },
+          { provider: 'StarShort', apiSegment: 'starshort', path: '/trending', role: 'rank', extraQuery: { pageSize: 20 } },
+          { provider: 'StarShort', apiSegment: 'starshort', path: '/foryou', role: 'foryou', extraQuery: { pageSize: 20 } },
+          { provider: 'StarShort', apiSegment: 'starshort', path: '/baru', role: 'new', extraQuery: { pageSize: 20 } },
+          { provider: 'WeTV', apiSegment: 'wetv', path: '/foryou', role: 'foryou' },
+          { provider: 'WeTV', apiSegment: 'wetv', path: '/ranking', role: 'rank' },
+          { provider: 'iDramaV2', apiSegment: 'idramav2', path: '/foryou', role: 'foryou' },
+        ]
+      : [
       { provider: 'DramaBoxV2', apiSegment: 'dramaboxv2', path: '/ranking', role: 'rank' },
       { provider: 'DramaBoxV2', apiSegment: 'dramaboxv2', path: '/foryou', role: 'foryou' },
       { provider: 'DramaBoxV2', apiSegment: 'dramaboxv2', path: '/terbaru', role: 'new' },
@@ -1648,7 +1743,10 @@ async function buildFallbackHomePayload(
       (r) =>
         r.title &&
         r.cover &&
-        (provider === 'All' || normalizeMediaProviderName(r.provider) === provider)
+        (provider === 'All'
+          ? !TEMP_HOME_HEALTHY_PROVIDER_PRIORITY ||
+            isTempHomeHealthyProvider(r.provider)
+          : normalizeMediaProviderName(r.provider) === provider)
     );
     if (matching.length > 0) {
       const items: CachedDramaItem[] = matching.slice(0, 24).map((r, idx) => {
@@ -1688,7 +1786,11 @@ async function buildFallbackHomePayload(
   }
 
   // 2. Fallback to LookSeries feed when primary drama endpoints fail or return empty
-  if (token && (provider === 'All' || provider === 'LookSeries')) {
+  if (
+    token &&
+    (provider === 'LookSeries' ||
+      (provider === 'All' && !TEMP_HOME_HEALTHY_PROVIDER_PRIORITY))
+  ) {
     try {
       const lsFeed = await getLookSeriesFeed(() => token, 'series', 1);
       if (lsFeed.items.length > 0) {
@@ -1897,11 +1999,13 @@ export async function peekCachedHomeDataForSsr(
   });
 
   return {
-    ...cached.payload,
-    heroSpotlights: (cached.payload.heroSpotlights || []).map(normalizeCover),
-    trendingTop: (cached.payload.trendingTop || []).map(normalizeCover),
-    hotReleases: (cached.payload.hotReleases || []).map(normalizeCover),
-    catalogGrid: (cached.payload.catalogGrid || []).map(normalizeCover),
+    ...prioritizeTempHealthyHomeSections({
+      ...cached.payload,
+      heroSpotlights: (cached.payload.heroSpotlights || []).map(normalizeCover),
+      trendingTop: (cached.payload.trendingTop || []).map(normalizeCover),
+      hotReleases: (cached.payload.hotReleases || []).map(normalizeCover),
+      catalogGrid: (cached.payload.catalogGrid || []).map(normalizeCover),
+    }),
     updatedAt: cached.updatedAt,
     expiresAt: cached.expiresAt,
     cached: true,

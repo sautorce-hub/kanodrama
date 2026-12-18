@@ -110,6 +110,10 @@ import {
   triggerAsyncHomeRevalidate,
 } from './server/homeCache.ts';
 import {
+  TEMP_HOME_HEALTHY_PROVIDER_PRIORITY,
+  isTempHomeHealthyProvider,
+} from './src/constants/homeHealthyProviders.ts';
+import {
   STREAM_CACHE_TTL_MS,
   UpstreamCooldownTracker,
   createIdleTimeoutController,
@@ -11273,8 +11277,10 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
       // Fetch extra rows so cover-less generic rows (e.g. MeloLo
       // "Episode 1" with no poster, highest views) can be dropped and
       // the list refilled with poster items instead of shrinking.
+      const tempHealthyOnly =
+        TEMP_HOME_HEALTHY_PROVIDER_PRIORITY && providerFilter === 'All';
       const { items, total } = await getMostWatchedVideosFromDb(
-        Math.min(200, limit + offset + 60),
+        Math.min(tempHealthyOnly ? 300 : 200, limit + offset + (tempHealthyOnly ? 180 : 60)),
         0,
         providerFilter
       );
@@ -11288,6 +11294,9 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
           // poster. Trending must only carry items with a real poster.
           if (!cover) return null;
           if (/^episode\s*\d+$/i.test(title)) return null;
+          if (tempHealthyOnly && !isTempHomeHealthyProvider(row.provider)) {
+            return null;
+          }
           const chapterCount = Math.max(
             1,
             Number(raw.chapterCount) || Number(raw.episodes) || 1
@@ -13310,6 +13319,12 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
               provider,
             });
             if (!title || !isValidSitemapSlug(slug)) return;
+            if (
+              TEMP_HOME_HEALTHY_PROVIDER_PRIORITY &&
+              !isTempHomeHealthyProvider(provider)
+            ) {
+              return;
+            }
             const provSlug = getProviderRouteSlug(provider);
             const key = `${provSlug}/${slug.toLowerCase()}`;
             if (seenDramaUrl.has(key)) return;
@@ -13352,7 +13367,9 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
             if (!addedInRound) break;
           }
 
-          const movieLinks: SsrRelatedLink[] = cachedMoviesRes
+          const movieLinks: SsrRelatedLink[] = TEMP_HOME_HEALTHY_PROVIDER_PRIORITY
+            ? []
+            : cachedMoviesRes
             .filter(
               (m) =>
                 cleanText(m.title) &&

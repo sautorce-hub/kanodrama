@@ -47,7 +47,7 @@ test('trending endpoint and client merge drop cover-less generic rows', () => {
   const server = read('server.ts');
   const app = read('src/App.tsx');
   assert.ok(server.includes('if (!cover) return null;'), 'trending endpoint requires poster');
-  assert.ok(server.includes('limit + offset + 60'), 'trending refills after filtering');
+  assert.ok(server.includes('tempHealthyOnly ? 180 : 60'), 'trending refills after filtering');
   assert.ok(app.includes('if (!item.cover || !item.cover.trim()) return;'), 'client trending guard');
 });
 
