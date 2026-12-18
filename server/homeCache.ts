@@ -22,6 +22,7 @@ import {
 import { normalizeMediaProviderName } from '../src/constants/providerLogos.ts';
 import {
   TEMP_HOME_HEALTHY_PROVIDER_PRIORITY,
+  TEMP_HOME_HEALTHY_PROVIDERS,
   isTempHomeHealthyProvider,
 } from '../src/constants/homeHealthyProviders.ts';
 import {
@@ -1626,6 +1627,62 @@ async function buildHomePayloadFromUpstream(
       ...rankLists.map((l) => l.slice(0, 3)),
       ...forYouLists.map((l) => l.slice(0, 2))
     ).filter((d) => Boolean(d.cover));
+
+    if (TEMP_HOME_HEALTHY_PROVIDER_PRIORITY) {
+      // A healthy provider can still be absent when its upstream feed
+      // returns cover-less rows (Shorten /foryou on 18 Dec 2026).
+      // Supplement it from the DB catalog, which carries posters, so
+      // all seven healthy providers are represented on home.
+      const present = new Set(catalogPool.map((item) => item.provider));
+      const missing = TEMP_HOME_HEALTHY_PROVIDERS.filter(
+        (name) => !present.has(name)
+      );
+      if (missing.length > 0) {
+        try {
+          const rows = await listCatalogForSitemapFromDb(1000);
+          for (const name of missing) {
+            const supplements: CachedDramaItem[] = rows
+              .filter(
+                (r) =>
+                  normalizeMediaProviderName(r.provider) === name &&
+                  r.title &&
+                  r.cover &&
+                  !/^episode\s*\d+$/i.test(r.title.trim())
+              )
+              .slice(0, 3)
+              .map((r, idx) => ({
+                id: r.dramaId,
+                bookId: r.dramaId,
+                title: r.title,
+                slug: r.slug,
+                cover: toBrowserPosterUrl(r.cover || '', name, {
+                  bookId: r.dramaId,
+                }),
+                description: r.description || `Watch ${r.title} in HD on KanoDrama.`,
+                chapterCount: Math.max(1, r.chapterCount || 1),
+                episodes: Math.max(1, r.chapterCount || 1),
+                tags: r.genres.slice(0, 5),
+                isVip: false,
+                provider: name,
+                rank: idx + 1,
+                status:
+                  (r.chapterCount || 1) >= 20 ? 'Completed' : 'Ongoing',
+              }));
+            if (supplements.length > 0) {
+              catalogPool.splice(Math.min(6, catalogPool.length), 0, ...supplements);
+              hotPool.splice(Math.min(4, hotPool.length), 0, ...supplements.slice(0, 2));
+              heroCandidates.splice(
+                Math.min(4, heroCandidates.length),
+                0,
+                supplements[0]
+              );
+            }
+          }
+        } catch {
+          // Home still serves the healthy upstream pool without supplement.
+        }
+      }
+    }
 
     return {
       lang,
