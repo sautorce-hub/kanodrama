@@ -6,6 +6,7 @@ import {
   bumpSitemapCatalogVersion,
   dbQuery,
   ensureDatabaseReady,
+  filterCatalogFromDb,
   getMostWatchedVideosFromDb,
   getTrendingStatsMapFromDb,
   isDatabaseEnabled,
@@ -1639,35 +1640,57 @@ async function buildHomePayloadFromUpstream(
       );
       if (missing.length > 0) {
         try {
-          const rows = await listCatalogForSitemapFromDb(1000);
           for (const name of missing) {
-            const supplements: CachedDramaItem[] = rows
-              .filter(
-                (r) =>
-                  normalizeMediaProviderName(r.provider) === name &&
-                  r.title &&
-                  r.cover &&
-                  !/^episode\s*\d+$/i.test(r.title.trim())
-              )
-              .slice(0, 3)
-              .map((r, idx) => ({
-                id: r.dramaId,
-                bookId: r.dramaId,
-                title: r.title,
-                slug: r.slug,
-                cover: toBrowserPosterUrl(r.cover || '', name, {
-                  bookId: r.dramaId,
-                }),
-                description: r.description || `Watch ${r.title} in HD on KanoDrama.`,
-                chapterCount: Math.max(1, r.chapterCount || 1),
-                episodes: Math.max(1, r.chapterCount || 1),
-                tags: r.genres.slice(0, 5),
-                isVip: false,
-                provider: name,
-                rank: idx + 1,
-                status:
-                  (r.chapterCount || 1) >= 20 ? 'Completed' : 'Ongoing',
-              }));
+            const catalog = await filterCatalogFromDb({
+              provider: name,
+              sort: 'popular',
+              limit: 12,
+              offset: 0,
+            }).catch(() => ({ items: [], total: 0 }));
+            const supplements: CachedDramaItem[] = catalog.items
+              .map((raw, idx) => {
+                const title = cleanText(raw.title ?? raw.bookName);
+                const bookId = cleanText(raw.bookId ?? raw.id);
+                const cover = cleanText(raw.cover);
+                if (
+                  !title ||
+                  !bookId ||
+                  !cover ||
+                  /^episode\s*\d+$/i.test(title)
+                ) {
+                  return null;
+                }
+                const chapterCount = Math.max(
+                  1,
+                  Number(raw.chapterCount) || Number(raw.episodes) || 1
+                );
+                return {
+                  id: bookId,
+                  bookId,
+                  title,
+                  slug: resolveCanonicalDramaSlug({
+                    title,
+                    slug: cleanText(raw.slug),
+                    bookId,
+                    provider: name,
+                  }),
+                  cover: toBrowserPosterUrl(cover, name, { bookId }),
+                  description:
+                    cleanSeoDescription(cleanText(raw.description)) ||
+                    `Watch ${title} in HD on KanoDrama.`,
+                  chapterCount,
+                  episodes: chapterCount,
+                  tags: Array.isArray(raw.tags)
+                    ? raw.tags.map((t) => cleanText(t)).filter(Boolean).slice(0, 5)
+                    : [],
+                  isVip: Boolean(raw.isVip),
+                  provider: name,
+                  rank: idx + 1,
+                  status: chapterCount >= 20 ? 'Completed' : 'Ongoing',
+                } as CachedDramaItem;
+              })
+              .filter((item): item is CachedDramaItem => item !== null)
+              .slice(0, 3);
             if (supplements.length > 0) {
               catalogPool.splice(Math.min(6, catalogPool.length), 0, ...supplements);
               hotPool.splice(Math.min(4, hotPool.length), 0, ...supplements.slice(0, 2));
