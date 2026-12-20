@@ -188,6 +188,14 @@ test('first-visit text flash guards stay in place', async () => {
   assert.match(indexCss, /img\s*\{\s*color:\s*transparent;/);
   // Built HTML must place the stylesheet ahead of the module script.
   assert.match(viteConfig, /kd-stylesheet-first/);
+  // Boot skeleton overlay must cover the app until Tailwind is proven
+  // applied (probe), not merely until a short timeout expires.
+  assert.match(indexHtml, /kd-boot-overlay/);
+  assert.match(mainTsx, /tailwindApplied/);
+  assert.match(mainTsx, /kd-boot-overlay/);
+  assert.match(mainTsx, /cloneNode/);
+  // Old cached HTML generations must be abandoned after this fix.
+  assert.match(viteConfig, /html-pages-cache-v2/);
 });
 
 

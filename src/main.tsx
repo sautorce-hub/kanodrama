@@ -105,38 +105,87 @@ if (typeof window !== 'undefined') {
 
 // First-visit text flash guard: the boot shell is styled by inline
 // critical CSS, but the React app needs the main Tailwind stylesheet.
-// On a cold cache the module bundle can execute before that stylesheet
-// is applied, replacing the skeleton with unstyled text. Keep the
-// skeleton on screen until the stylesheet has loaded (bounded wait so
-// a failed CSS request can never strand the user on the skeleton).
-function waitForMainStylesheet(timeoutMs = 1500): Promise<void> {
-  if (typeof document === 'undefined') return Promise.resolve();
+// The previous guard only waited up to 1.5s for the stylesheet link,
+// then rendered anyway; on a slow phone network (or when the load
+// event fired before the listener attached) that uncovered raw
+// unstyled text for a blink on first visit / hard refresh. Now the
+// skeleton is cloned into a fixed overlay, the app renders beneath
+// it, and the overlay is only lifted once Tailwind is *proven*
+// applied (a probe element using a Tailwind utility class), with a
+// bounded safety removal so a failed CSS request can never strand
+// the user on the skeleton.
+function tailwindApplied(): boolean {
+  if (typeof document === 'undefined' || !document.body) return false;
+  const probe = document.createElement('span');
+  probe.className = 'hidden';
+  probe.setAttribute('aria-hidden', 'true');
+  document.body.appendChild(probe);
+  const applied = window.getComputedStyle(probe).display === 'none';
+  probe.remove();
+  return applied;
+}
+
+function waitForMainStylesheet(timeoutMs = 6000): Promise<boolean> {
+  if (typeof document === 'undefined') return Promise.resolve(true);
+  if (tailwindApplied()) return Promise.resolve(true);
   const link = document.querySelector<HTMLLinkElement>(
     'link[rel="stylesheet"][href*="/assets/"]'
   );
-  if (!link) return Promise.resolve();
-  try {
-    if (link.sheet && link.sheet.cssRules.length > 0) return Promise.resolve();
-  } catch {
-    // Cross-origin or not-yet-loaded sheet: fall through to listeners.
-  }
   return new Promise((resolve) => {
-    const timer = window.setTimeout(resolve, timeoutMs);
-    const done = () => {
-      window.clearTimeout(timer);
-      resolve();
+    const startedAt = Date.now();
+    const finish = (ok: boolean) => {
+      window.clearInterval(poll);
+      resolve(ok);
     };
-    link.addEventListener('load', done, { once: true });
-    link.addEventListener('error', done, { once: true });
+    const poll = window.setInterval(() => {
+      if (tailwindApplied()) finish(true);
+      else if (Date.now() - startedAt >= timeoutMs) finish(false);
+    }, 50);
+    if (link) {
+      link.addEventListener('load', () => {
+        if (tailwindApplied()) finish(true);
+      });
+    }
   });
 }
 
-void waitForMainStylesheet().then(() => {
-  createRoot(document.getElementById('root')!).render(
+function mountApp() {
+  const rootEl = document.getElementById('root');
+  if (!rootEl) return;
+
+  // Hold a clone of the server boot skeleton over the app while it
+  // mounts, so replacing #root can never flash unstyled markup.
+  let overlay: HTMLDivElement | null = null;
+  const bootShell = rootEl.querySelector('.kd-boot-root');
+  if (bootShell && document.body) {
+    overlay = document.createElement('div');
+    overlay.className = 'kd-boot-overlay';
+    overlay.setAttribute('aria-hidden', 'true');
+    overlay.appendChild(bootShell.cloneNode(true));
+    document.body.appendChild(overlay);
+  }
+
+  createRoot(rootEl).render(
     <RootErrorBoundary>
       <DramaProvider>
         <App />
       </DramaProvider>
     </RootErrorBoundary>
   );
-});
+
+  if (!overlay) return;
+  const liftOverlay = () => {
+    if (!overlay || !overlay.isConnected) return;
+    overlay.classList.add('kd-boot-done');
+    const el = overlay;
+    window.setTimeout(() => el.remove(), 240);
+  };
+  // Safety: never strand the user on the skeleton.
+  window.setTimeout(liftOverlay, 7000);
+  void waitForMainStylesheet().then(() => {
+    // Two frames so the styled app has actually painted underneath.
+    requestAnimationFrame(() => requestAnimationFrame(liftOverlay));
+  });
+}
+
+mountApp();

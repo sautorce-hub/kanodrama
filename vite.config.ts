@@ -83,7 +83,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          cacheId: 'kano-drama-pwa-v4',
+          cacheId: 'kano-drama-pwa-v5',
           cleanupOutdatedCaches: true,
           skipWaiting: true,
           clientsClaim: true,
@@ -96,7 +96,7 @@ export default defineConfig(() => {
               urlPattern: ({ request }) => request.mode === 'navigate',
               handler: 'NetworkFirst',
               options: {
-                cacheName: 'html-pages-cache',
+                cacheName: 'html-pages-cache-v2',
                 networkTimeoutSeconds: 4,
                 expiration: {
                   maxEntries: 24,

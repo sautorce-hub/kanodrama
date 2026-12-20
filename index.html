@@ -266,6 +266,25 @@
           height: 540px;
         }
       }
+      /* Boot overlay: clone of the skeleton held over the app until
+         Tailwind is proven applied, so first paint never shows raw
+         unstyled text on a cold cache / slow phone network. */
+      .kd-boot-overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        background: #090706;
+        overflow: hidden;
+        transition: opacity 0.18s ease;
+      }
+      .kd-boot-overlay.kd-boot-done {
+        opacity: 0;
+        pointer-events: none;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .kd-boot-overlay { transition: none; }
+        .kd-sk { animation: none; }
+      }
       @keyframes kdBootShimmer {
         0% {
           background-position: 200% 0;
