@@ -949,6 +949,17 @@ export function normalizeStream(
     ? root.data
     : root) ?? {}) as Record<string, unknown>;
 
+  // WeTV (20 Des 2026): parameter episode yang tidak dikenal upstream
+  // (mis. episode_index) diabaikan dan responsnya diam-diam episode 1.
+  // Jangan pernah memutar episode 1 berlabel episode lain; anggap gagal
+  // agar player menampilkan pesan jujur, bukan video yang salah.
+  const returnedEpisode = Number(data.episode ?? root.episode);
+  if (episodeNumber > 1 && returnedEpisode === 1) {
+    throw new Error(
+      `Stream episode mismatch for ${provider}: requested EP ${episodeNumber}, upstream returned EP 1.`
+    );
+  }
+
   const qualities: StreamQualityOption[] = [];
   const seenUrls = new Set<string>();
 

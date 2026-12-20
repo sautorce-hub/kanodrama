@@ -180,6 +180,19 @@ test('3. normalizeStream handles embed-only servers, mixed mirrors, AudioToon MP
   assert.equal(hlsStream.sourceType, 'hls');
   assert.equal(hlsStream.streamUrl, 'https://cdn.example.com/v720/index.m3u8');
   assert.equal(hlsStream.qualities.length, 2);
+
+  // WeTV mengabaikan parameter episode yang tidak dikenal dan mengembalikan
+  // episode 1; payload seperti itu wajib ditolak, bukan diputar salah episode.
+  assert.throws(
+    () =>
+      normalizeStream(
+        { data: { episode: 1, url: 'https://cdn.example.com/ep1/index.m3u8' } },
+        'wetv-1',
+        4,
+        'WeTV'
+      ),
+    /episode mismatch/
+  );
 });
 
 test('4. Resilient Mola adapter forwards cached eid/chapterIndex0, falls back to /stream_plain, and fast-fails on 503', async () => {
