@@ -70,6 +70,7 @@ import {
   getCachedSignedUrl,
   preSignPlaybackUrls,
   signPlaybackUrlCached,
+  toSameOriginProxyUrl,
 } from '../utils/streamSigningCache';
 import { formatCanonicalTime, formatEpisodeNumberLabel } from '../i18n/helpers';
 import {
@@ -1009,9 +1010,11 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
     ) {
       const directUrl = rawSelectedUrlRef.current;
       triedStreamUrlsRef.current.add(directUrl);
+      const proxiedUrl = toSameOriginProxyUrl(directUrl);
+      triedStreamUrlsRef.current.add(proxiedUrl);
       setStreamError(null);
       setVideoReady(false);
-      setSelectedUrl(directUrl);
+      setSelectedUrl(proxiedUrl);
       return true;
     }
 
@@ -1043,13 +1046,6 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
             setSelectedUrl(proxiedUnwrapped);
             return true;
           }
-          if (!triedStreamUrlsRef.current.has(unwrappedUrl)) {
-            triedStreamUrlsRef.current.add(unwrappedUrl);
-            setStreamError(null);
-            setVideoReady(false);
-            setSelectedUrl(unwrappedUrl);
-            return true;
-          }
         }
       } catch {
         // Ignore malformed decrypt URL
@@ -1078,7 +1074,7 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
       setActiveServerType(untriedDirectServer.type);
       setSelectedQuality(untriedDirectServer.quality || 'HD');
       setVideoReady(false);
-      setSelectedUrl(untriedDirectServer.url);
+      setSelectedUrl(toSameOriginProxyUrl(untriedDirectServer.url));
       return true;
     }
 
@@ -1104,7 +1100,7 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
       triedStreamUrlsRef.current.add(fallbackUrl);
       setStreamError(null);
       setVideoReady(false);
-      setSelectedUrl(fallbackUrl);
+      setSelectedUrl(toSameOriginProxyUrl(fallbackUrl));
       setSelectedQuality(fallback.quality);
       return true;
     }
@@ -1291,7 +1287,7 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
         const cachedData = offlineCached.streamSource;
         setStreamData(cachedData);
         setActiveServerType(cachedData.isHls ? 'hls' : 'mp4');
-        setSelectedUrl(cachedData.streamUrl);
+        setSelectedUrl(await signPlaybackUrl(cachedData.streamUrl));
         setSelectedQuality(cachedData.qualities[0]?.quality ?? 'HD');
         setIsOfflineReady(true);
       } else {
@@ -3106,11 +3102,18 @@ export const CinemaVideoPlayer: React.FC<CinemaVideoPlayerProps> = ({
             ref={videoRef}
             playsInline
             controls={useNativeControls}
-            crossOrigin="anonymous"
+            crossOrigin={
+              !selectedUrl ||
+              selectedUrl.startsWith('/api/') ||
+              selectedUrl.startsWith('blob:') ||
+              selectedUrl.startsWith('data:')
+                ? 'anonymous'
+                : undefined
+            }
             preload="auto"
             controlsList="nodownload"
             onContextMenu={(e) => e.preventDefault()}
-            poster={drama.cover || undefined}
+            poster={drama.cover ? toSameOriginProxyUrl(drama.cover) : undefined}
             onLoadedData={() => setVideoReady(true)}
             onProgress={() => {
               const v = videoRef.current;

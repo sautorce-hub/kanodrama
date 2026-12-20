@@ -2076,10 +2076,17 @@ export const DramaProvider: React.FC<{ children: React.ReactNode }> = ({
             } else if (!data.isLocalIp) {
               resolved = normalizeLanguageCode(data.language) ?? 'id';
             } else {
-              // Local loopback dev fallback: check visitor's public IP from browser
+              // Local loopback dev fallback only (never in production,
+              // where the browser must not call third parties directly):
+              // check visitor's public IP from browser.
               try {
+                const isLocalHost =
+                  window.location.hostname === 'localhost' ||
+                  window.location.hostname === '127.0.0.1';
+                if (!isLocalHost) throw new Error('skip external geo lookup');
                 const extRes = await fetch('https://api.country.is/', {
                   signal: AbortSignal.timeout(2200),
+                  referrerPolicy: 'no-referrer',
                 });
                 if (extRes.ok) {
                   const extData = (await extRes.json()) as { country?: string };

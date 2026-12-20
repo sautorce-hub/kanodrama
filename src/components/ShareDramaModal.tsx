@@ -51,6 +51,7 @@ function loadCorsImage(url: string): Promise<HTMLImageElement | null> {
     const attempt = (src: string, canRetryProxy: boolean) => {
       const img = new Image();
       img.crossOrigin = 'anonymous';
+      img.referrerPolicy = 'no-referrer';
       const timeout = window.setTimeout(() => {
         img.src = '';
         if (canRetryProxy) {
@@ -73,7 +74,13 @@ function loadCorsImage(url: string): Promise<HTMLImageElement | null> {
       };
       img.src = src;
     };
-    attempt(url, !url.startsWith('data:') && !url.startsWith('/'));
+    // External covers load only via our proxy: a direct CORS image
+    // request would carry our Origin to the source host.
+    if (/^https?:\/\//i.test(url)) {
+      attempt(`/api/proxy?url=${encodeURIComponent(url)}`, false);
+    } else {
+      attempt(url, false);
+    }
   });
 }
 

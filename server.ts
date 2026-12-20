@@ -5472,6 +5472,13 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
   const enableVite = options?.enableVite ?? !IS_PROD;
   const app = express();
   app.set('trust proxy', 1);
+  // Never leak our URL/origin as Referer to source CDNs, embeds, ads or
+  // outbound links. nginx mirrors this; the meta tag in index.html is
+  // the in-document equivalent (exactly one, see referrer guard test).
+  app.use((_req: Request, res: Response, next) => {
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+  });
   app.use(
     compression({
       threshold: 1024,
@@ -8846,7 +8853,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
 
         res.setHeader('Cache-Control', 'no-store');
         res.type('text/html; charset=utf-8').send(
-          `<!doctype html><html><body><script>
+          `<!doctype html><html><head><meta name="referrer" content="no-referrer"></head><body><script>
             if (window.opener) {
               window.opener.postMessage(${safePayload}, ${JSON.stringify(parsedState.origin)});
               window.close();
@@ -13476,7 +13483,7 @@ export async function createServerApp(options?: { enableVite?: boolean }) {
         // load so deploys never strand visitors on deleted chunks.
         res.setHeader('Cache-Control', 'no-cache');
       }
-      res.setHeader('Referrer-Policy', 'no-referrer-when-downgrade');
+      res.setHeader('Referrer-Policy', 'no-referrer');
       res
         .status(ssrHttpStatus)
         .set({ 'Content-Type': 'text/html; charset=utf-8' })

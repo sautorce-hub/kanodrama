@@ -11,6 +11,21 @@ const signedCache = new Map<string, CachedSignedEntry>();
 const inFlightSingleSigns = new Map<string, Promise<string>>();
 const REFRESH_BUFFER_MS = 60_000;
 
+// Same-origin proxy form of an external media URL. Playback fallbacks
+// must use this instead of the raw source URL so the browser never
+// requests a source host directly (HLS XHR / CORS video would carry
+// our Origin; Referer is suppressed by the no-referrer policy).
+export function toSameOriginProxyUrl(rawUrl: string): string {
+  if (!rawUrl || isPassthroughUrl(rawUrl)) return rawUrl;
+  if (/^https?:\/\//i.test(rawUrl)) {
+    return `/api/proxy?url=${encodeURIComponent(rawUrl)}`;
+  }
+  if (rawUrl.startsWith('//')) {
+    return `/api/proxy?url=${encodeURIComponent(`https:${rawUrl}`)}`;
+  }
+  return rawUrl;
+}
+
 function isPassthroughUrl(rawUrl: string): boolean {
   return (
     !rawUrl ||
@@ -85,9 +100,10 @@ export async function signPlaybackUrlCached(
         }
       }
     } catch {
-      // Fall back to direct URL seamlessly
+      // Signing failed: fall back to the same-origin proxy, never to a
+      // direct source-host request from the browser.
     }
-    return rawUrl;
+    return toSameOriginProxyUrl(rawUrl);
   })();
 
   inFlightSingleSigns.set(key, promise);

@@ -61,6 +61,7 @@ import {
   getCachedSignedUrl,
   preSignPlaybackUrls,
   signPlaybackUrlCached,
+  toSameOriginProxyUrl,
 } from '../utils/streamSigningCache';
 import { formatCanonicalTime, formatEpisodeNumberLabel } from '../i18n/helpers';
 import {
@@ -943,9 +944,11 @@ export const MovieVideoPlayer: React.FC<MovieVideoPlayerProps> = ({
     ) {
       const directUrl = rawSelectedUrlRef.current;
       triedStreamUrlsRef.current.add(directUrl);
+      const proxiedUrl = toSameOriginProxyUrl(directUrl);
+      triedStreamUrlsRef.current.add(proxiedUrl);
       setStreamError(null);
       setVideoReady(false);
-      setSelectedUrl(directUrl);
+      setSelectedUrl(proxiedUrl);
       return true;
     }
 
@@ -960,7 +963,7 @@ export const MovieVideoPlayer: React.FC<MovieVideoPlayerProps> = ({
       setActiveServerType(untriedDirectServer.type);
       setSelectedQuality(untriedDirectServer.quality || 'HD');
       setVideoReady(false);
-      setSelectedUrl(untriedDirectServer.url);
+      setSelectedUrl(toSameOriginProxyUrl(untriedDirectServer.url));
       return true;
     }
 
@@ -972,7 +975,7 @@ export const MovieVideoPlayer: React.FC<MovieVideoPlayerProps> = ({
       triedStreamUrlsRef.current.add(fallback.url);
       setStreamError(null);
       setVideoReady(false);
-      setSelectedUrl(fallback.url);
+      setSelectedUrl(toSameOriginProxyUrl(fallback.url));
       setSelectedQuality(fallback.quality);
       return true;
     }
@@ -1150,7 +1153,7 @@ export const MovieVideoPlayer: React.FC<MovieVideoPlayerProps> = ({
         const cachedData = offlineCached.streamSource;
         setStreamData(cachedData);
         setActiveServerType(cachedData.isHls ? 'hls' : 'mp4');
-        setSelectedUrl(cachedData.streamUrl);
+        setSelectedUrl(await signPlaybackUrl(cachedData.streamUrl));
         setSelectedQuality(cachedData.qualities[0]?.quality ?? 'HD');
         setIsOfflineReady(true);
       } else {
@@ -2894,7 +2897,7 @@ export const MovieVideoPlayer: React.FC<MovieVideoPlayerProps> = ({
               preload="auto"
               controlsList="nodownload"
               onContextMenu={(e) => e.preventDefault()}
-              poster={posterUrl || undefined}
+              poster={posterUrl ? toSameOriginProxyUrl(posterUrl) : undefined}
               onLoadedData={() => setVideoReady(true)}
               onWaiting={() => setIsBuffering(true)}
               onStalled={() => setIsBuffering(true)}

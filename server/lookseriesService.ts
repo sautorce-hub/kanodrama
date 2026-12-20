@@ -1120,8 +1120,13 @@ function normalizeHeaderMap(headersRaw: unknown): Record<string, string> {
   const normalized: Record<string, string> = {};
   for (const [k, v] of Object.entries(headersRaw as Record<string, unknown>)) {
     const strVal = cleanStr(v);
+    // Upstream-supplied Referer/Origin must be the source platform's own;
+    // never forward our domain to a source CDN.
+    const leaksOurOrigin =
+      /^(referer|origin)$/i.test(k) && /kano-drama\.live/i.test(strVal);
     if (
       strVal &&
+      !leaksOurOrigin &&
       !/^(host|content-length|connection|transfer-encoding|upgrade|keep-alive)$/i.test(
         k
       )
